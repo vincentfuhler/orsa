@@ -14,6 +14,8 @@ use crate::{
 pub struct Args {
     pub open: OpenInto,
     pub install: bool,
+    /// mslicer-ai: Live-Kanal für externe Steuerung öffnen (siehe `system::live`).
+    pub live: bool,
 }
 
 #[derive(Default)]
@@ -27,11 +29,13 @@ impl Args {
     pub fn parse() -> Self {
         let mut open = OpenInto::default();
         let mut install = false;
+        let mut live = false;
 
         for arg in env::args().skip(1) {
             if let Some(flag) = arg.strip_prefix("--") {
                 match flag {
                     "install" => install = true,
+                    "live" => live = true,
                     x => warn!("Unknown flag `{x}`, ignoring"),
                 }
             }
@@ -39,7 +43,11 @@ impl Args {
             open.insert(Path::new(&arg).to_path_buf());
         }
 
-        Args { open, install }
+        Args {
+            open,
+            install,
+            live,
+        }
     }
 }
 

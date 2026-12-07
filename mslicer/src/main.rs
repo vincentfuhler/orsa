@@ -122,6 +122,9 @@ fn main() -> Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
 
             let mut app = App::init(render::init_wgpu(cc), config_dir, config, collector);
+            if args.live {
+                app.live = crate::system::live::Live::start();
+            }
             args.open.start(&mut app);
 
             Ok(Box::new(app))

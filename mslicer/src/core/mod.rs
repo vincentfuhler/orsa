@@ -56,6 +56,9 @@ pub struct App {
     pub state: UiState,
     pub popup: PopupManager,
     pub tasks: TaskManager,
+
+    // mslicer-ai Live-Kanal (nur mit --live)
+    pub live: Option<crate::system::live::Live>,
 }
 
 impl App {
@@ -86,6 +89,7 @@ impl App {
                 ..Default::default()
             },
             history: History::default(),
+            live: None,
             config,
             project: Project {
                 slice_config,
@@ -168,6 +172,7 @@ impl eframe::App for App {
 
         model::process_previews(self);
         interface::ui(self, ctx);
+        crate::system::live::process(self, ctx);
     }
 }
 

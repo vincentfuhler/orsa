@@ -1,0 +1,302 @@
+//! Live-Kanal für externe Steuerung (mslicer-ai MCP-Server).
+//!
+//! Aktiv nur mit `--live`. Lauscht auf 127.0.0.1:`MSLICER_LIVE_PORT` (Standard 47830).
+//! Protokoll: eine JSON-Nachricht pro Zeile, Antwort `ok` bzw. `err <text>` pro Zeile.
+//!
+//! ```json
+//! {"cmd":"scene","title":"…","platform":{"resolution_px":[15120,6230],"size_mm":[211.68,118.37,220]},
+//!  "models":[{"name":"Modell","path":"/tmp/x.stl","color":[0.7,0.7,0.75]}]}
+//! {"cmd":"status","text":"Stützen generiert: 44"}
+//! {"cmd":"sliced","path":"/tmp/x.goo"}
+//! {"cmd":"clear"}
+//! ```
+//! Szenen-Modelle sind in Plattform-Koordinaten (mm, Ursprung Plattformmitte, z = 0 Plattform)
+//! und werden **nicht** zentriert. Jede neue Szene ersetzt die vorherigen Live-Modelle;
+//! vom Nutzer selbst geladene Modelle bleiben unberührt.
+
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::SystemTime,
+};
+
+use anyhow::{Context as _, Result};
+use common::{
+    color::LinearRgb,
+    progress::Progress,
+    serde::ReaderDeserializer,
+    units::Milimeters,
+};
+use egui::{Align2, Color32, Context, RichText, vec2};
+use mesh_format::{Format, load_mesh};
+use nalgebra::{Vector2, Vector3};
+use serde::Deserialize;
+use slicer::geometry::mesh::Mesh;
+use tracing::{info, warn};
+
+use crate::{
+    core::{
+        App,
+        project::model::{Model, ModelId},
+    },
+    task::{LoadSliced, MeshAnalysis},
+};
+
+pub const DEFAULT_PORT: u16 = 47830;
+const LOG_LINES: usize = 12;
+
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+enum Command {
+    Scene {
+        title: Option<String>,
+        platform: Option<Platform>,
+        models: Vec<SceneModel>,
+    },
+    Status {
+        text: String,
+    },
+    Sliced {
+        path: PathBuf,
+    },
+    Clear,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+struct Platform {
+    resolution_px: [u32; 2],
+    size_mm: [f32; 3],
+}
+
+#[derive(Deserialize)]
+struct SceneModel {
+    name: String,
+    path: PathBuf,
+    color: Option<[f32; 3]>,
+}
+
+enum Message {
+    Connected(bool),
+    Scene {
+        title: Option<String>,
+        platform: Option<Platform>,
+        models: Vec<(String, Mesh, Option<[f32; 3]>)>,
+    },
+    Status(String),
+    Sliced(PathBuf),
+    Clear,
+}
+
+pub struct Live {
+    rx: Receiver<Message>,
+    port: u16,
+    connected: bool,
+    title: Option<String>,
+    log: Vec<String>,
+    models: Vec<ModelId>,
+}
+
+impl Live {
+    /// Startet den Listener-Thread. Fehler (z. B. Port belegt) werden geloggt.
+    pub fn start() -> Option<Self> {
+        let port = std::env::var("MSLICER_LIVE_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(DEFAULT_PORT);
+        let listener = match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(l) => l,
+            Err(err) => {
+                warn!("Live link: cannot bind 127.0.0.1:{port}: {err}");
+                return None;
+            }
+        };
+        info!("Live link listening on 127.0.0.1:{port}");
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = tx.send(Message::Connected(true));
+                if let Err(err) = serve(stream, &tx) {
+                    warn!("Live link client error: {err}");
+                }
+                let _ = tx.send(Message::Connected(false));
+            }
+        });
+        Some(Self {
+            rx,
+            port,
+            connected: false,
+            title: None,
+            log: vec![format!("{} Warte auf mslicer-ai …", now())],
+            models: Vec::new(),
+        })
+    }
+
+    fn push_log(&mut self, text: impl Into<String>) {
+        self.log.push(format!("{} {}", now(), text.into()));
+        let excess = self.log.len().saturating_sub(LOG_LINES);
+        self.log.drain(..excess);
+    }
+}
+
+fn now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let local = chrono::DateTime::from_timestamp(secs as i64, 0)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+        .unwrap_or_default();
+    local
+}
+
+fn serve(stream: TcpStream, tx: &Sender<Message>) -> Result<()> {
+    let mut writer = stream.try_clone()?;
+    let reader = BufReader::new(stream);
+    for line in reader.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match handle(&line, tx) {
+            Ok(()) => "ok".to_string(),
+            Err(err) => format!("err {err:#}"),
+        };
+        writeln!(writer, "{reply}")?;
+        writer.flush()?;
+    }
+    Ok(())
+}
+
+fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
+    let cmd: Command = serde_json::from_str(line).context("invalid command")?;
+    let msg = match cmd {
+        Command::Scene {
+            title,
+            platform,
+            models,
+        } => {
+            // Meshes im Listener-Thread laden, damit die UI nicht stockt
+            let mut loaded = Vec::new();
+            for m in models {
+                let file = File::open(&m.path)
+                    .with_context(|| format!("open {}", m.path.display()))?;
+                let des = ReaderDeserializer::new(BufReader::new(file));
+                let mesh = load_mesh(des, Format::Stl, &Progress::new())?;
+                loaded.push((m.name, Mesh::new_boxed(mesh.verts, mesh.faces), m.color));
+            }
+            Message::Scene {
+                title,
+                platform,
+                models: loaded,
+            }
+        }
+        Command::Status { text } => Message::Status(text),
+        Command::Sliced { path } => {
+            anyhow::ensure!(path.exists(), "{} does not exist", path.display());
+            Message::Sliced(path)
+        }
+        Command::Clear => Message::Clear,
+    };
+    tx.send(msg).ok().context("ui closed")
+}
+
+/// Pro Frame aus `App::update` aufrufen.
+pub fn process(app: &mut App, ctx: &Context) {
+    let Some(live) = app.live.as_mut() else {
+        return;
+    };
+    let messages: Vec<Message> = live.rx.try_iter().collect();
+
+    for msg in messages {
+        match msg {
+            Message::Connected(c) => {
+                let live = app.live.as_mut().unwrap();
+                live.connected = c;
+                live.push_log(if c { "mslicer-ai verbunden" } else { "mslicer-ai getrennt" });
+            }
+            Message::Status(text) => app.live.as_mut().unwrap().push_log(text),
+            Message::Clear => {
+                remove_live_models(app);
+                app.live.as_mut().unwrap().push_log("Szene geleert");
+            }
+            Message::Sliced(path) => {
+                let name = path.file_name().map(|x| x.to_string_lossy().into_owned());
+                app.tasks.add(LoadSliced::new(path));
+                app.live
+                    .as_mut()
+                    .unwrap()
+                    .push_log(format!("Slice-Ergebnis geladen: {}", name.unwrap_or_default()));
+            }
+            Message::Scene {
+                title,
+                platform,
+                models,
+            } => {
+                if let Some(p) = platform {
+                    let cfg = &mut app.project.slice_config;
+                    cfg.platform_resolution = Vector2::new(p.resolution_px[0], p.resolution_px[1]);
+                    cfg.platform_size = Vector3::from(p.size_mm).map(Milimeters::new);
+                }
+                remove_live_models(app);
+                let platform_size = app.project.slice_config.platform_size;
+                let mut ids = Vec::new();
+                let count = models.len();
+                for (name, mesh, color) in models {
+                    let mut model = Model::from_mesh(mesh).with_name(name);
+                    model = match color {
+                        Some([r, g, b]) => model.with_color(LinearRgb::new(r, g, b)),
+                        None => model.with_random_color(),
+                    };
+                    model.update_oob(&platform_size);
+                    app.tasks.add(MeshAnalysis::new(&model));
+                    ids.push(model.id);
+                    app.project.models.push(model);
+                }
+                let live = app.live.as_mut().unwrap();
+                live.models = ids;
+                if title.is_some() {
+                    live.title = title;
+                }
+                live.push_log(format!("Szene aktualisiert ({count} Objekte)"));
+            }
+        }
+    }
+
+    window(app, ctx);
+}
+
+fn remove_live_models(app: &mut App) {
+    let ids = std::mem::take(&mut app.live.as_mut().unwrap().models);
+    app.project.models.retain(|m| !ids.contains(&m.id));
+}
+
+fn window(app: &mut App, ctx: &Context) {
+    let live = app.live.as_ref().unwrap();
+    egui::Window::new("mslicer-ai · Live")
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-12.0, -12.0))
+        .resizable(false)
+        .collapsible(true)
+        .default_width(360.0)
+        .show(ctx, |ui| {
+            let (dot, text) = if live.connected {
+                (Color32::from_rgb(60, 190, 90), format!("verbunden · Port {}", live.port))
+            } else {
+                (Color32::GRAY, format!("wartet auf Verbindung · Port {}", live.port))
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("●").color(dot));
+                ui.label(text);
+            });
+            if let Some(title) = &live.title {
+                ui.label(RichText::new(title).strong());
+            }
+            ui.separator();
+            for line in &live.log {
+                ui.label(RichText::new(line).monospace().size(11.0));
+            }
+        });
+}
