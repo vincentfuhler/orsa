@@ -10,6 +10,7 @@ pub mod elements;
 pub mod keybinds;
 pub mod panels;
 pub mod popup;
+pub mod ribbon;
 pub mod shortcuts;
 pub mod theme;
 pub mod tools;

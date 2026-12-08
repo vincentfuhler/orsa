@@ -10,4 +10,5 @@ pub fn ui(app: &mut App, ctx: &Context) {
     drag_and_drop::update(app, ctx);
     welcome::ui(app, ctx);
     top_bar::ui(app, ctx);
+    crate::interface::ribbon::ui(app, ctx);
 }

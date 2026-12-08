@@ -49,8 +49,10 @@ pub fn language() -> Language {
 
 fn german() -> &'static HashMap<&'static str, &'static str> {
     GERMAN.get_or_init(|| {
+        // spätere Kataloge gewinnen: Ribbon-Begriffe (z. B. „Ausrichten“) vor älteren Einträgen
         let mut map = parse(include_str!("de_consts.toml"));
         map.extend(parse(include_str!("de.toml")));
+        map.extend(parse(include_str!("de_ribbon.toml")));
         map
     })
 }

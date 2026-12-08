@@ -26,7 +26,7 @@ egui-phosphor.workspace = true
 egui-wgpu.workspace = true
 egui.workspace = true
 egui_dock.workspace = true
-egui_extras.workspace = true
+egui_extras = { workspace = true, features = ["svg"] }
 egui_plot.workspace = true
 egui_tracing.workspace = true
 encase.workspace = true
