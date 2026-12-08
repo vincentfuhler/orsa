@@ -87,10 +87,22 @@ pub enum Tool {
     Orient,
 }
 
+/// mslicer-ai: wird jeden Frame aus der Konfiguration gespiegelt (Menüband › Drucken), damit der
+/// Druckende-Rückruf im Netzwerk-Thread die aktuellen Einstellungen sieht.
 #[derive(Default)]
 pub struct SharedPrintCompletion {
-    pub webhook: Webhook,
-    pub alert: bool,
+    pub webhook: std::sync::Mutex<Webhook>,
+    pub alert: std::sync::atomic::AtomicBool,
+}
+
+impl SharedPrintCompletion {
+    pub fn sync(&self, webhook: &Webhook, alert: bool) {
+        self.alert.store(alert, std::sync::atomic::Ordering::Relaxed);
+        let mut current = self.webhook.lock().unwrap();
+        if *current != *webhook {
+            *current = webhook.clone();
+        }
+    }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]

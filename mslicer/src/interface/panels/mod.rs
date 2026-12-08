@@ -4,7 +4,7 @@ use std::{
 };
 
 mod logs;
-mod models;
+pub mod models;
 pub mod notes;
 pub mod resin;
 pub mod remote_print;

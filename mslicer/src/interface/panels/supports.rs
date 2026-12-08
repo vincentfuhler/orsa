@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use common::units::Milimeter;
-use egui::{Button, ComboBox, Context, DragValue, Ui, Widget};
-use egui_phosphor::regular::{LINE_SEGMENT, SELECTION_INVERSE, TRASH};
+use egui::{Button, Context, DragValue, Ui, Widget};
+use egui_phosphor::regular::LINE_SEGMENT;
 use slicer::geometry::mesh::MeshBuilder;
-use tools::supports::{auto::route_support, mesh::SupportPreset};
+use tools::supports::auto::route_support;
 
 use crate::{
     core::App,
@@ -17,87 +17,23 @@ const IN_DEV_WARNING: &str = "Support generation and placement is still in devel
 pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     // mslicer-ai: „Alle vorbereiten“ und „Auto“ entfallen – „Stützen generieren“ im Menüband
     // bereitet das Modell bei Bedarf selbst vor.
-    let selected = &mut app.state.selected_supports;
-    let selected_count = selected.count();
-    if selected_count > 0 {
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(4.0);
-
-        let models = selected.model_count();
+    // Stärke, Spitzen-Ø, Abstand, Raft-Höhe, Anhebung und Löschen stehen im Menüband (Reiter Stützen).
+    let selected = &app.state.selected_supports;
+    if selected.count() > 0 {
+        let (count, models) = (selected.count(), selected.model_count());
         ui.label(format!(
-            "{selected_count} support{} selected across {models} model{}.",
-            ["", "s"][(selected_count != 1) as usize],
+            "{count} support{} selected across {models} model{}.",
+            ["", "s"][(count != 1) as usize],
             ["", "s"][(models != 1) as usize],
         ));
-
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(cat!(TRASH, tr!(" Delete"))).clicked() {
-                for support in selected.iter() {
-                    let model = app.project.model(support.model).unwrap();
-                    model.supports.remove(support.support);
-                    model.supports.invalidate_cache();
-                }
-                selected.clear();
-            }
-
-            ui.button(cat!(SELECTION_INVERSE, tr!(" Deselect")))
-                .clicked()
-                .then(|| selected.clear());
-        });
-
         ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(4.0);
-    } else {
-        ui.add_space(8.0);
     }
-
-    ui.collapsing(tr!("Support"), |ui| {
-        ui.label(tr!("Preset"));
-        ui.horizontal(|ui| {
-            ComboBox::from_id_salt("preset")
-                .selected_text("todo")
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut app.project.support_config.preset,
-                        SupportPreset::LIGHT,
-                        crate::i18n::tr_ctx("support preset", "Light"),
-                    );
-                    ui.selectable_value(
-                        &mut app.project.support_config.preset,
-                        SupportPreset::MDEIUM,
-                        crate::i18n::tr_ctx("support preset", "Medium"),
-                    );
-                    ui.selectable_value(
-                        &mut app.project.support_config.preset,
-                        SupportPreset::HEAVY,
-                        crate::i18n::tr_ctx("support preset", "Heavy"),
-                    );
-                });
-            ui.take_available_width();
-        });
-        ui.end_row();
-    });
 
     let config = &mut app.project.support_config.auto_placement;
     ui.collapsing(tr!("Auto Placement"), |ui| {
         grid("auto_placement").show(ui, |ui| {
-            ui.label(tr!("Default Lift"));
-            (app.project.support_config.default_lift)
-                .with::<Milimeter, _>(|x| DragValue::new(x).suffix(tr!(" mm")).ui(ui));
-            ui.end_row();
-
             ui.label(tr!("Max Angle"));
             DragValue::new(&mut config.max_angle).speed(0.01).ui(ui);
-            ui.end_row();
-
-            ui.label(tr!("Face Support Spacing"));
-            DragValue::new(&mut config.face_support_spacing)
-                .suffix(tr!(" mm"))
-                .speed(0.01)
-                .ui(ui);
             ui.end_row();
 
             ui.label(tr!("Edge Angle Delta"));
@@ -129,12 +65,6 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         grid("raft").show(ui, |ui| {
             let config = &mut app.project.support_config;
 
-            ui.label(tr!("Height"));
-            config.raft_height.with::<Milimeter, _>(|x| {
-                DragValue::new(x).suffix(tr!(" mm")).speed(0.1).ui(ui);
-            });
-            ui.end_row();
-
             ui.label(tr!("Offset"));
             ui.horizontal(|ui| {
                 config.raft_offset.with::<Milimeter, _>(|x| {
@@ -150,6 +80,17 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     ui.separator();
     ui.add_space(4.0);
     ui.label(crate::i18n::tr(IN_DEV_WARNING));
+}
+
+/// mslicer-ai: gewählte Stützen löschen (Menüband › Stützen › Manuell).
+pub fn delete_selected(app: &mut App) {
+    let selected = &mut app.state.selected_supports;
+    for support in selected.iter() {
+        let model = app.project.model(support.model).unwrap();
+        model.supports.remove(support.support);
+        model.supports.invalidate_cache();
+    }
+    selected.clear();
 }
 
 pub fn generate_support(app: &mut App, model: usize) {

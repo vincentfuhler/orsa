@@ -71,7 +71,7 @@ fn file_menu(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
         labeled_separator(ui, tr!("Project"));
         menu_button((ui, app, ctx), &shortcuts::NEW_PROJECT_SHORTCUT, tr!("New"));
-        menu_button((ui, app, ctx), &shortcuts::LOAD_PROJECT_SHORTCUT, tr!("Open"));
+        // mslicer-ai: Öffnen und Speichern stehen im Menüband (Modell › Datei).
         ui.add_enabled_ui(!app.config.ui.recents.is_empty(), |ui| {
             let mut action = None;
             ui.menu_button(tr!("Recent"), |ui| {
@@ -106,7 +106,6 @@ fn file_menu(app: &mut App, ui: &mut Ui, ctx: &Context) {
                 }
             }
         });
-        menu_button((ui, app, ctx), &shortcuts::SAVE_PROJECT_SHORTCUT, tr!("Save"));
         ui.add_enabled_ui(app.project.path.is_some(), |ui| {
             menu_button((ui, app, ctx), &shortcuts::SAVE_AS_PROJECT_SHORTCUT, tr!("Save As"))
         });

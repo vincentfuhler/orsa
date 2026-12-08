@@ -10,13 +10,13 @@ use std::{
 
 use egui::{
     Align, Align2, Button, CollapsingHeader, Color32, ComboBox, Context, CursorIcon, DragValue,
-    FontId, FontSelection, Frame, Grid, Id, Image, ImageSource, Layout, ProgressBar, Rect,
-    RichText, ScrollArea, Sense, SidePanel, Slider, StrokeKind, Style, Ui, Vec2, Widget,
-    load::SizedTexture, panel::Side, style::HandleShape, text::LayoutJob, vec2,
+    FontId, Frame, Grid, Id, Image, ImageSource, Layout, ProgressBar, Rect,
+    RichText, ScrollArea, Sense, SidePanel, Slider, StrokeKind, Ui, Vec2, Widget,
+    load::SizedTexture, panel::Side, style::HandleShape, vec2,
 };
 use egui_phosphor::regular::{
-    ARROW_CLOCKWISE, ARROW_COUNTER_CLOCKWISE, CARET_DOWN, CARET_UP, CLOCK, CORNERS_IN, CROSSHAIR,
-    CUBE_TRANSPARENT, DROP, FLOPPY_DISK_BACK, PAPER_PLANE_TILT, SIDEBAR, SWAP, TEXT_AA, TRASH,
+    ARROW_CLOCKWISE, ARROW_COUNTER_CLOCKWISE, CARET_DOWN, CARET_UP, CLOCK, CORNERS_IN,
+    CUBE_TRANSPARENT, DROP, SIDEBAR, SWAP, TEXT_AA, TRASH,
     VECTOR_THREE, VECTOR_TWO,
 };
 use egui_plot::{Line, LineStyle, Plot, VLine};
@@ -30,7 +30,7 @@ use crate::{
         App,
         config::{
             Config,
-            sliced::{Currency, SlicePreviewCoordinateSpace, SlicePreviewView, SlicedConfig},
+            sliced::{SlicePreviewCoordinateSpace, SlicePreviewView, SlicedConfig},
         },
         slice::{
             PreviewImage, SliceOperation,
@@ -56,8 +56,8 @@ use common::{
     progress::Progress,
     serde::DynamicSerializer,
     slice::{
-        Layer, SliceConfig, SliceMode,
-        format::{CtbFormat, Format, RasterFormat, VectorFormat},
+        Layer, SliceConfig,
+        format::{CtbFormat, Format, RasterFormat},
         print_time,
     },
     units::{Centimeter, Micrometer, Milimeter},
@@ -80,7 +80,6 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         let progress = &slice_operation.progress;
 
         if let Some(result) = slice_operation.result().as_mut() {
-            let format = app.project.slice_config.mode;
 
             if mem::take(&mut result.fresh) {
                 app.state.preview_layer = 1;
@@ -130,109 +129,14 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                         sidebar_button(&mut app.config.sliced, ui);
                         ui.separator();
 
-                        let enabled =
-                            app.remote_print.is_initialized() && format == SliceMode::Raster;
-                        ui.add_enabled_ui(enabled, |ui| {
-                            ui.menu_button(cat!(PAPER_PLANE_TILT, tr!(" Send to Printer")), |ui| {
-                                ui.set_width(150.0);
-
-                                let clients = app.remote_print.clients();
-                                (clients.is_empty()).then(|| ui.label(tr!("No printers connected.")));
-
-                                for client in clients.iter() {
-                                    let mut layout_job = LayoutJob::default();
-                                    RichText::new(format!("{} ", client.name)).append_to(
-                                        &mut layout_job,
-                                        &Style::default(),
-                                        FontSelection::Default,
-                                        Align::LEFT,
-                                    );
-                                    RichText::new(&client.mainboard).monospace().append_to(
-                                        &mut layout_job,
-                                        &Style::default(),
-                                        FontSelection::Default,
-                                        Align::LEFT,
-                                    );
-
-                                    if ui
-                                        .add_enabled(client.can_transfer(), Button::new(layout_job))
-                                        .clicked()
-                                    {
-                                        let file = result.slice_data().file(
-                                            &Progress::new(),
-                                            &result.config,
-                                            &slice_operation.preview(),
-                                            RasterFormat::Ctb(CtbFormat::Encrypted).into(),
-                                        );
-
-                                        let mut serializer = DynamicSerializer::new();
-                                        file.serialize(&mut serializer, &Progress::new());
-                                        let data = Arc::new(serializer.into_inner());
-
-                                        name_popup(client.mainboard.clone(), data)
-                                            .open(&mut app.popup);
-                                    }
-                                }
-                            });
-                        });
-
-                        match result.config.mode {
-                            SliceMode::Raster => {
-                                ui.menu_button(cat!(FLOPPY_DISK_BACK, tr!(" Save")), |ui| {
-                                    ui.set_width(150.0);
-                                    for format in RasterFormat::ALL {
-                                        let disabled = result.variable_layer_thickness.is_some()
-                                            && matches!(format, RasterFormat::NanoDLP);
-
-                                        let mut response =
-                                            ui.add_enabled(!disabled, Button::new(format.name()));
-                                        if let Some(tip) = format.tip() {
-                                            response = response.on_hover_text(tip);
-                                        }
-
-                                        if response.clicked() {
-                                            app.tasks.add(save_file(
-                                                result.config.clone(),
-                                                slice_operation.preview(),
-                                                Format::Raster(format),
-                                                result.slice_data(),
-                                            ));
-                                        }
-                                    }
-                                });
-                            }
-                            SliceMode::Vector => {
-                                if ui.button(cat!(FLOPPY_DISK_BACK, tr!(" Save"))).clicked() {
-                                    app.tasks.add(save_file(
-                                        result.config.clone(),
-                                        slice_operation.preview(),
-                                        Format::Vector(VectorFormat::Svg),
-                                        result.slice_data(),
-                                    ));
-                                }
-                            }
-                        }
+                        // mslicer-ai: Speichern und Senden liegen im Menüband (Reiter Drucken).
 
                         discard = ui.button(cat!(TRASH, tr!(" Unload"))).clicked();
 
                         if let GenericSliceResult::Raster(raster) = &mut result.inner {
                             ui.separator();
 
-                            ui.add_enabled_ui(!raster.detected_islands, |ui| {
-                                if ui
-                                    .button(cat!(CROSSHAIR, tr!(" Detect Islands")))
-                                    .on_hover_text(crate::i18n::tr(DETECT_ISLANDS_DESC))
-                                    .clicked()
-                                {
-                                    raster.detected_islands = true;
-                                    app.tasks.add(IslandDetection::new(
-                                        result.config.platform_resolution,
-                                        raster.layers.clone(),
-                                        raster.annotations.clone(),
-                                    ));
-                                }
-                                slice_preview
-                            });
+                            // mslicer-ai: „Inseln erkennen“ steht im Menüband (Ausrichten › Analyse).
 
                             let widgets = ui.visuals().widgets.clone();
                             ui.menu_button(
@@ -519,6 +423,51 @@ fn layer_slider(state: &mut UiState, ui: &mut egui::Ui, result: &mut RasterSlice
         visuals.fg_stroke,
         StrokeKind::Inside,
     );
+}
+
+/// mslicer-ai: `None` ohne Raster-Ergebnis, sonst ob die Inselerkennung schon lief.
+pub(crate) fn islands_state(app: &App) -> Option<bool> {
+    let op = app.slice_operation.as_ref()?;
+    let guard = op.result();
+    match &guard.as_ref()?.inner {
+        GenericSliceResult::Raster(raster) => Some(raster.detected_islands),
+        _ => None,
+    }
+}
+
+/// mslicer-ai: Inselerkennung auf dem Slice-Ergebnis starten (Menüband).
+pub(crate) fn detect_islands(app: &mut App) {
+    let Some(op) = app.slice_operation.as_ref() else { return };
+    let mut guard = op.result();
+    let Some(result) = guard.as_mut() else { return };
+    let resolution = result.config.platform_resolution;
+    if let GenericSliceResult::Raster(raster) = &mut result.inner
+        && !raster.detected_islands
+    {
+        raster.detected_islands = true;
+        app.tasks.add(IslandDetection::new(resolution, raster.layers.clone(), raster.annotations.clone()));
+    }
+}
+
+pub(crate) const DETECT_ISLANDS_TIP: &str = DETECT_ISLANDS_DESC;
+
+/// mslicer-ai: aktuelles Slice-Ergebnis als .ctb an einen Netzwerkdrucker senden (Menüband).
+pub(crate) fn remote_send(app: &mut App, mainboard: String) {
+    let Some(op) = app.slice_operation.as_ref() else { return };
+    let data = {
+        let guard = op.result();
+        let Some(result) = guard.as_ref() else { return };
+        let file = result.slice_data().file(
+            &Progress::new(),
+            &result.config,
+            &op.preview(),
+            RasterFormat::Ctb(CtbFormat::Encrypted).into(),
+        );
+        let mut serializer = DynamicSerializer::new();
+        file.serialize(&mut serializer, &Progress::new());
+        Arc::new(serializer.into_inner())
+    };
+    name_popup(mainboard, data).open(&mut app.popup);
 }
 
 fn name_popup(mainboard_id: String, data: Arc<Vec<u8>>) -> Popup {
@@ -924,11 +873,8 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
 
                     ui.label(tr!("Mass"));
                     ui.label(format!("{:.2} g", volume * app.config.sliced.resin_density));
-                    DragValue::new(&mut app.config.sliced.resin_density)
-                        .range(0.0..=f32::MAX)
-                        .speed(0.1)
-                        .suffix(tr!(" g/mL"))
-                        .ui(ui);
+                    ui.weak(format!("{:.2} {}", app.config.sliced.resin_density, tr!("g/mL")))
+                        .on_hover_text(tr!("Density and price are set with the resin in the ribbon (Slice › Resin)."));
                     ui.end_row();
 
                     ui.label(tr!("Cost"));
@@ -938,28 +884,8 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                         symbol,
                         volume * app.config.sliced.resin_cost / 1000.0
                     ));
-                    ui.horizontal(|ui| {
-                        DragValue::new(&mut app.config.sliced.resin_cost)
-                            .speed(0.1)
-                            .range(0.0..=f32::MAX)
-                            .suffix(format!(" {symbol}/L"))
-                            .ui(ui);
-
-                        ComboBox::from_id_salt("currency")
-                            .width(16.0)
-                            .selected_text(app.config.sliced.currency.symbol().to_string())
-                            .show_ui(ui, |ui| {
-                                for currency in Currency::ALL {
-                                    ui.selectable_value(
-                                        &mut app.config.sliced.currency,
-                                        currency,
-                                        currency.name(),
-                                    );
-                                }
-                            });
-
-                        ui.take_available_width();
-                    });
+                    ui.weak(format!("{:.2} {symbol}/L", app.config.sliced.resin_cost))
+                        .on_hover_text(tr!("Density and price are set with the resin in the ribbon (Slice › Resin)."));
                     ui.end_row();
                 });
         });

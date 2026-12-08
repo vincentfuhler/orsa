@@ -2,21 +2,20 @@ use std::time::Instant;
 
 use common::units::Milimeter;
 use egui::{
-    Align, CollapsingHeader, Color32, ComboBox, Context, DragValue, Grid, Layout, Response, Theme,
+    Align, CollapsingHeader, Color32, ComboBox, Context, DragValue, Grid, Layout, Response,
     Ui, Widget,
 };
 use egui_phosphor::regular::{
-    ARROW_COUNTER_CLOCKWISE, ARROWS_CLOCKWISE, FOLDER, INFO, SELECTION_ALL,
+    ARROW_COUNTER_CLOCKWISE, ARROWS_CLOCKWISE, FOLDER, INFO,
 };
 use egui_plot::{Line, Plot};
-use slicer::geometry::bounds::Bounds3D;
 use tracing::error;
 
 use crate::{
     core::{
         App,
         config::{
-            render::{AntiAliasMode, DebugRender, Projection, RenderStyle},
+            render::{AntiAliasMode, DebugRender, Projection},
             ui::{B_PER_MIB, UpdateCheckFrequency},
         },
         state::PreviewMode,
@@ -106,35 +105,9 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         });
     });
 
+    // mslicer-ai: Zurücksetzen, Alles anzeigen und Projektion stehen im Menüband (Ansicht › Kamera).
     ui.collapsing(tr!("Camera"), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(cat!(ARROW_COUNTER_CLOCKWISE, tr!(" Reset")))
-                .clicked()
-            {
-                app.camera = Default::default();
-            }
-
-            if ui.button(cat!(SELECTION_ALL, tr!(" View All"))).clicked() {
-                let mut bounds = Bounds3D::empty();
-                for model in app.project.models.iter().filter(|x| !x.hidden) {
-                    bounds.extend(&model.bounds);
-                }
-
-                if !bounds.is_empty() {
-                    let (center, r) = bounds.bounding_sphere();
-                    app.camera.target = center;
-                    app.camera.visible_sphere(app.state.workspace.aspect, r);
-                }
-            }
-        });
-        ui.add_space(8.0);
-
         grid("workspace_camera").show(ui, |ui| {
-            ui.label(tr!("Projection"));
-            projection_combobox(ui, &mut app.config.render.projection);
-            ui.end_row();
-
             ui.label(tr!("Fov"));
             ui.horizontal(|ui| {
                 let mut fov = app.camera.fov.to_degrees();
@@ -173,38 +146,16 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
     ui.collapsing(tr!("Models"), |ui| {
         grid("style").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(tr!("Render Style"));
-                ui.label(crate::i18n::tr(INFO))
-                    .on_hover_text(tr!("This setting is really only intended for debugging."));
-            });
-            ComboBox::from_id_salt("render_style")
-                .selected_text(app.config.render.style.name())
-                .show_ui(ui, |ui| {
-                    for style in RenderStyle::ALL {
-                        ui.selectable_value(&mut app.config.render.style, style, style.name());
-                    }
-                });
-            ui.end_row();
-
-            ui.label(tr!("Overhangs"));
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut app.config.render.overhangs.0, "");
-                DragValue::new(&mut app.config.render.overhangs.1)
-                    .range(0.0..=360.0)
-                    .speed(0.1)
-                    .suffix("°")
-                    .ui(ui);
-            });
-            ui.end_row();
-
+            // mslicer-ai: Darstellung, Überhänge und Begrenzungsrahmen (an/aus) im Menüband (Ansicht).
             ui.label(tr!("Normals"));
             debug_renderer(ui, &mut app.config.render.normals);
             ui.end_row();
 
-            ui.label(tr!("Bounding Boxes"));
+            ui.label(tr!("Bounding Box Color"));
             ui.horizontal(|ui| {
-                debug_renderer(ui, &mut app.config.render.bounding_box);
+                app.config.render.bounding_box.color.with_linear(|color| {
+                    ui.color_edit_button_rgb(color.as_slice_mut());
+                });
                 ui.take_available_width();
             });
             ui.end_row();
@@ -237,11 +188,9 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         ui,
     );
 
+    // mslicer-ai: Ambient Occlusion an/aus im Menüband (Ansicht › Hilfslinien); hier die Parameter.
     let ao = &mut app.config.render.ambient_occlusion;
-    ao.enabled = collapsing_toggle(
-        tr!("Ambient Occlusion"),
-        ao.enabled,
-        |ui| {
+    ui.collapsing(tr!("Ambient Occlusion"), |ui| {
             ui.label(crate::i18n::tr(SSAO_DESC));
             ui.add_space(4.0);
 
@@ -308,46 +257,13 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                     ui.end_row();
                 });
             });
-        },
-        false,
-        ui,
-    );
+    });
 
     ui.add_space(8.0);
     ui.heading(tr!("Miscellaneous"));
     ui.collapsing(tr!("Interface"), |ui| {
         grid("interface").show(ui, |ui| {
-            ui.label(tr!("Theme"));
-            ComboBox::from_id_salt("theme")
-                .selected_text(match app.config.ui.theme {
-                    Theme::Dark => tr!("Dark"),
-                    Theme::Light => tr!("Light"),
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut app.config.ui.theme, Theme::Dark, tr!("Dark"));
-                    ui.selectable_value(&mut app.config.ui.theme, Theme::Light, tr!("Light"));
-                });
-            ui.end_row();
-
-            ui.label(tr!("Language"));
-            ComboBox::from_id_salt("language")
-                .selected_text(app.config.ui.language.native_name())
-                .show_ui(ui, |ui| {
-                    for lang in crate::i18n::Language::ALL {
-                        ui.selectable_value(&mut app.config.ui.language, lang, lang.native_name());
-                    }
-                });
-            ui.end_row();
-
-            ui.label(tr!("Grid Size"));
-            ui.horizontal(|ui| {
-                dragger(ui, "", &mut app.config.render.grid_size, |x| {
-                    x.speed(0.1).range(1.0..=f32::MAX)
-                });
-                ui.take_available_width();
-            });
-            ui.end_row();
-
+            // mslicer-ai: Design, Sprache und Gittergröße stehen im Menüband (Ansicht).
             ui.horizontal(|ui| {
                 ui.label(tr!("Basis Size"));
                 ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(BASIS_TIP));

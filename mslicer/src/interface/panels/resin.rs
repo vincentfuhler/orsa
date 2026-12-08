@@ -52,7 +52,7 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
                 };
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(text).color(color).size(12.0)).on_hover_text(&resin.source);
-                    ui.label(RichText::new(format!("· {:.2} g/ml · {} µm", resin.density_g_ml, (resin.layer_height_mm * 1000.0).round())).weak().size(12.0));
+                    density_price(app, ui);
                 });
                 let modified = !resin.matches(&app.project.slice_config, &app.config.sliced);
                 ui.horizontal(|ui| {
@@ -74,7 +74,10 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
                 modified
             }
             None => {
-                ui.label(RichText::new(tr!("Choose a resin profile")).color(AMBER).size(12.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr!("Choose a resin profile")).color(AMBER).size(12.0));
+                    density_price(app, ui);
+                });
                 ui.horizontal(|ui| actions(app, ui, None));
                 true
             }
@@ -130,6 +133,24 @@ fn picker(app: &mut App, ui: &mut Ui, all: &Resins, selected: Option<&str>, labe
                 }
                 });
             });
+        });
+}
+
+/// Dichte und Preis des Harzes (für Masse und Kosten im Slice-Ergebnis).
+fn density_price(app: &mut App, ui: &mut Ui) {
+    use crate::core::config::sliced::Currency;
+    let sliced = &mut app.config.sliced;
+    ui.add(egui::DragValue::new(&mut sliced.resin_density).range(0.0..=5.0).speed(0.01).fixed_decimals(2).suffix(" g/ml"))
+        .on_hover_text(tr!("Density"));
+    ui.add(egui::DragValue::new(&mut sliced.resin_cost).range(0.0..=f32::MAX).speed(0.1).fixed_decimals(2).suffix("/l"))
+        .on_hover_text(tr!("Price per litre"));
+    egui::ComboBox::from_id_salt("mslicer_ai_currency")
+        .width(16.0)
+        .selected_text(sliced.currency.symbol().to_string())
+        .show_ui(ui, |ui| {
+            for currency in Currency::ALL {
+                ui.selectable_value(&mut sliced.currency, currency, currency.name());
+            }
         });
 }
 

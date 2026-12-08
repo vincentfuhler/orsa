@@ -4,7 +4,7 @@ use egui::{
     Color32, Context, DragAndDrop, Frame, Response, ScrollArea, Sense, Stroke, StrokeKind,
     TopBottomPanel, Ui, Vec2,
 };
-use egui_phosphor::regular::{COPY, FOLDER_DASHED, LINE_SEGMENT, TRASH};
+use egui_phosphor::regular::{FOLDER_DASHED, LINE_SEGMENT, TRASH};
 
 use crate::{
     core::{
@@ -23,7 +23,7 @@ use crate::{
 };
 
 mod collection;
-mod model;
+pub mod model;
 
 enum UiAction {
     None,
@@ -219,18 +219,9 @@ fn selection_properties(app: &mut App, ui: &mut Ui) {
             app.project.collections.push(collection);
         }
 
-        if shortcut(
-            kb,
-            ui.button(cat!(COPY, tr!(" Duplicate"))),
-            Keybind::Duplicate,
-        ) {
-            for id in app.state.selected.selected_models() {
-                if let Some(model) = app.project.models.iter().find(|x| x.id == id) {
-                    let new = model.clone();
-                    app.history.track(Action::ModelAdded { id: new.id });
-                    app.project.models.push(new);
-                }
-            }
+        // mslicer-ai: Duplizieren steht im Menüband (Modell › Anordnen); Tastenkürzel bleibt
+        if kb.consume(ui.ctx(), Keybind::Duplicate) {
+            duplicate_selected(app);
         }
 
         if ui.button(cat!(LINE_SEGMENT, tr!(" Prepare"))).clicked() {
@@ -248,4 +239,16 @@ fn selection_properties(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+}
+
+/// mslicer-ai: alle gewählten Modelle duplizieren (Menüband und Tastenkürzel).
+pub fn duplicate_selected(app: &mut App) {
+    let ids = app.state.selected.selected_models().collect::<Vec<_>>();
+    for id in ids {
+        if let Some(model) = app.project.models.iter().find(|x| x.id == id) {
+            let new = model.clone();
+            app.history.track(Action::ModelAdded { id: new.id });
+            app.project.models.push(new);
+        }
+    }
 }

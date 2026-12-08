@@ -86,6 +86,7 @@ pub enum Projection {
     Orthographic,
 }
 
+#[allow(dead_code)]
 impl RenderStyle {
     pub const ALL: [Self; 3] = [Self::Normals, Self::RandomTriangle, Self::Rendered];
 

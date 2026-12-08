@@ -6,13 +6,13 @@
 
 use egui::{
     Align, Align2, Button, Color32, ComboBox, Context, CornerRadius, FontId, Frame, Id, Image,
-    ImageSource, Margin, Rect, Response, RichText, Sense, Stroke, TopBottomPanel, Ui, Vec2,
+    ImageSource, Margin, Rect, Response, RichText, Sense, Stroke, TopBottomPanel, Ui, Vec2, Widget,
     load::Bytes, pos2, text::LayoutJob, vec2,
 };
 use slicer::geometry::bounds::Bounds3D;
 
 use crate::{
-    core::{App, history::Action, state::Tool},
+    core::{App, state::Tool},
     interface::{
         panels::{Tab, supports::generate_support},
         popup::{Popup, PopupApp},
@@ -75,6 +75,7 @@ pub fn active_tab(ctx: &Context) -> RibbonTab {
 
 pub fn ui(app: &mut App, ctx: &Context) {
     crate::interface::panels::slice_config::sync_platform(app);
+    (app.state.shared_webhook).sync(&app.config.remote_print.webhook, app.config.remote_print.alert_completion);
     let id = Id::new(TAB_ID);
     let mut tab: RibbonTab = ctx.data_mut(|d| *d.get_temp_mut_or_default(id));
 
@@ -131,13 +132,21 @@ pub fn ui(app: &mut App, ctx: &Context) {
 // ---------------------------------------------------------------- Reiter
 
 fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
+    use crate::interface::panels::models::{duplicate_selected, model};
     let single = single_model(app);
+    let any = app.state.selected.has_models();
 
     group(ui, tr!("File"), |ui| {
-        if large(ui, icon!("imp"), tr!("Import Model"), true, false).clicked() {
+        if large(ui, icon!("imp"), tr!("Import Model"), true, false).on_hover_text("⌘I").clicked() {
             run(app, ctx, shortcuts::IMPORT_MODEL_SHORTCUT);
         }
         ui.vertical(|ui| {
+            small(ui, icon!("open"), tr!("Open Project"), "⌘O", true)
+                .clicked()
+                .then(|| run(app, ctx, shortcuts::LOAD_PROJECT_SHORTCUT));
+            small(ui, icon!("save"), tr!("Save Project"), "⌘S", true)
+                .clicked()
+                .then(|| run(app, ctx, shortcuts::SAVE_PROJECT_SHORTCUT));
             small(ui, icon!("stl"), tr!("Export Mesh"), "", single.is_some())
                 .on_disabled_hover_text(tr(SELECT_ONE_HINT))
                 .clicked()
@@ -157,7 +166,8 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
     });
 
     group(ui, tr!("Mesh"), |ui| {
-        let r = large(ui, icon!("repair"), tr!("Repair"), single.is_some(), false);
+        let r = large(ui, icon!("repair"), tr!("Repair"), single.is_some(), false)
+            .on_disabled_hover_text(tr(SELECT_ONE_HINT));
         if r.clicked() {
             app.tasks.add(MeshRepair::new(&app.project.models[single.unwrap()]));
         }
@@ -173,15 +183,48 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
         });
     });
 
+    group(ui, tr!("Transform"), |ui| {
+        ui.add_enabled_ui(single.is_some(), |ui| {
+            egui::Grid::new("ribbon_transform").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
+                ui.label(RichText::new(tr!("Position")).size(12.0).weak());
+                match single {
+                    Some(i) => model::position_field(app, ui, i),
+                    None => placeholder_vec3(ui),
+                }
+                ui.end_row();
+                ui.label(RichText::new(tr!("Scale")).size(12.0).weak());
+                ui.horizontal(|ui| match single {
+                    Some(i) => model::scale_field(app, ui, i),
+                    None => placeholder_vec3(ui),
+                });
+                ui.end_row();
+                ui.label(RichText::new(tr!("Mesh Units")).size(12.0).weak());
+                ui.horizontal(|ui| match single {
+                    Some(i) => model::unit_field(app, ui, i),
+                    None => {
+                        ui.label(RichText::new("–").weak());
+                    }
+                });
+                ui.end_row();
+            });
+        })
+        .response
+        .on_disabled_hover_text(tr(SELECT_ONE_HINT));
+    });
+
     group(ui, tr!("Arrange"), |ui| {
-        large(ui, icon!("arrange"), tr!("Quick Layout"), !app.project.models.is_empty(), false)
+        large(ui, icon!("plate"), tr!("Drop to Plate"), any, false)
+            .on_disabled_hover_text(tr!("Select a model first."))
             .clicked()
-            .then(|| run(app, ctx, shortcuts::LAYOUT_SHORTCUT));
+            .then(|| align_selected_to_bed(app));
         ui.vertical(|ui| {
-            small(ui, icon!("dup"), tr!("Duplicate"), "", single.is_some())
-                .on_disabled_hover_text(tr(SELECT_ONE_HINT))
+            small(ui, icon!("arrange"), tr!("Quick Layout"), "", !app.project.models.is_empty())
                 .clicked()
-                .then(|| duplicate(app, single.unwrap()));
+                .then(|| run(app, ctx, shortcuts::LAYOUT_SHORTCUT));
+            small(ui, icon!("dup"), tr!("Duplicate"), "⌘D", any)
+                .on_disabled_hover_text(tr!("Select a model first."))
+                .clicked()
+                .then(|| duplicate_selected(app));
             small(ui, icon!("split"), tr!("Collect Instances"), "", app.project.models.len() > 1)
                 .clicked()
                 .then(|| collect_instances(app));
@@ -191,8 +234,18 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
     assistant(ui, icon!("claude"), tr!("Assess Mesh"));
 }
 
+/// Graue Platzhalter-Felder, solange kein einzelnes Modell gewählt ist.
+fn placeholder_vec3(ui: &mut Ui) {
+    let mut v = [0.0_f32; 3];
+    ui.add_enabled_ui(false, |ui| {
+        crate::interface::components::dragger::vec3(ui, &mut v, |x| x);
+    });
+}
+
 fn orient_tab(app: &mut App, ui: &mut Ui) {
+    use crate::interface::panels::{models::model, sliced};
     let any = app.state.selected.has_models();
+    let single = single_model(app);
     group(ui, tr!("Orient"), |ui| {
         let active = app.state.tool == Tool::Orient;
         large(ui, icon!("face"), tr!("Face to Plate"), true, active)
@@ -206,6 +259,18 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    group(ui, tr!("Rotation"), |ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(tr!("X / Y / Z in degrees")).size(12.0).weak());
+            ui.add_enabled_ui(single.is_some(), |ui| match single {
+                Some(i) => model::rotation_field(app, ui, i),
+                None => placeholder_vec3(ui),
+            })
+            .response
+            .on_disabled_hover_text(tr(SELECT_ONE_HINT));
+        });
+    });
+
     group(ui, tr!("Analysis"), |ui| {
         let on = app.config.render.overhangs.0;
         large(ui, icon!("overhang"), tr!("Show Overhangs"), true, on)
@@ -216,10 +281,16 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
                 ui.label(RichText::new(tr!("Max. angle")).size(12.0).weak());
                 ui.add(egui::DragValue::new(&mut app.config.render.overhangs.1).range(0.0..=90.0).suffix("°"));
             });
-            small(ui, icon!("island"), tr!("Detect Islands"), "", true)
-                .on_hover_text(tr!("Island detection runs on the sliced result."))
+            let state = sliced::islands_state(app);
+            let label = if state == Some(true) { tr!("Islands Detected") } else { tr!("Detect Islands") };
+            small(ui, icon!("island"), label, "", state == Some(false))
+                .on_hover_text(tr(sliced::DETECT_ISLANDS_TIP))
+                .on_disabled_hover_text(tr!("Island detection runs on the sliced result. Slice first."))
                 .clicked()
-                .then(|| app.panels.focus_tab(Tab::Sliced));
+                .then(|| {
+                    sliced::detect_islands(app);
+                    app.panels.focus_tab(Tab::Sliced);
+                });
         });
     });
 
@@ -264,6 +335,16 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
         large(ui, icon!("place"), tr!("Place Supports"), true, active)
             .clicked()
             .then(|| app.state.tool = if active { Tool::Select } else { Tool::Support });
+        let any = app.state.selected_supports.count() > 0;
+        ui.vertical(|ui| {
+            small(ui, icon!("del"), tr!("Delete Selected"), "", any)
+                .on_disabled_hover_text(tr!("Select supports in the 3D view first."))
+                .clicked()
+                .then(|| crate::interface::panels::supports::delete_selected(app));
+            small(ui, icon!("mark"), tr!("Deselect"), "", any)
+                .clicked()
+                .then(|| app.state.selected_supports.clear());
+        });
     });
 
     group(ui, tr!("Preset"), |ui| {
@@ -281,7 +362,7 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
                     tr!("Custom")
                 }
             };
-            ui.horizontal(|ui| {
+            egui::Grid::new("ribbon_support_preset_grid").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
                 ui.label(RichText::new(tr!("Strength")).size(12.0).weak());
                 ComboBox::from_id_salt("ribbon_support_preset")
                     .width(96.0)
@@ -292,7 +373,43 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
                             ui.selectable_value(preset, p, label);
                         }
                     });
+                ui.end_row();
+
+                ui.label(RichText::new(tr!("Tip Ø")).size(12.0).weak());
+                preset.tip_radius.with::<common::units::Milimeter, _>(|r| {
+                    let mut d = *r * 2.0;
+                    if egui::DragValue::new(&mut d).speed(0.01).range(0.05..=5.0).fixed_decimals(2).suffix(" mm").ui(ui).changed() {
+                        *r = d / 2.0;
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new(tr!("Spacing")).size(12.0).weak());
+                let placement = &mut app.project.support_config.auto_placement;
+                egui::DragValue::new(&mut placement.face_support_spacing)
+                    .speed(0.01)
+                    .range(0.1..=50.0)
+                    .suffix(" mm")
+                    .ui(ui)
+                    .on_hover_text(tr!("Distance between supports under flat downward faces."));
+                ui.end_row();
             });
+        });
+    });
+
+    group(ui, tr!("Foundation"), |ui| {
+        egui::Grid::new("ribbon_support_base").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
+            let config = &mut app.project.support_config;
+            ui.label(RichText::new(tr!("Raft")).size(12.0).weak());
+            config.raft_height.with::<common::units::Milimeter, _>(|x| {
+                egui::DragValue::new(x).suffix(" mm").speed(0.1).range(0.0..=20.0).ui(ui)
+            }).on_hover_text(tr!("Height of the raft under the supports. The raft offset is set in the side panel."));
+            ui.end_row();
+            ui.label(RichText::new(tr!("Lift off Plate")).size(12.0).weak());
+            config.default_lift.with::<common::units::Milimeter, _>(|x| {
+                egui::DragValue::new(x).suffix(" mm").speed(0.1).range(0.0..=50.0).ui(ui)
+            }).on_hover_text(tr!("How far the model is lifted off the plate when supports are generated."));
+            ui.end_row();
         });
     });
 
@@ -352,6 +469,27 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    group(ui, tr!("Exposure"), |ui| {
+        egui::Grid::new("ribbon_exposure").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
+            ui.label(RichText::new(tr!("Layer")).size(12.0).weak());
+            slice_config::exposure_time_field(app, ui, false);
+            ui.end_row();
+            ui.label(RichText::new(tr!("Bottom")).size(12.0).weak());
+            slice_config::exposure_time_field(app, ui, true);
+            ui.end_row();
+        });
+        ui.vertical(|ui| {
+            small(ui, icon!("remap"), tr!("Exposure Curve"), "", true)
+                .on_hover_text(tr!("Maps grayscale values of anti-aliased edges to the exposure. Lift, retract and power per phase are set in the side panel."))
+                .clicked()
+                .then(|| {
+                    Popup::new(tr!("Exposure Curve"), slice_config::exposure_curve)
+                        .close_button(true)
+                        .open(&mut app.popup)
+                });
+        });
+    });
+
     group(ui, tr!("Quality"), |ui| {
         egui::Grid::new("ribbon_quality").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
             ui.label(RichText::new(tr!("Slice Mode")).size(12.0).weak());
@@ -386,6 +524,8 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
 }
 
 fn print_tab(app: &mut App, ui: &mut Ui) {
+    use crate::{core::state::RemotePrintConnectStatus, interface::panels::{remote_print, sliced}};
+    use ::remote_print::client::{PrintState, TransferState};
     use common::slice::{SliceMode, format::{Format, RasterFormat, VectorFormat}};
 
     // Slice-Ergebnis für den Export einsammeln (falls vorhanden)
@@ -395,30 +535,171 @@ fn print_tab(app: &mut App, ui: &mut Ui) {
             (r.config.clone(), op.preview(), r.slice_data(), r.variable_layer_thickness.is_some())
         })
     });
+    let raster = export.as_ref().is_some_and(|e| e.0.mode == SliceMode::Raster);
 
     group(ui, tr!("File"), |ui| {
-        let resp = large(ui, icon!("goo"), tr!("Save Sliced File"), export.is_some(), false)
-            .on_disabled_hover_text(tr!("Slice first."));
-        if let Some((config, preview, data, variable)) = export {
-            egui::Popup::menu(&resp).show(|ui| {
-                ui.set_width(170.0);
-                match config.mode {
-                    SliceMode::Raster => {
-                        for format in RasterFormat::ALL {
-                            let disabled = variable && matches!(format, RasterFormat::NanoDLP);
-                            if ui.add_enabled(!disabled, Button::new(format.name())).clicked() {
-                                app.tasks.add(save_file(config.clone(), preview.clone(), Format::Raster(format), data.clone()));
-                            }
+        let (label, format) = match export.as_ref().map(|e| e.0.mode) {
+            Some(SliceMode::Vector) => (tr!("Save as .svg"), Format::Vector(VectorFormat::Svg)),
+            _ => (tr!("Save as .goo"), Format::Raster(RasterFormat::Goo)),
+        };
+        let save = primary(ui, icon!("goo"), label, export.is_some()).on_disabled_hover_text(tr!("Slice first."));
+        if save.clicked()
+            && let Some((config, preview, data, _)) = export.clone()
+        {
+            app.tasks.add(save_file(config, preview, format, data));
+        }
+        ui.vertical(|ui| {
+            let other = small(ui, icon!("goo"), tr!("Other Formats"), "", raster)
+                .on_disabled_hover_text(tr!("Slice first."));
+            if let Some((config, preview, data, variable)) = export.clone().filter(|_| raster) {
+                egui::Popup::menu(&other).show(|ui| {
+                    ui.set_width(170.0);
+                    for format in RasterFormat::ALL {
+                        let disabled = variable && matches!(format, RasterFormat::NanoDLP);
+                        let mut r = ui.add_enabled(!disabled, Button::new(format.name()));
+                        if let Some(tip) = format.tip() {
+                            r = r.on_hover_text(tip);
+                        }
+                        if r.clicked() {
+                            app.tasks.add(save_file(config.clone(), preview.clone(), Format::Raster(format), data.clone()));
                         }
                     }
-                    SliceMode::Vector => {
-                        if ui.button(Format::Vector(VectorFormat::Svg).name()).clicked() {
-                            app.tasks.add(save_file(config.clone(), preview.clone(), Format::Vector(VectorFormat::Svg), data.clone()));
-                        }
-                    }
+                });
+            }
+        });
+    });
+
+    // Drucker im Netzwerk
+    let initialized = app.remote_print.is_initialized();
+    let clients = if initialized { app.remote_print.clients() } else { Vec::new() };
+    let target_id = Id::new("mslicer_ai_print_target");
+    let wanted: Option<String> = ui.ctx().data(|d| d.get_temp(target_id));
+    let target = clients
+        .iter()
+        .find(|c| Some(&c.mainboard) == wanted.as_ref())
+        .or(clients.first());
+    let busy = app.state.remote_print_connecting != RemotePrintConnectStatus::None;
+
+    group(ui, tr!("Printers on the Network"), |ui| {
+        if !initialized {
+            large(ui, icon!("printerNet"), tr!("Enable Remote Print"), true, false)
+                .on_hover_text(tr!("Remote print services are disabled by default for security reasons. Only Chitu mainboard printers are supported."))
+                .clicked()
+                .then(|| remote_print::initialize(app));
+            return;
+        }
+        large(ui, icon!("scan"), tr!("Scan"), !busy, false)
+            .on_hover_text(tr!("Searches the local network for printers."))
+            .clicked()
+            .then(|| remote_print::scan(app));
+        let can_transfer = target.as_ref().is_some_and(|c| c.can_transfer());
+        let upload = large(ui, icon!("upload"), tr!("Upload"), can_transfer, false)
+            .on_hover_text(tr!("Sends a file to the selected printer. Start the print afterwards under Print Job."))
+            .on_disabled_hover_text(tr!("Connect a printer first."));
+        if let Some(mb) = target.map(|c| c.mainboard.clone()) {
+            egui::Popup::menu(&upload).show(|ui| {
+                ui.set_width(200.0);
+                if ui.add_enabled(raster, Button::new(tr!("Current Slice Result"))).on_disabled_hover_text(tr!("Slice first.")).clicked() {
+                    sliced::remote_send(app, mb.clone());
+                }
+                if ui.button(tr!("File from Disk (.goo / .ctb)…")).clicked() {
+                    remote_print::upload_file(app, mb.clone());
                 }
             });
         }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            match &target {
+                Some(t) => {
+                    ComboBox::from_id_salt("mslicer_ai_print_target")
+                        .width(190.0)
+                        .selected_text(&t.name)
+                        .show_ui(ui, |ui| {
+                            for c in &clients {
+                                if ui.selectable_label(c.mainboard == t.mainboard, &c.name).clicked() {
+                                    ui.ctx().data_mut(|d| d.insert_temp(target_id, c.mainboard.clone()));
+                                }
+                            }
+                        });
+                }
+                None => {
+                    let text = match app.state.remote_print_connecting {
+                        RemotePrintConnectStatus::Scanning => tr!("Scanning for printers…"),
+                        RemotePrintConnectStatus::Connecting => tr!("Connecting to printer…"),
+                        _ => tr!("No printer connected"),
+                    };
+                    ui.label(RichText::new(text).size(12.0).weak());
+                }
+            }
+            let add = small(ui, icon!("printer"), tr!("Add Printer…"), "", !busy)
+                .on_hover_text(tr!("Connect to a printer by its IP address."));
+            egui::Popup::menu(&add)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.label(tr!("IP address of the printer:"));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut app.state.working_address).hint_text("192.168.1.233").desired_width(140.0));
+                        if ui.button(tr!("Connect")).clicked() && remote_print::connect(app) {
+                            ui.close();
+                        }
+                    });
+                });
+            small(ui, icon!("stop"), tr!("Disable Remote Print"), "", true)
+                .clicked()
+                .then(|| app.remote_print.shutdown());
+        });
+    });
+
+    group(ui, tr!("Print Job"), |ui| {
+        let (mb, print, transfer) = match &target {
+            Some(t) => (t.mainboard.as_str(), Some(&t.print), Some(&t.transfer)),
+            None => ("", None, None),
+        };
+        let uploaded = match (print, transfer) {
+            (Some(PrintState::None), Some(TransferState::Complete { file })) => Some(file.clone()),
+            _ => None,
+        };
+        let printing = matches!(print, Some(PrintState::Printing { .. }));
+        let paused = matches!(print, Some(PrintState::Stopped { pause: true, .. }));
+
+        let start = large(ui, icon!("play"), tr!("Start Print"), uploaded.is_some(), false)
+            .on_disabled_hover_text(tr!("Upload a sliced file first."));
+        if start.clicked()
+            && let Some(file) = &uploaded
+            && let Err(e) = app.remote_print.print(mb, file)
+        {
+            tracing::warn!("Failed to start print: {e:?}");
+        }
+        ui.vertical(|ui| {
+            let mut result = Ok(());
+            if small(ui, icon!("pause"), tr!("Pause"), "", printing).clicked() {
+                result = app.remote_print.pause_print(mb);
+            }
+            if small(ui, icon!("play"), tr!("Resume"), "", paused).clicked() {
+                result = app.remote_print.resume_print(mb);
+            }
+            if small(ui, icon!("stop"), tr!("Cancel"), "", printing || paused).clicked() {
+                result = app.remote_print.stop_print(mb);
+            }
+            if let Err(e) = result {
+                tracing::warn!("Failed to execute print action: {e:?}");
+            }
+        });
+        if let Some(PrintState::Printing { base }) = print {
+            ui.label(RichText::new(format!("{} / {}", base.layer, base.total_layers)).size(12.0).weak());
+        }
+    });
+
+    group(ui, tr!("Notification"), |ui| {
+        ui.vertical(|ui| {
+            let cfg = &mut app.config.remote_print;
+            if toggle_small(ui, icon!("note"), tr!("Notify on print completion"), cfg.alert_completion) {
+                cfg.alert_completion = !cfg.alert_completion;
+            }
+            if toggle_small(ui, icon!("hook"), tr!("Webhook on print completion"), cfg.webhook.enabled) {
+                cfg.webhook.enabled = !cfg.webhook.enabled;
+            }
+        });
     });
 
     assistant(ui, icon!("claude"), tr!("Release Check"));
@@ -523,9 +804,23 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
             large(ui, icon, label, true, on).clicked().then(|| *style = s);
         }
         ui.vertical(|ui| {
+            let on = app.config.render.overhangs.0;
+            toggle_small(ui, icon!("overhang"), tr!("Color Overhangs"), on)
+                .then(|| app.config.render.overhangs.0 = !on);
+        });
+    });
+    group(ui, tr!("Guides"), |ui| {
+        ui.vertical(|ui| {
             let on = app.config.render.bounding_box.enabled;
             toggle_small(ui, icon!("fit"), tr!("Bounding Boxes"), on)
                 .then(|| app.config.render.bounding_box.enabled = !on);
+            let on = app.config.render.ambient_occlusion.enabled;
+            toggle_small(ui, icon!("shade"), tr!("Ambient Occlusion"), on)
+                .then(|| app.config.render.ambient_occlusion.enabled = !on);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr!("Grid Size")).size(12.0).weak());
+                ui.add(egui::DragValue::new(&mut app.config.render.grid_size).speed(0.1).range(1.0..=f32::MAX).suffix(" mm"));
+            });
         });
     });
     group(ui, tr!("Window"), |ui| {
@@ -544,6 +839,23 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
             let on = app.config.ui.hover_overlay;
             toggle_small(ui, icon!("why"), tr!("Hover Info"), on)
                 .then(|| app.config.ui.hover_overlay = !on);
+        });
+        ui.vertical(|ui| {
+            let dark = app.config.ui.theme == egui::Theme::Dark;
+            small(ui, icon!("theme"), if dark { tr!("Light Design") } else { tr!("Dark Design") }, "", true)
+                .clicked()
+                .then(|| app.config.ui.theme = if dark { egui::Theme::Light } else { egui::Theme::Dark });
+            ui.horizontal(|ui| {
+                ui.add(Image::new(icon!("lang")).fit_to_exact_size(Vec2::splat(16.0)));
+                ComboBox::from_id_salt("ribbon_language")
+                    .width(100.0)
+                    .selected_text(app.config.ui.language.native_name())
+                    .show_ui(ui, |ui| {
+                        for lang in crate::i18n::Language::ALL {
+                            ui.selectable_value(&mut app.config.ui.language, lang, lang.native_name());
+                        }
+                    });
+            });
         });
     });
 }
@@ -572,12 +884,6 @@ fn align_selected_to_bed(app: &mut App) {
         model.align_to_bed();
         model.update_oob(&platform);
     }
-}
-
-fn duplicate(app: &mut App, index: usize) {
-    let model = app.project.models[index].clone();
-    app.history.track(Action::ModelAdded { id: model.id });
-    app.project.models.push(model);
 }
 
 fn export_mesh(app: &mut App, index: usize) {

@@ -75,22 +75,6 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     ui.add_space(8.0);
     ui.heading(tr!("Post Processors"));
 
-    ui.collapsing(tr!("Exposure Remapping"), |ui| {
-        exposure_remapping(
-            &mut slice_config.exposure_remap,
-            &mut app.state.selected_remap_point,
-            ui,
-        );
-        let editing = app.state.selected_remap_point.is_some();
-        history_tracked_value(
-            (editing, ui, &mut app.history),
-            ("exposure_remap", || {
-                SliceConfigAction::ExposureRemap(slice_config.exposure_remap.clone()).into()
-            }),
-        );
-        ui.add_space(8.0);
-    });
-
     let post_processing = &mut app.project.post_processing;
     let enabled = [
         post_processing.variable_layer_height.enabled,
@@ -214,18 +198,12 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig) -> bool {
         .column(Column::auto())
         .column(Column::remainder())
         .header(16.0, |mut row| {
+            // mslicer-ai: die Belichtungszeit steht im Menüband (Slicen › Belichtung).
             row.col(|ui| {
-                ui.label(tr!("Exposure"));
+                ui.label(tr!("Power"));
             });
 
-            row.col(|ui| {
-                DragValue::new(config.exposure_time.raw_mut())
-                    .suffix(" s")
-                    .speed(0.1)
-                    .range(0.0..=f32::MAX)
-                    .ui(ui)
-                    .being_edited(&mut editing);
-            });
+            row.col(|_ui| {});
 
             row.col(|ui| {
                 ui.label("@");
@@ -734,6 +712,42 @@ pub fn transition_tip() -> &'static str {
 }
 
 /// mslicer-ai: Nachbearbeitungs-Schalter für das Menüband (Parameter im Seitenbereich).
+/// mslicer-ai: Belichtungszeiten für das Menüband (Slicen › Belichtung).
+pub fn exposure_time_field(app: &mut App, ui: &mut Ui, bottom: bool) {
+    let cfg = &mut app.project.slice_config;
+    let (config, key) = if bottom {
+        (&mut cfg.first_exposure_config, "ribbon_first_exposure")
+    } else {
+        (&mut cfg.exposure_config, "ribbon_normal_exposure")
+    };
+    let old = config.clone();
+    let response = DragValue::new(config.exposure_time.raw_mut())
+        .suffix(" s")
+        .speed(0.1)
+        .range(0.0..=f32::MAX)
+        .ui(ui);
+    let editing = being_edited(&response);
+    history_tracked_value((editing, ui, &mut app.history), (key, || {
+        if bottom {
+            SliceConfigAction::FirstExposure(old.clone()).into()
+        } else {
+            SliceConfigAction::NormalExposure(old.clone()).into()
+        }
+    }));
+}
+
+/// mslicer-ai: Belichtungskurve als eigenes Fenster (Menüband › Slicen).
+pub(crate) fn exposure_curve(app: &mut PopupApp, ui: &mut Ui) -> bool {
+    let slice_config = &mut app.project.slice_config;
+    exposure_remapping(&mut slice_config.exposure_remap, &mut app.state.selected_remap_point, ui);
+    let editing = app.state.selected_remap_point.is_some();
+    history_tracked_value(
+        (editing, ui, &mut app.history),
+        ("exposure_remap", || SliceConfigAction::ExposureRemap(slice_config.exposure_remap.clone()).into()),
+    );
+    false
+}
+
 pub fn post_toggles(app: &mut App, ui: &mut Ui) {
     let post = &mut app.project.post_processing;
 
