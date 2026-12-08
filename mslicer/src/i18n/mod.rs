@@ -130,7 +130,12 @@ mod tests {
                 continue; // `include_str!("…")` sieht für den Scanner wie `tr!("…")` aus
             }
             let src = std::fs::read_to_string(&f).unwrap();
-            for part in src.split("tr!(\"").skip(1) {
+            for (pos, _) in src.match_indices("tr!(\"") {
+                // `include_str!("…")` u. ä. ausschließen
+                if src[..pos].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let part = &src[pos + 5..];
                 let Some(end) = part.find("\")") else { continue };
                 let key = &part[..end];
                 if key.contains('\\') {

@@ -5,8 +5,8 @@ use const_format::concatcp;
 use egui::{Color32, ComboBox, Context, DragValue, Grid, Ui, Widget, emath::OrderedFloat};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular::{
-    ARROW_COUNTER_CLOCKWISE, ARROW_LINE_DOWN, ARROW_LINE_UP, CHECK_CIRCLE, INFO, LINK_BREAK,
-    LINK_SIMPLE, NOTE_PENCIL, PENCIL, PLUS, TIMER, TRASH, WARNING,
+    ARROW_LINE_DOWN, ARROW_LINE_UP, CHECK_CIRCLE, INFO, LINK_BREAK,
+    LINK_SIMPLE, PENCIL, PLUS, TIMER, TRASH, WARNING,
 };
 use egui_plot::{Line, MarkerShape, Plot, Points};
 use itertools::Itertools;
@@ -42,19 +42,9 @@ const ANTI_ALIAS_TIP: &str = "Uses supersample anti-aliasing (SSAA) to pick gray
 const TRANSITION_LAYER_TIP: &str = "Transition layers interpolate between the bottom exposure settings and the normal exposure settings.";
 
 pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
-    ui.add_enabled_ui(
-        app.project.slice_config != app.config.default_slice_config,
-        |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.button(cat!(ARROW_COUNTER_CLOCKWISE, tr!(" Reset to Default")))
-                    .clicked()
-                    .then(|| app.project.slice_config = app.config.default_slice_config.clone());
-                (ui.button(cat!(NOTE_PENCIL, tr!(" Set Default"))).clicked())
-                    .then(|| app.config.default_slice_config = app.project.slice_config.clone());
-            });
-        },
-    );
-    ui.add_space(8.0);
+    // mslicer-ai: Harzprofile ersetzen „Auf Standard zurücksetzen / Als Standard festlegen“
+    super::resin::ui(app, ui);
+    ui.separator();
 
     let slice_config = &mut app.project.slice_config;
     grid("slice_config").show(ui, |ui| {

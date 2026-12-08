@@ -6,6 +6,7 @@ use std::{
 mod logs;
 mod models;
 pub mod notes;
+mod resin;
 pub mod remote_print;
 pub mod slice_config;
 pub mod sliced;
