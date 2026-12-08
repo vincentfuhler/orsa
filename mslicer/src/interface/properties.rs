@@ -17,7 +17,7 @@ pub fn ui(app: &mut App, ctx: &Context) {
     let (title, content): (&str, PanelUi) = match ribbon::active_tab(ctx) {
         RibbonTab::Model | RibbonTab::Orient => (tr!("Project Notes"), notes::ui),
         RibbonTab::Supports => (tr!("Support Settings"), supports::ui),
-        RibbonTab::Slice => (tr!("Print Settings"), slice_config::ui),
+        RibbonTab::Slice => (tr!("Exposure & Details"), slice_config::ui),
         RibbonTab::Print => (tr!("Remote Print"), remote_print::ui),
         RibbonTab::Tools | RibbonTab::View => return,
     };

@@ -47,6 +47,8 @@ use slicer::{
 /// - v2 (v0.5.0) — A complete rewrite using a custom serilizer/deserilizer
 ///   because of the bincode drama...
 const VERSION: u16 = 16;
+/// mslicer-ai: Kennung des optionalen Abschnitts (gewähltes Harzprofil) am Dateiende.
+const MSAI_MAGIC: &[u8] = b"MSAI-RESIN";
 const DESCRIPTION: &str = concatcp!(
     "Saved by mslicer v",
     crate::VERSION,
@@ -195,6 +197,13 @@ impl Project {
 
         ser.write_u32_be(self.collections.len() as u32);
         self.collections.iter().for_each(|c| c.serialize(ser));
+
+        // mslicer-ai: optionaler Abschnitt am Ende (ohne Versionssprung; ältere mslicer ignorieren ihn)
+        if let Some(resin) = &self.resin {
+            ser.write_bytes(MSAI_MAGIC);
+            ser.write_u32_be(resin.len() as u32);
+            ser.write_bytes(resin.as_bytes());
+        }
         progress.set_finished();
     }
 
@@ -245,10 +254,19 @@ impl Project {
             CollectionId::bump_past(max_id);
         }
 
+        let mut resin = None;
+        if des.size().saturating_sub(des.pos()) >= MSAI_MAGIC.len() + 4
+            && *des.read_bytes(MSAI_MAGIC.len()) == *MSAI_MAGIC
+        {
+            let len = des.read_u32_be() as usize;
+            resin = Some(String::from_utf8_lossy(&des.read_bytes(len)).into_owned());
+        }
+
         progress.set_finished();
         Ok(Self {
             path: None,
             notes,
+            resin,
             slice_config,
             support_config: Default::default(),
             post_processing,
@@ -331,5 +349,24 @@ fn deserialize_mesh_inner<T: Deserializer>(des: &mut T, progress: &Progress) -> 
     MeshInner {
         vertices: verts.into_boxed_slice(),
         faces: faces.into_boxed_slice(),
+    }
+}
+
+#[cfg(test)]
+mod msai_tests {
+    use super::*;
+    use common::serde::{DynamicSerializer, SliceDeserializer};
+
+    #[test]
+    fn resin_roundtrip_and_old_files() {
+        for resin in [None, Some("elegoo-grey-standard-1-0".to_string())] {
+            let project = Project { resin: resin.clone(), ..Default::default() };
+            let mut ser = DynamicSerializer::new();
+            project.serialize(&mut ser, Progress::new());
+            let bytes = ser.into_inner();
+            let mut des = SliceDeserializer::new(&bytes);
+            let back = Project::deserialize(&mut des, Progress::new()).unwrap();
+            assert_eq!(back.resin, resin);
+        }
     }
 }

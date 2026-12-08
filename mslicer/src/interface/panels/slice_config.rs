@@ -6,7 +6,7 @@ use egui::{Color32, ComboBox, Context, DragValue, Grid, Ui, Widget, emath::Order
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular::{
     ARROW_LINE_DOWN, ARROW_LINE_UP, CHECK_CIRCLE, INFO, LINK_BREAK,
-    LINK_SIMPLE, PENCIL, PLUS, TIMER, TRASH, WARNING,
+    LINK_SIMPLE, PLUS, TIMER, TRASH, WARNING,
 };
 use egui_plot::{Line, MarkerShape, Plot, Points};
 use itertools::Itertools;
@@ -28,7 +28,7 @@ use crate::{
         components::{
             BeingEditedExt, being_edited, collapsing_toggle, dragger, grid, history_tracked_value,
         },
-        popup::{Popup, PopupApp},
+        popup::PopupApp,
     },
     util::ext::FloatExt,
 };
@@ -42,9 +42,8 @@ const ANTI_ALIAS_TIP: &str = "Uses supersample anti-aliasing (SSAA) to pick gray
 const TRANSITION_LAYER_TIP: &str = "Transition layers interpolate between the bottom exposure settings and the normal exposure settings.";
 
 pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
-    // mslicer-ai: Harzprofile ersetzen „Auf Standard zurücksetzen / Als Standard festlegen“
-    super::resin::ui(app, ui);
-    ui.separator();
+    // mslicer-ai: Drucker, Harzprofil und Schichthöhe stehen im Menüband (Reiter Slicen);
+    // hier bleiben die Details.
 
     let slice_config = &mut app.project.slice_config;
     grid("slice_config").show(ui, |ui| {
@@ -61,29 +60,6 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         if slice_config.mode != old_mode {
             app.history.track(SliceConfigAction::Mode(old_mode).into());
         }
-        ui.end_row();
-
-        ui.label(tr!("Printer"));
-        ui.horizontal(|ui| {
-            ui.style_mut().spacing.item_spacing.x = 4.0;
-            ComboBox::from_id_salt("printer")
-                .selected_text(match app.state.selected_printer {
-                    SelectedPrinter::Project => Cow::Borrowed(tr!("Custom")),
-                    SelectedPrinter::Custom(i) => app.config.printers[i].name.clone(),
-                    SelectedPrinter::Preset(brand, model) => {
-                        let brand = DEFAULT_PRINTERS[brand];
-                        Cow::Owned(format!("{} {}", brand.0, brand.1[model].name))
-                    }
-                })
-                .show_ui(ui, |ui| {
-                    printer_presets(ui, &mut app.config, &mut app.state);
-                });
-
-            if ui.button(crate::i18n::tr(PENCIL)).clicked() {
-                app.popup
-                    .open(Popup::new(tr!("Edit Printer Presets"), edit_presets).close_button(true));
-            }
-        });
         ui.end_row();
 
         let platform = &mut slice_config.platform_size;
@@ -152,27 +128,6 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
             (app.project.models.iter_mut())
                 .for_each(|model| model.update_oob(&slice_config.platform_size));
         }
-
-        ui.label(tr!("Layer Height"));
-        ui.horizontal(|ui| {
-            let old_slice_height = slice_config.slice_height;
-            let mut editing = false;
-            slice_config.slice_height.with::<Micrometer, _>(|value| {
-                let response = DragValue::new(value)
-                    .suffix(" μm")
-                    .range(1.0..=f32::MAX)
-                    .ui(ui);
-                editing = being_edited(&response);
-            });
-            history_tracked_value(
-                (editing, ui, &mut app.history),
-                ("slice_height", || {
-                    SliceConfigAction::SliceHeight(old_slice_height).into()
-                }),
-            );
-            ui.take_available_width();
-        });
-        ui.end_row();
 
         ui.horizontal(|ui| {
             ui.label(tr!("Anti Aliasing"));
@@ -343,7 +298,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     );
 }
 
-fn printer_presets(ui: &mut Ui, config: &mut Config, state: &mut UiState) {
+pub(crate) fn printer_presets(ui: &mut Ui, config: &mut Config, state: &mut UiState) {
     let this_selected = matches!(state.selected_printer, SelectedPrinter::Project);
     if ui.selectable_label(this_selected, tr!("Custom")).clicked() {
         state.selected_printer = SelectedPrinter::Project;
@@ -513,7 +468,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig) -> bool {
     editing
 }
 
-fn edit_presets(app: &mut PopupApp, ui: &mut Ui) -> bool {
+pub(crate) fn edit_presets(app: &mut PopupApp, ui: &mut Ui) -> bool {
     if app.config.printers.is_empty() {
         ui.vertical_centered(|ui| ui.label(tr!("No custom printers added yet.")));
     } else {
@@ -740,4 +695,37 @@ fn elephant_foot_fixer(this: &mut ElephantFootFixer, ui: &mut Ui) -> bool {
         });
 
     editing
+}
+
+
+/// mslicer-ai: Druckerauswahl für das Menüband (Reiter Slicen).
+pub fn printer_combo(app: &mut App, ui: &mut Ui) {
+    ComboBox::from_id_salt("printer")
+        .width(200.0)
+        .selected_text(match app.state.selected_printer {
+            SelectedPrinter::Project => Cow::Borrowed(tr!("Custom")),
+            SelectedPrinter::Custom(i) => app.config.printers[i].name.clone(),
+            SelectedPrinter::Preset(brand, model) => {
+                let brand = DEFAULT_PRINTERS[brand];
+                Cow::Owned(format!("{} {}", brand.0, brand.1[model].name))
+            }
+        })
+        .show_ui(ui, |ui| {
+            printer_presets(ui, &mut app.config, &mut app.state);
+        });
+}
+
+/// mslicer-ai: Schichthöhe für das Menüband (mit Verlauf wie zuvor).
+pub fn layer_height_field(app: &mut App, ui: &mut Ui) {
+    let slice_config = &mut app.project.slice_config;
+    let old_slice_height = slice_config.slice_height;
+    let mut editing = false;
+    slice_config.slice_height.with::<Micrometer, _>(|value| {
+        let response = DragValue::new(value).suffix(" μm").range(1.0..=f32::MAX).ui(ui);
+        editing = being_edited(&response);
+    });
+    history_tracked_value(
+        (editing, ui, &mut app.history),
+        ("slice_height", || SliceConfigAction::SliceHeight(old_slice_height).into()),
+    );
 }

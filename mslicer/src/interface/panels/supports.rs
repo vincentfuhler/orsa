@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use common::units::Milimeter;
 use egui::{Button, ComboBox, Context, DragValue, Ui, Widget};
-use egui_phosphor::regular::{LINE_SEGMENT, SELECTION_INVERSE, SPARKLE, TRASH};
+use egui_phosphor::regular::{LINE_SEGMENT, SELECTION_INVERSE, TRASH};
 use slicer::geometry::mesh::MeshBuilder;
 use tools::supports::{auto::route_support, mesh::SupportPreset};
 
@@ -15,29 +15,8 @@ use crate::{
 const IN_DEV_WARNING: &str = "Support generation and placement is still in development. For the time being consider using RuneBrace for support placement.\n\nAt the moment supports are not saved into the project file!";
 
 pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
-    ui.horizontal_wrapped(|ui| {
-        prepare(app, ui);
-
-        ui.menu_button(cat!(SPARKLE, tr!(" Auto")), |ui| {
-            ui.set_width(200.0);
-
-            let mut any = false;
-            for idx in 0..app.project.models.len() {
-                let model = &app.project.models[idx];
-                if model.has_acceleration_structures() {
-                    any = true;
-                    if ui.button(&model.name).clicked() {
-                        generate_support(app, idx);
-                    }
-                }
-            }
-
-            if !any {
-                ui.label(tr!("No models have been prepared for supports."));
-            }
-        });
-    });
-
+    // mslicer-ai: „Alle vorbereiten“ und „Auto“ entfallen – „Stützen generieren“ im Menüband
+    // bereitet das Modell bei Bedarf selbst vor.
     let selected = &mut app.state.selected_supports;
     let selected_count = selected.count();
     if selected_count > 0 {
@@ -244,6 +223,7 @@ pub fn manual_support_placement(app: &mut App, clicked: bool) {
     app.state.support_preview = (!builder.is_empty()).then(|| builder.build());
 }
 
+#[allow(dead_code)]
 fn prepare(app: &mut App, ui: &mut Ui) {
     let active = (app.project.models.iter()).any(|model| !model.has_acceleration_structures());
     let button = Button::new(cat!(LINE_SEGMENT, tr!(" Prepare All")));

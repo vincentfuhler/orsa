@@ -227,11 +227,35 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
 
 fn supports_tab(app: &mut App, ui: &mut Ui) {
     let single = single_model(app);
+    let pending_id = Id::new("mslicer_ai_pending_generate");
+    let pending: Option<crate::core::project::model::ModelId> = ui.ctx().data(|d| d.get_temp(pending_id));
+
+    // Vorbereitung fertig? Dann jetzt generieren.
+    if let Some(id) = pending
+        && let Some(idx) = app.project.models.iter().position(|m| m.id == id)
+        && app.project.models[idx].has_acceleration_structures()
+    {
+        generate_support(app, idx);
+        ui.ctx().data_mut(|d| d.remove::<crate::core::project::model::ModelId>(pending_id));
+    }
+    let busy = pending.is_some();
+
     group(ui, tr!("Automatic"), |ui| {
-        large(ui, icon!("gen"), tr!("Generate Supports"), single.is_some(), false)
+        let label = if busy { tr!("Preparing…") } else { tr!("Generate Supports") };
+        large(ui, icon!("gen"), label, single.is_some() && !busy, false)
             .on_disabled_hover_text(tr(SELECT_ONE_HINT))
             .clicked()
-            .then(|| generate_support(app, single.unwrap()));
+            .then(|| {
+                let idx = single.unwrap();
+                let model = &app.project.models[idx];
+                if model.has_acceleration_structures() {
+                    generate_support(app, idx);
+                } else {
+                    let id = model.id;
+                    app.tasks.add(crate::task::BuildAccelerationStructures::new(model));
+                    ui.ctx().data_mut(|d| d.insert_temp(pending_id, id));
+                }
+            });
     });
 
     group(ui, tr!("Manual"), |ui| {
@@ -280,6 +304,44 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
 }
 
 fn slice_tab(app: &mut App, ui: &mut Ui) {
+    use crate::interface::panels::{resin, slice_config};
+
+    group(ui, tr!("Printer"), |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            slice_config::printer_combo(app, ui);
+            let cfg = &app.project.slice_config;
+            ui.label(
+                RichText::new(format!(
+                    "{} × {} px · {:.0} × {:.0} × {:.0} mm",
+                    cfg.platform_resolution.x,
+                    cfg.platform_resolution.y,
+                    cfg.platform_size.x.raw(),
+                    cfg.platform_size.y.raw(),
+                    cfg.platform_size.z.raw()
+                ))
+                .weak()
+                .size(12.0),
+            );
+            if ui.small_button(tr!("Edit Printer Presets")).clicked() {
+                Popup::new(tr!("Edit Printer Presets"), slice_config::edit_presets)
+                    .close_button(true)
+                    .open(&mut app.popup);
+            }
+        });
+    });
+
+    group(ui, tr!("Resin"), |ui| resin::ribbon(app, ui));
+
+    group(ui, tr!("Layers"), |ui| {
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr!("Layer Height")).size(12.0).weak());
+                slice_config::layer_height_field(app, ui);
+            });
+        });
+    });
+
     group(ui, tr!("Slice"), |ui| {
         let can = !app.is_slicing() && !app.project.models.is_empty();
         primary(ui, icon!("slice"), tr!("Slice"), can)

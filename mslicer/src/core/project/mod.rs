@@ -23,6 +23,8 @@ pub mod supports;
 pub struct Project {
     pub path: Option<PathBuf>,
     pub notes: String,
+    /// mslicer-ai: gewähltes Harzprofil (Dateiname ohne Endung in `resins/`)
+    pub resin: Option<String>,
     pub slice_config: SliceConfig,
     pub support_config: SupportConfig,
     pub post_processing: PostProcessing,
@@ -75,6 +77,7 @@ impl Project {
     pub fn reset(&mut self, default_config: &SliceConfig) {
         self.path = None;
         self.notes.clear();
+        self.resin = None;
         self.slice_config = default_config.clone();
         self.post_processing = Default::default();
         self.models.clear();
