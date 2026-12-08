@@ -26,7 +26,7 @@ use crate::{
     },
     interface::{
         components::{
-            BeingEditedExt, being_edited, collapsing_toggle, dragger, grid, history_tracked_value,
+            BeingEditedExt, being_edited, dragger, grid, history_tracked_value,
         },
         popup::PopupApp,
     },
@@ -42,178 +42,15 @@ const ANTI_ALIAS_TIP: &str = "Uses supersample anti-aliasing (SSAA) to pick gray
 const TRANSITION_LAYER_TIP: &str = "Transition layers interpolate between the bottom exposure settings and the normal exposure settings.";
 
 pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
-    // mslicer-ai: Drucker, Harzprofil und Schichthöhe stehen im Menüband (Reiter Slicen);
-    // hier bleiben die Details.
+    // mslicer-ai: Drucker, Harz, Schichten, Qualität und Nachbearbeitungs-Schalter stehen im
+    // Menüband (Reiter Slicen); hier bleiben nur die Detailformulare.
+    if matches!(app.state.selected_printer, SelectedPrinter::Project) {
+        ui.heading(tr!("Custom Printer"));
+        custom_platform(app, ui);
+        ui.add_space(8.0);
+    }
 
     let slice_config = &mut app.project.slice_config;
-    grid("slice_config").show(ui, |ui| {
-        ui.label(tr!("Slice Mode"));
-        let old_mode = slice_config.mode;
-        let format = slice_config.mode;
-        ComboBox::from_id_salt("slice_mode")
-            .selected_text(format.name())
-            .show_ui(ui, |ui| {
-                for format in SliceMode::ALL {
-                    ui.selectable_value(&mut slice_config.mode, format, format.name());
-                }
-            });
-        if slice_config.mode != old_mode {
-            app.history.track(SliceConfigAction::Mode(old_mode).into());
-        }
-        ui.end_row();
-
-        let platform = &mut slice_config.platform_size;
-        let prev = *platform;
-
-        match app.state.selected_printer {
-            SelectedPrinter::Project => {
-                ui.label(tr!("Platform Resolution"));
-                let old_resolution = slice_config.platform_resolution;
-                let editing = dragger::vec2(ui, slice_config.platform_resolution.as_mut(), |x| x);
-                history_tracked_value(
-                    (editing, ui, &mut app.history),
-                    ("platform_resolution", || {
-                        SliceConfigAction::PlatformResolution(old_resolution).into()
-                    }),
-                );
-                ui.end_row();
-
-                ui.label(tr!("Platform Size (mm)"));
-                let mut editing = false;
-                ui.horizontal(|ui| {
-                    (DragValue::new(platform.x.raw_mut()).ui(ui)).being_edited(&mut editing);
-                    ui.label("×");
-                    (DragValue::new(platform.y.raw_mut()).ui(ui)).being_edited(&mut editing);
-                    ui.label("×");
-                    (DragValue::new(platform.z.raw_mut()).ui(ui)).being_edited(&mut editing);
-                });
-                history_tracked_value(
-                    (editing, ui, &mut app.history),
-                    ("platform_size", || {
-                        SliceConfigAction::PlatformSize(prev).into()
-                    }),
-                );
-                ui.end_row();
-            }
-            SelectedPrinter::Custom(idx) => {
-                let printer = &app.config.printers[idx];
-                let (old_resolution, old_size) = (slice_config.platform_resolution, *platform);
-                slice_config.platform_resolution = printer.resolution;
-                *platform = printer.volume;
-                if slice_config.platform_resolution != old_resolution || *platform != old_size {
-                    app.history
-                        .track(SliceConfigAction::PlatformResolution(old_resolution).into());
-                    app.history
-                        .track(SliceConfigAction::PlatformSize(old_size).into());
-                }
-            }
-            SelectedPrinter::Preset(brand, model) => {
-                let printer = Printer::from(&DEFAULT_PRINTERS[brand].1[model]);
-                let (old_resolution, old_size) = (slice_config.platform_resolution, *platform);
-                slice_config.platform_resolution = printer.resolution;
-                *platform = printer.volume;
-
-                if slice_config.platform_resolution != old_resolution {
-                    app.history
-                        .track(SliceConfigAction::PlatformResolution(old_resolution).into());
-                }
-                if *platform != old_size {
-                    app.history
-                        .track(SliceConfigAction::PlatformSize(old_size).into());
-                }
-            }
-        }
-
-        if *platform != prev {
-            (app.project.models.iter_mut())
-                .for_each(|model| model.update_oob(&slice_config.platform_size));
-        }
-
-        ui.horizontal(|ui| {
-            ui.label(tr!("Anti Aliasing"));
-            ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(ANTI_ALIAS_TIP));
-        });
-        ui.horizontal(|ui| {
-            let old_supersample = slice_config.supersample;
-            let mut edit = false;
-
-            if app.state.anisotropic_aa {
-                // todo: make it more clear what each slider does
-                DragValue::new(&mut slice_config.supersample.xy)
-                    .custom_formatter(|val, _| (val as u32).pow(2).to_string())
-                    .custom_parser(|val| val.parse::<u32>().ok().map(|x| x.sqrt() as f64))
-                    .suffix("×")
-                    .speed(0.1)
-                    .range(1..=16)
-                    .ui(ui)
-                    .being_edited(&mut edit);
-
-                DragValue::new(&mut slice_config.supersample.z)
-                    .suffix("×")
-                    .speed(0.1)
-                    .range(1..=16)
-                    .ui(ui)
-                    .being_edited(&mut edit);
-            } else {
-                let mut value = slice_config.supersample.xy;
-                DragValue::new(&mut value)
-                    .custom_formatter(|val, _| (val as u32).pow(3).to_string())
-                    .custom_parser(|val| val.parse::<u32>().ok().map(|x| x.cbrt() as f64))
-                    .suffix("×")
-                    .speed(0.1)
-                    .range(1..=16)
-                    .ui(ui)
-                    .being_edited(&mut edit);
-                slice_config.supersample = Supersample::splat(value);
-            }
-
-            history_tracked_value(
-                (edit, ui, &mut app.history),
-                ("supersample", || {
-                    SliceConfigAction::Supersample(old_supersample).into()
-                }),
-            );
-
-            app.state.anisotropic_aa ^= ui
-                .button([LINK_SIMPLE, LINK_BREAK][app.state.anisotropic_aa as usize])
-                .clicked();
-        });
-        ui.end_row();
-
-        ui.label(tr!("Bottom Layers"));
-        let old_first_layers = slice_config.first_layers;
-        let changed = dragger::height(
-            ui,
-            slice_config.slice_height,
-            &mut slice_config.first_layers,
-        );
-        history_tracked_value(
-            (changed, ui, &mut app.history),
-            ("first_layers", || {
-                SliceConfigAction::FirstLayers(old_first_layers).into()
-            }),
-        );
-        ui.end_row();
-
-        ui.horizontal(|ui| {
-            ui.label(tr!("Transition Layers"));
-            ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(TRANSITION_LAYER_TIP));
-        });
-        let old_transition_layers = slice_config.transition_layers;
-        let changed = dragger::height(
-            ui,
-            slice_config.slice_height,
-            &mut slice_config.transition_layers,
-        );
-        history_tracked_value(
-            (changed, ui, &mut app.history),
-            ("transition_layers", || {
-                SliceConfigAction::TransitionLayers(old_transition_layers).into()
-            }),
-        );
-        ui.end_row();
-    });
-
     ui.add_space(8.0);
     ui.collapsing(tr!("Layer Exposure"), |ui| {
         let editing = exposure_config(ui, &mut slice_config.exposure_config);
@@ -255,47 +92,45 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     });
 
     let post_processing = &mut app.project.post_processing;
+    let enabled = [
+        post_processing.variable_layer_height.enabled,
+        post_processing.elephant_foot_fixer.enabled,
+    ];
 
-    let old_variable_layer_height = post_processing.variable_layer_height.clone();
-    let mut editing = false;
-    post_processing.variable_layer_height.enabled = collapsing_toggle(
-        tr!("Variable Layer Height"),
-        old_variable_layer_height.enabled,
-        |ui| editing = variable_layer_height(&mut post_processing.variable_layer_height, ui),
-        false,
-        ui,
-    );
-    if post_processing.variable_layer_height.enabled != old_variable_layer_height.enabled {
-        app.history
-            .track(SliceConfigAction::VariableLayerHeight(old_variable_layer_height).into());
+    if enabled[0] {
+        let mut editing = false;
+        ui.collapsing(tr!("Variable Layer Height"), |ui| {
+            editing = variable_layer_height(&mut post_processing.variable_layer_height, ui)
+        });
+        history_tracked_value(
+            (editing, ui, &mut app.history),
+            ("variable_layer_height", || {
+                SliceConfigAction::VariableLayerHeight(post_processing.variable_layer_height.clone())
+                    .into()
+            }),
+        );
     }
-    history_tracked_value(
-        (editing, ui, &mut app.history),
-        ("variable_layer_height", || {
-            SliceConfigAction::VariableLayerHeight(post_processing.variable_layer_height.clone())
-                .into()
-        }),
-    );
 
-    let old_elephant_foot_fixer = post_processing.elephant_foot_fixer.clone();
-    let mut editing = false;
-    post_processing.elephant_foot_fixer.enabled = collapsing_toggle(
-        tr!("Elephant Foot Fixer (Deprecated)"),
-        old_elephant_foot_fixer.enabled,
-        |ui| editing = elephant_foot_fixer(&mut post_processing.elephant_foot_fixer, ui),
-        false,
-        ui,
-    );
-    if post_processing.elephant_foot_fixer.enabled != old_elephant_foot_fixer.enabled {
-        app.history
-            .track(SliceConfigAction::ElephantFootFixer(old_elephant_foot_fixer).into());
+    if enabled[1] {
+        let mut editing = false;
+        ui.collapsing(tr!("Elephant Foot Fixer (Deprecated)"), |ui| {
+            editing = elephant_foot_fixer(&mut post_processing.elephant_foot_fixer, ui)
+        });
+        history_tracked_value(
+            (editing, ui, &mut app.history),
+            ("elephant_foot_fixer", || {
+                SliceConfigAction::ElephantFootFixer(post_processing.elephant_foot_fixer.clone())
+                    .into()
+            }),
+        );
     }
-    history_tracked_value(
-        (editing, ui, &mut app.history),
-        ("elephant_foot_fixer", || {
-            SliceConfigAction::ElephantFootFixer(post_processing.elephant_foot_fixer.clone()).into()
-        }),
-    );
+
+    if !enabled.iter().any(|x| *x) {
+        ui.label(
+            egui::RichText::new(tr!("Further post processors can be switched on in the ribbon (Slice › Post-Processing)."))
+                .weak(),
+        );
+    }
 }
 
 pub(crate) fn printer_presets(ui: &mut Ui, config: &mut Config, state: &mut UiState) {
@@ -728,4 +563,199 @@ pub fn layer_height_field(app: &mut App, ui: &mut Ui) {
         (editing, ui, &mut app.history),
         ("slice_height", || SliceConfigAction::SliceHeight(old_slice_height).into()),
     );
+}
+
+/// mslicer-ai: Druckermaße aus der Auswahl übernehmen (läuft jeden Frame, unabhängig vom
+/// sichtbaren Bereich) und als Vorgabe für neue Projekte merken.
+pub fn sync_platform(app: &mut App) {
+    let printer = match app.state.selected_printer {
+        SelectedPrinter::Project => return,
+        SelectedPrinter::Custom(idx) => match app.config.printers.get(idx) {
+            Some(p) => p.clone(),
+            None => return,
+        },
+        SelectedPrinter::Preset(brand, model) => Printer::from(&DEFAULT_PRINTERS[brand].1[model]),
+    };
+    let slice_config = &mut app.project.slice_config;
+    let (old_resolution, old_size) = (slice_config.platform_resolution, slice_config.platform_size);
+    if old_resolution == printer.resolution && old_size == printer.volume {
+        return;
+    }
+    slice_config.platform_resolution = printer.resolution;
+    slice_config.platform_size = printer.volume;
+    if old_resolution != printer.resolution {
+        app.history.track(SliceConfigAction::PlatformResolution(old_resolution).into());
+    }
+    if old_size != printer.volume {
+        app.history.track(SliceConfigAction::PlatformSize(old_size).into());
+    }
+    (app.project.models.iter_mut()).for_each(|model| model.update_oob(&printer.volume));
+
+    // Vorgabe für neue Projekte und den nächsten Start
+    let default = &mut app.config.default_slice_config;
+    default.platform_resolution = printer.resolution;
+    default.platform_size = printer.volume;
+}
+
+/// mslicer-ai: Auflösung und Bauraum für „Eigener Drucker“ (Seitenbereich).
+fn custom_platform(app: &mut App, ui: &mut Ui) {
+    let slice_config = &mut app.project.slice_config;
+    grid("custom_platform").show(ui, |ui| {
+        ui.label(tr!("Platform Resolution"));
+        let old_resolution = slice_config.platform_resolution;
+        let editing = dragger::vec2(ui, slice_config.platform_resolution.as_mut(), |x| x);
+        history_tracked_value(
+            (editing, ui, &mut app.history),
+            ("platform_resolution", || {
+                SliceConfigAction::PlatformResolution(old_resolution).into()
+            }),
+        );
+        ui.end_row();
+
+        let platform = &mut slice_config.platform_size;
+        let prev = *platform;
+        ui.label(tr!("Platform Size (mm)"));
+        let mut editing = false;
+        ui.horizontal(|ui| {
+            (DragValue::new(platform.x.raw_mut()).ui(ui)).being_edited(&mut editing);
+            ui.label("×");
+            (DragValue::new(platform.y.raw_mut()).ui(ui)).being_edited(&mut editing);
+            ui.label("×");
+            (DragValue::new(platform.z.raw_mut()).ui(ui)).being_edited(&mut editing);
+        });
+        history_tracked_value(
+            (editing, ui, &mut app.history),
+            ("platform_size", || SliceConfigAction::PlatformSize(prev).into()),
+        );
+        ui.end_row();
+        if *platform != prev {
+            (app.project.models.iter_mut())
+                .for_each(|model| model.update_oob(&slice_config.platform_size));
+        }
+    });
+}
+
+/// mslicer-ai: Slice-Modus (Raster/Vektor) für das Menüband.
+pub fn mode_combo(app: &mut App, ui: &mut Ui) {
+    let slice_config = &mut app.project.slice_config;
+    let old_mode = slice_config.mode;
+    ComboBox::from_id_salt("slice_mode")
+        .width(110.0)
+        .selected_text(old_mode.name())
+        .show_ui(ui, |ui| {
+            for format in SliceMode::ALL {
+                ui.selectable_value(&mut slice_config.mode, format, format.name());
+            }
+        });
+    if slice_config.mode != old_mode {
+        app.history.track(SliceConfigAction::Mode(old_mode).into());
+    }
+}
+
+/// mslicer-ai: Kantenglättung (Supersampling) für das Menüband.
+pub fn anti_alias_field(app: &mut App, ui: &mut Ui) {
+    let slice_config = &mut app.project.slice_config;
+    let old_supersample = slice_config.supersample;
+    let mut edit = false;
+    let tip = crate::i18n::tr(ANTI_ALIAS_TIP);
+
+    if app.state.anisotropic_aa {
+        DragValue::new(&mut slice_config.supersample.xy)
+            .custom_formatter(|val, _| (val as u32).pow(2).to_string())
+            .custom_parser(|val| val.parse::<u32>().ok().map(|x| x.sqrt() as f64))
+            .prefix("XY ")
+            .suffix("×")
+            .speed(0.1)
+            .range(1..=16)
+            .ui(ui)
+            .on_hover_text(tip)
+            .being_edited(&mut edit);
+        DragValue::new(&mut slice_config.supersample.z)
+            .prefix("Z ")
+            .suffix("×")
+            .speed(0.1)
+            .range(1..=16)
+            .ui(ui)
+            .on_hover_text(tip)
+            .being_edited(&mut edit);
+    } else {
+        let mut value = slice_config.supersample.xy;
+        DragValue::new(&mut value)
+            .custom_formatter(|val, _| (val as u32).pow(3).to_string())
+            .custom_parser(|val| val.parse::<u32>().ok().map(|x| x.cbrt() as f64))
+            .suffix("×")
+            .speed(0.1)
+            .range(1..=16)
+            .ui(ui)
+            .on_hover_text(tip)
+            .being_edited(&mut edit);
+        slice_config.supersample = Supersample::splat(value);
+    }
+    history_tracked_value(
+        (edit, ui, &mut app.history),
+        ("supersample", || SliceConfigAction::Supersample(old_supersample).into()),
+    );
+
+    let hint = if app.state.anisotropic_aa {
+        tr!("Link XY and Z")
+    } else {
+        tr!("Set XY and Z separately")
+    };
+    app.state.anisotropic_aa ^= ui
+        .button([LINK_SIMPLE, LINK_BREAK][app.state.anisotropic_aa as usize])
+        .on_hover_text(hint)
+        .clicked();
+}
+
+/// mslicer-ai: Bodenschichten für das Menüband.
+pub fn bottom_layers_field(app: &mut App, ui: &mut Ui) {
+    let slice_config = &mut app.project.slice_config;
+    let old = slice_config.first_layers;
+    let changed = dragger::height(ui, slice_config.slice_height, &mut slice_config.first_layers);
+    history_tracked_value(
+        (changed, ui, &mut app.history),
+        ("first_layers", || SliceConfigAction::FirstLayers(old).into()),
+    );
+}
+
+/// mslicer-ai: Übergangsschichten für das Menüband.
+pub fn transition_layers_field(app: &mut App, ui: &mut Ui) {
+    let slice_config = &mut app.project.slice_config;
+    let old = slice_config.transition_layers;
+    let changed = dragger::height(ui, slice_config.slice_height, &mut slice_config.transition_layers);
+    history_tracked_value(
+        (changed, ui, &mut app.history),
+        ("transition_layers", || SliceConfigAction::TransitionLayers(old).into()),
+    );
+}
+
+pub fn transition_tip() -> &'static str {
+    crate::i18n::tr(TRANSITION_LAYER_TIP)
+}
+
+/// mslicer-ai: Nachbearbeitungs-Schalter für das Menüband (Parameter im Seitenbereich).
+pub fn post_toggles(app: &mut App, ui: &mut Ui) {
+    let post = &mut app.project.post_processing;
+
+    let old = post.variable_layer_height.clone();
+    let mut on = old.enabled;
+    if ui
+        .checkbox(&mut on, egui::RichText::new(tr!("Variable Layer Height")).size(12.5))
+        .on_hover_text(tr!("Merges identical layers into thicker layers to reduce printing time while retaining resolution where needed."))
+        .changed()
+    {
+        post.variable_layer_height.enabled = on;
+        app.history.track(SliceConfigAction::VariableLayerHeight(old).into());
+    }
+
+    let old = post.elephant_foot_fixer.clone();
+    let mut on = old.enabled;
+    if ui
+        .checkbox(&mut on, egui::RichText::new(tr!("Elephant Foot Fixer (Deprecated)")).size(12.5))
+        .on_hover_text(tr!("Fixes the 'Elephant Foot' effect by exposing the edges of the bottom layers at a lower intensity. You may have to make a few test prints to find the right settings for your printer and resin."))
+        .changed()
+    {
+        post.elephant_foot_fixer.enabled = on;
+        app.history.track(SliceConfigAction::ElephantFootFixer(old).into());
+    }
 }

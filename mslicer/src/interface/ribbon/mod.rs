@@ -74,6 +74,7 @@ pub fn active_tab(ctx: &Context) -> RibbonTab {
 }
 
 pub fn ui(app: &mut App, ctx: &Context) {
+    crate::interface::panels::slice_config::sync_platform(app);
     let id = Id::new(TAB_ID);
     let mut tab: RibbonTab = ctx.data_mut(|d| *d.get_temp_mut_or_default(id));
 
@@ -323,7 +324,10 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
                 .weak()
                 .size(12.0),
             );
-            if ui.small_button(tr!("Edit Printer Presets")).clicked() {
+            if ui
+                .add(Button::new(RichText::new(tr!("Edit Printer Presets")).size(12.5)).min_size(vec2(0.0, 22.0)))
+                .clicked()
+            {
                 Popup::new(tr!("Edit Printer Presets"), slice_config::edit_presets)
                     .close_button(true)
                     .open(&mut app.popup);
@@ -334,11 +338,35 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
     group(ui, tr!("Resin"), |ui| resin::ribbon(app, ui));
 
     group(ui, tr!("Layers"), |ui| {
+        egui::Grid::new("ribbon_layers").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
+            ui.label(RichText::new(tr!("Layer Height")).size(12.0).weak());
+            slice_config::layer_height_field(app, ui);
+            ui.end_row();
+            ui.label(RichText::new(tr!("Bottom Layers")).size(12.0).weak());
+            slice_config::bottom_layers_field(app, ui);
+            ui.end_row();
+            ui.label(RichText::new(tr!("Transition Layers")).size(12.0).weak())
+                .on_hover_text(slice_config::transition_tip());
+            slice_config::transition_layers_field(app, ui);
+            ui.end_row();
+        });
+    });
+
+    group(ui, tr!("Quality"), |ui| {
+        egui::Grid::new("ribbon_quality").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
+            ui.label(RichText::new(tr!("Slice Mode")).size(12.0).weak());
+            slice_config::mode_combo(app, ui);
+            ui.end_row();
+            ui.label(RichText::new(tr!("Anti Aliasing")).size(12.0).weak());
+            ui.horizontal(|ui| slice_config::anti_alias_field(app, ui));
+            ui.end_row();
+        });
+    });
+
+    group(ui, tr!("Post-Processing"), |ui| {
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr!("Layer Height")).size(12.0).weak());
-                slice_config::layer_height_field(app, ui);
-            });
+            ui.spacing_mut().item_spacing.y = 3.0;
+            slice_config::post_toggles(app, ui);
         });
     });
 

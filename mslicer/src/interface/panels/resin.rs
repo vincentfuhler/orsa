@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use asset_data::DEFAULT_PRINTERS;
-use egui::{Color32, ComboBox, Id, RichText, TextEdit, Ui};
+use egui::{Color32, Id, RichText, TextEdit, Ui};
 
 use crate::{
     core::{
@@ -41,20 +41,7 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
 
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
-        ComboBox::from_id_salt("mslicer_ai_resin")
-            .width(230.0)
-            .height(420.0)
-            .selected_text(current.as_ref().map(|(_, r)| r.name.as_str()).unwrap_or(tr!("No profile")))
-            .show_ui(ui, |ui| {
-                for (stem, resin) in all.iter() {
-                    let on = selected.as_deref() == Some(stem.as_str());
-                    if ui.selectable_label(on, &resin.name).on_hover_text(&resin.source).clicked() {
-                        resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
-                        app.project.resin = Some(stem.clone());
-                        app.config.ui.resin = Some(stem.clone()); // Vorgabe für neue Projekte
-                    }
-                }
-            });
+        picker(app, ui, &all, selected.as_deref(), current.as_ref().map(|(_, r)| r.name.as_str()));
 
         let modified = match &current {
             Some((stem, resin)) => {
@@ -71,10 +58,10 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     if modified {
                         ui.label(RichText::new(tr!("Differs from the profile")).color(AMBER).size(12.0));
-                        if ui.small_button(tr!("Reset")).clicked() {
+                        if button(ui, tr!("Reset")).clicked() {
                             resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
                         }
-                        if ui.small_button(tr!("Save to Profile")).clicked() {
+                        if button(ui, tr!("Save to Profile")).clicked() {
                             let updated = Resin::from_current(resin, &app.project.slice_config, &app.config.sliced);
                             if resins::save(&app.config_dir, stem, &updated).is_ok() {
                                 reload(ui);
@@ -96,8 +83,62 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// Auswahlknopf mit aufklappender Liste und Suchfeld (alle Suchwörter müssen vorkommen).
+fn picker(app: &mut App, ui: &mut Ui, all: &Resins, selected: Option<&str>, label: Option<&str>) {
+    let text = format!("{}  {}", label.unwrap_or(tr!("No profile")), egui_phosphor::regular::CARET_DOWN);
+    let resp = ui.add(egui::Button::new(RichText::new(text).size(13.0)).min_size(egui::vec2(240.0, 24.0)));
+    let search_id = Id::new("mslicer_ai_resin_search");
+    egui::Popup::menu(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(320.0);
+            let mut query: String = ui.ctx().data(|d| d.get_temp(search_id)).unwrap_or_default();
+            let field = ui.add(
+                TextEdit::singleline(&mut query)
+                    .hint_text(tr!("Search resin …"))
+                    .desired_width(f32::INFINITY),
+            );
+            if resp.clicked() {
+                field.request_focus();
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(search_id, query.clone()));
+            let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+            ui.separator();
+            let mut shown = 0;
+            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                ui.spacing_mut().button_padding.y = 4.0;
+                for (stem, resin) in all.iter() {
+                    let hay = format!("{} {}", resin.name, resin.source).to_lowercase();
+                    if !words.iter().all(|w| hay.contains(w)) {
+                        continue;
+                    }
+                    shown += 1;
+                    let on = selected == Some(stem.as_str());
+                    let label = RichText::new(&resin.name);
+                    let r = ui.selectable_label(on, label).on_hover_text(&resin.source);
+                    if r.clicked() {
+                        resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
+                        app.project.resin = Some(stem.clone());
+                        app.config.ui.resin = Some(stem.clone()); // Vorgabe für neue Projekte
+                        ui.ctx().data_mut(|d| d.remove::<String>(search_id));
+                        ui.close();
+                    }
+                }
+                if shown == 0 {
+                    ui.label(RichText::new(tr!("No resin matches the search.")).weak());
+                }
+                });
+            });
+        });
+}
+
+fn button(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).size(12.5)).min_size(egui::vec2(0.0, 22.0)))
+}
+
 fn actions(app: &mut App, ui: &mut Ui, base: Option<Resin>) {
-    if ui.small_button(tr!("New Profile…")).clicked() {
+    if button(ui, tr!("New Profile…")).clicked() {
         let base = base.unwrap_or_else(|| toml::from_str(resins::PLACEHOLDER).unwrap());
         let mut name = String::new();
         Popup::new(tr!("New Resin Profile"), move |app, ui| {
@@ -124,10 +165,10 @@ fn actions(app: &mut App, ui: &mut Ui, base: Option<Resin>) {
         })
         .open(&mut app.popup);
     }
-    if ui.small_button(tr!("Folder")).on_hover_text(tr!("Open Folder")).clicked() {
+    if button(ui, tr!("Folder")).on_hover_text(tr!("Open Folder")).clicked() {
         let _ = open::that(resins::resin_dir(&app.config_dir));
     }
-    if ui.small_button(tr!("Reload")).clicked() {
+    if button(ui, tr!("Reload")).clicked() {
         reload(ui);
     }
 }
