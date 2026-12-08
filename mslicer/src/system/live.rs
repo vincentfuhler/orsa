@@ -9,6 +9,7 @@
 //! {"cmd":"status","text":"Stützen generiert: 44"}
 //! {"cmd":"sliced","path":"/tmp/x.goo"}
 //! {"cmd":"clear"}
+//! {"cmd":"card","tab":"supports","title":"Halt","blocks":[{"head":"…","tag":"…","rows":[["Inseln ohne Halt","0","ok"]]}]}
 //! ```
 //! Szenen-Modelle sind in Plattform-Koordinaten (mm, Ursprung Plattformmitte, z = 0 Plattform)
 //! und werden **nicht** zentriert. Jede neue Szene ersetzt die vorherigen Live-Modelle;
@@ -71,6 +72,34 @@ enum Command {
         path: PathBuf,
     },
     Clear,
+    /// Ergebnis-Karte für einen Reiter des Menübands (`model`, `orient`, `supports`).
+    Card {
+        tab: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        blocks: Vec<CardBlock>,
+    },
+}
+
+/// Vom Assistenten gelieferte Ergebnis-Karte (rechte Karte über der 3D-Ansicht).
+#[derive(Deserialize, Clone, Default)]
+pub struct Card {
+    pub title: String,
+    pub blocks: Vec<CardBlock>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+pub struct CardBlock {
+    pub head: String,
+    #[serde(default)]
+    pub tag: String,
+    /// Hervorgehoben (z. B. die aktive Lage)
+    #[serde(default)]
+    pub active: bool,
+    /// `[Bezeichnung, Wert]` oder `[Bezeichnung, Wert, "warn" | "ok"]`.
+    #[serde(default)]
+    pub rows: Vec<Vec<String>>,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -96,6 +125,7 @@ enum Message {
     Status(String),
     Sliced(PathBuf),
     Clear,
+    Card(String, Card),
 }
 
 pub struct Live {
@@ -105,6 +135,7 @@ pub struct Live {
     title: Option<String>,
     log: Vec<String>,
     models: Vec<ModelId>,
+    cards: std::collections::HashMap<String, Card>,
 }
 
 impl Live {
@@ -139,6 +170,7 @@ impl Live {
             title: None,
             log: vec![format!("{} Warte auf mslicer-ai …", now())],
             models: Vec::new(),
+            cards: Default::default(),
         })
     }
 
@@ -148,6 +180,13 @@ impl Live {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Ergebnis-Karte des Assistenten für einen Reiter – nur solange dessen Modelle noch in der
+    /// Szene sind (sonst passt sie nicht mehr zum Angezeigten).
+    pub fn card(&self, tab: &str, app: &App) -> Option<&Card> {
+        let shown = self.models.iter().any(|id| app.project.models.iter().any(|m| m.id == *id));
+        self.cards.get(tab).filter(|c| shown && !c.blocks.is_empty())
     }
 
     fn push_log(&mut self, text: impl Into<String>) {
@@ -219,6 +258,7 @@ fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
             Message::Sliced(path)
         }
         Command::Clear => Message::Clear,
+        Command::Card { tab, title, blocks } => Message::Card(tab, Card { title, blocks }),
     };
     tx.send(msg).ok().context("ui closed")
 }
@@ -239,7 +279,11 @@ pub fn process(app: &mut App, ctx: &Context) {
                 live.push_log(if c { "mslicer-ai verbunden" } else { "mslicer-ai getrennt" });
             }
             Message::Status(text) => app.live.as_mut().unwrap().push_log(text),
+            Message::Card(tab, card) => {
+                app.live.as_mut().unwrap().cards.insert(tab, card);
+            }
             Message::Clear => {
+                app.live.as_mut().unwrap().cards.clear();
                 remove_live_models(app);
                 app.live.as_mut().unwrap().push_log("Szene geleert");
             }

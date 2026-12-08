@@ -1,8 +1,8 @@
-use std::{borrow::Cow, cmp::Ordering};
+use std::cmp::Ordering;
 
 use asset_data::DEFAULT_PRINTERS;
 use const_format::concatcp;
-use egui::{Color32, ComboBox, Context, DragValue, Grid, Ui, Widget, emath::OrderedFloat};
+use egui::{Color32, ComboBox, Context, DragValue, Grid, RichText, Ui, Widget, emath::OrderedFloat};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular::{
     ARROW_LINE_DOWN, ARROW_LINE_UP, CHECK_CIRCLE, INFO, LINK_BREAK,
@@ -41,17 +41,31 @@ const VALIDATED_TIP: &str = "This printer has been tested and verified to work w
 const ANTI_ALIAS_TIP: &str = "Uses supersample anti-aliasing (SSAA) to pick grayscale values that more accurately represent the actual model geometry. The value of this setting is the number of effective samples per voxel.";
 const TRANSITION_LAYER_TIP: &str = "Transition layers interpolate between the bottom exposure settings and the normal exposure settings.";
 
+/// mslicer-ai: früherer Dock-Bereich – alle Detailformulare untereinander.
 pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
-    // mslicer-ai: Drucker, Harz, Schichten, Qualität und Nachbearbeitungs-Schalter stehen im
-    // Menüband (Reiter Slicen); hier bleiben nur die Detailformulare.
     if matches!(app.state.selected_printer, SelectedPrinter::Project) {
         ui.heading(tr!("Custom Printer"));
         custom_platform(app, ui);
         ui.add_space(8.0);
     }
-
-    let slice_config = &mut app.project.slice_config;
+    exposure_tables(app, ui);
     ui.add_space(8.0);
+    post_processing(app, ui);
+}
+
+/// mslicer-ai: Fenster „Eigener Drucker“ (Menüband › Slicen › Drucker).
+pub fn custom_printer(app: &mut App, ui: &mut Ui) {
+    if !matches!(app.state.selected_printer, SelectedPrinter::Project) {
+        ui.label(RichText::new(tr!("Choose “Custom” in the printer list to set your own build volume and resolution.")).weak());
+        return;
+    }
+    custom_platform(app, ui);
+}
+
+/// mslicer-ai: Fenster „Belichtung“ (Menüband › Slicen › Belichtung): Hub, Rückzug und
+/// Leistung für normale und Bodenschichten.
+pub fn exposure_tables(app: &mut App, ui: &mut Ui) {
+    let slice_config = &mut app.project.slice_config;
     ui.collapsing(tr!("Layer Exposure"), |ui| {
         let editing = exposure_config(ui, &mut slice_config.exposure_config, false);
         history_tracked_value(
@@ -71,10 +85,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
             }),
         );
     });
+}
 
-    ui.add_space(8.0);
-    ui.heading(tr!("Post Processors"));
-
+/// mslicer-ai: Fenster „Nachbearbeitung“ (Menüband › Slicen › Nachbearbeitung): Parameter der
+/// eingeschalteten Nachbearbeitungen.
+pub fn post_processing(app: &mut App, ui: &mut Ui) {
     let post_processing = &mut app.project.post_processing;
     let enabled = [
         post_processing.variable_layer_height.enabled,
@@ -111,7 +126,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
     if !enabled.iter().any(|x| *x) {
         ui.label(
-            egui::RichText::new(tr!("Further post processors can be switched on in the ribbon (Slice › Post-Processing)."))
+            egui::RichText::new(tr!("Switch on a post processor in the ribbon (Slice › Post-Processing) to set its parameters here."))
                 .weak(),
         );
     }
@@ -521,18 +536,23 @@ fn elephant_foot_fixer(this: &mut ElephantFootFixer, ui: &mut Ui) -> bool {
 }
 
 
+/// mslicer-ai: Name des gewählten Druckers (Menüband und Ergebnis-Karte).
+pub fn printer_name(app: &App) -> String {
+    match app.state.selected_printer {
+        SelectedPrinter::Project => tr!("Custom Printer").to_owned(),
+        SelectedPrinter::Custom(i) => app.config.printers[i].name.to_string(),
+        SelectedPrinter::Preset(brand, model) => {
+            let brand = DEFAULT_PRINTERS[brand];
+            format!("{} {}", brand.0, brand.1[model].name)
+        }
+    }
+}
+
 /// mslicer-ai: Druckerauswahl für das Menüband (Reiter Slicen).
 pub fn printer_combo(app: &mut App, ui: &mut Ui) {
     ComboBox::from_id_salt("printer")
         .width(200.0)
-        .selected_text(match app.state.selected_printer {
-            SelectedPrinter::Project => Cow::Borrowed(tr!("Custom")),
-            SelectedPrinter::Custom(i) => app.config.printers[i].name.clone(),
-            SelectedPrinter::Preset(brand, model) => {
-                let brand = DEFAULT_PRINTERS[brand];
-                Cow::Owned(format!("{} {}", brand.0, brand.1[model].name))
-            }
-        })
+        .selected_text(printer_name(app))
         .show_ui(ui, |ui| {
             printer_presets(ui, &mut app.config, &mut app.state);
         });

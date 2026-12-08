@@ -31,6 +31,9 @@ pub struct UiConfig {
     pub quick_layout_spacing: Milimeters,
     pub hover_overlay: bool,
     pub hover_overlay_detail: bool,
+    /// mslicer-ai: Karten über der 3D-Ansicht (links „Objekte“, rechts Ergebnis des Reiters)
+    pub objects_card: bool,
+    pub result_card: bool,
 
     // Update Check
     pub update_check: UpdateCheckFrequency,
@@ -188,6 +191,8 @@ impl Default for UiConfig {
             quick_layout_spacing: Milimeters::new(2.0),
             hover_overlay: true,
             hover_overlay_detail: false,
+            objects_card: true,
+            result_card: true,
 
             update_check: UpdateCheckFrequency::EveryLaunch,
             last_update_check: None,

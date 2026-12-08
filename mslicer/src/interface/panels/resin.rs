@@ -33,6 +33,13 @@ fn reload(ui: &Ui) {
     ui.ctx().data_mut(|d| d.remove::<Resins>(Id::new(CACHE)));
 }
 
+/// Gewähltes Harzprofil (Dateiname ohne Endung, Profil) – für die Ergebnis-Karte.
+pub(crate) fn current(ui: &Ui, app: &App) -> Option<(String, Resin)> {
+    let all = list(ui, app);
+    let selected = app.project.resin.as_ref()?;
+    all.iter().find(|(k, _)| k == selected).cloned()
+}
+
 /// Harz-Gruppe im Menüband: Auswahl, Status, Aktionen – drei Zeilen.
 pub fn ribbon(app: &mut App, ui: &mut Ui) {
     let all = list(ui, app);

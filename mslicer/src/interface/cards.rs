@@ -1,0 +1,849 @@
+//! mslicer-ai: Karten über der 3D-Ansicht nach Entwurf (Main.dc.html).
+//!
+//! - links „Objekte“: Modelle mit Kennzahlen zum aktiven Reiter; Klick wählt, Doppelklick
+//!   benennt um, Rechtsklick öffnet Farbe, Ausblenden, Ersetzen, Sammeln, Löschen …
+//! - rechts das Ergebnis des aktiven Reiters (Netz, Lage, Halt, Slice-Ergebnis, Drucker,
+//!   Belichtungstest, Darstellung). Hat der Assistent (mslicer-ai) eine Karte geliefert, steht
+//!   sie hier statt der Werte, die die App selbst kennt.
+//!
+//! Nur Information und wenige Aktionen – Einstellungen stehen im Menüband.
+
+use common::{misc::separate_thousands, units::Centimeter};
+use egui::{
+    Align, Area, Button, Color32, Context, CornerRadius, DragValue, Frame, Id, Label, Layout,
+    Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Theme, Ui, Widget,
+    pos2, text::CCursorRange, vec2,
+};
+use egui_phosphor::regular::{EYE_SLASH, TRASH_SIMPLE};
+
+use crate::{
+    core::{
+        App,
+        history::{Action, ModelAction},
+        project::{Collection, RenameState, model::ModelId},
+        state::Tool,
+    },
+    interface::{
+        components::{being_edited, history_tracked_model},
+        keybinds::Keybind,
+        panels::{models::duplicate_selected, resin, slice_config, sliced},
+        ribbon::{self, RibbonTab},
+    },
+    system::live::Card,
+    task::{FileDialog, ReloadModel, SplitBodies},
+};
+
+const LEFT_WIDTH: f32 = 260.0;
+const RIGHT_WIDTH: f32 = 290.0;
+const MARGIN: f32 = 16.0;
+const PRINT_TARGET: &str = "mslicer_ai_print_target";
+
+#[derive(Clone, Copy)]
+struct Style {
+    fill: Color32,
+    line: Color32,
+    head_bg: Color32,
+    title: Color32,
+    label: Color32,
+    value: Color32,
+    weak: Color32,
+    warn: Color32,
+    ok: Color32,
+    active_bg: Color32,
+}
+
+fn style(theme: Theme) -> Style {
+    match theme {
+        Theme::Dark => Style {
+            fill: Color32::from_rgb(42, 49, 56),
+            line: Color32::from_rgb(61, 70, 80),
+            head_bg: Color32::from_rgb(52, 64, 77),
+            title: Color32::from_rgb(208, 208, 208),
+            label: Color32::from_rgb(195, 201, 209),
+            value: Color32::WHITE,
+            weak: Color32::from_rgb(169, 176, 184),
+            warn: Color32::from_rgb(232, 200, 121),
+            ok: Color32::from_rgb(108, 186, 72),
+            active_bg: Color32::from_rgb(47, 56, 67),
+        },
+        Theme::Light => Style {
+            fill: Color32::from_rgb(250, 251, 253),
+            line: Color32::from_rgb(205, 210, 218),
+            head_bg: Color32::from_rgb(225, 234, 247),
+            title: Color32::from_rgb(60, 66, 76),
+            label: Color32::from_rgb(80, 88, 100),
+            value: Color32::from_rgb(15, 18, 24),
+            weak: Color32::from_rgb(110, 118, 130),
+            warn: Color32::from_rgb(176, 120, 0),
+            ok: Color32::from_rgb(46, 125, 50),
+            active_bg: Color32::from_rgb(236, 241, 248),
+        },
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Normal,
+    Weak,
+    Warn,
+    Ok,
+}
+
+impl Tone {
+    fn color(self, st: &Style) -> Color32 {
+        match self {
+            Tone::Normal => st.value,
+            Tone::Weak => st.weak,
+            Tone::Warn => st.warn,
+            Tone::Ok => st.ok,
+        }
+    }
+}
+
+fn de(x: f32, decimals: usize) -> String {
+    format!("{x:.decimals$}").replace('.', ",")
+}
+
+/// Pro Frame aus der 3D-Ansicht: Tastenkürzel für Modelle und beide Karten.
+pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
+    keybinds(app, ctx);
+    let tab = ribbon::active_tab(ctx);
+    let st = style(app.config.ui.theme);
+    if app.config.ui.objects_card {
+        objects(app, ctx, viewport, tab, &st);
+    }
+    if app.config.ui.result_card {
+        result(app, ctx, viewport, tab, &st, gizmo);
+    }
+}
+
+// ---------------------------------------------------------------- Rahmen und Bausteine
+
+fn card(ctx: &Context, id: &str, pos: Pos2, width: f32, max_height: f32, st: &Style, title: &str, add: impl FnOnce(&mut Ui)) {
+    Area::new(Id::new(id))
+        .fixed_pos(pos)
+        .order(Order::Middle)
+        .constrain(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(st.fill)
+                .stroke(Stroke::new(1.0_f32, st.line))
+                .corner_radius(CornerRadius::same(2))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 9, bottom: 9 }).show(ui, |ui| {
+                        ui.set_width(width - 24.0);
+                        ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(st.title));
+                    });
+                    hline(ui, st);
+                    ScrollArea::vertical()
+                        .id_salt((id, "scroll"))
+                        .max_height(max_height.max(80.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(width);
+                            add(ui)
+                        });
+                });
+        });
+}
+
+fn hline(ui: &mut Ui, st: &Style) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0_f32, st.line));
+}
+
+/// Block der rechten Karte: Kopf (fett, rechts Markierung), Zeilen, Trennlinie.
+fn block(ui: &mut Ui, st: &Style, head: &str, tag: &str, tag_tone: Tone, add: impl FnOnce(&mut Ui)) {
+    block_filled(ui, st, head, tag, tag_tone, false, add);
+}
+
+fn block_filled(ui: &mut Ui, st: &Style, head: &str, tag: &str, tag_tone: Tone, active: bool, add: impl FnOnce(&mut Ui)) {
+    let fill = if active { st.active_bg } else { Color32::TRANSPARENT };
+    Frame::new().fill(fill).inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 }).show(ui, |ui| {
+        ui.set_width(RIGHT_WIDTH - 24.0);
+        ui.spacing_mut().item_spacing = vec2(12.0, 5.0);
+        ui.horizontal(|ui| {
+            ui.add(Label::new(RichText::new(head).size(12.0).strong().color(st.value)).wrap());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                (!tag.is_empty()).then(|| ui.label(RichText::new(tag).size(11.0).color(tag_tone.color(st))));
+            });
+        });
+        add(ui);
+    });
+    hline(ui, st);
+}
+
+/// Zeile „Bezeichnung … Wert“ (Wert rechtsbündig).
+fn row(ui: &mut Ui, st: &Style, a: &str, b: &str, tone: Tone) {
+    ui.horizontal(|ui| {
+        let a_color = if b.is_empty() { tone.color(st) } else { st.label };
+        ui.add(Label::new(RichText::new(a).size(12.0).color(a_color)).wrap());
+        if !b.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(b).size(12.0).color(tone.color(st)));
+            });
+        }
+    });
+}
+
+fn note(ui: &mut Ui, st: &Style, text: &str) {
+    ui.add(Label::new(RichText::new(text).size(11.5).color(st.weak)).wrap());
+}
+
+/// Blaue Aktion über die ganze Kartenbreite (wie „Weiter zu Drucken“ im Entwurf).
+fn action(ui: &mut Ui, label: &str, enabled: bool) -> bool {
+    let mut clicked = false;
+    Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+        let text = RichText::new(label).size(13.0).strong().color(Color32::WHITE);
+        let button = Button::new(text)
+            .fill(crate::interface::theme::ACCENT)
+            .corner_radius(CornerRadius::same(2))
+            .min_size(vec2(RIGHT_WIDTH - 24.0, 32.0));
+        clicked = ui.add_enabled(enabled, button).clicked();
+    });
+    clicked
+}
+
+fn assistant_card(app: &App, tab: &str) -> Option<Card> {
+    app.live.as_ref()?.card(tab, app).cloned()
+}
+
+fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card) {
+    for b in &card.blocks {
+        let tone = |t: Option<&String>| match t.map(|s| s.as_str()) {
+            Some("warn") => Tone::Warn,
+            Some("ok") => Tone::Normal,
+            _ => Tone::Normal,
+        };
+        let tag_tone = match b.tag.as_str() {
+            "offen" | "unkalibriert" => Tone::Warn,
+            "bestanden" | "geschlossen" => Tone::Ok,
+            _ => Tone::Weak,
+        };
+        block_filled(ui, st, &b.head, &b.tag, tag_tone, b.active, |ui| {
+            for r in &b.rows {
+                let a = r.first().map(String::as_str).unwrap_or("");
+                let v = r.get(1).map(String::as_str).unwrap_or("");
+                row(ui, st, a, v, tone(r.get(2)));
+            }
+        });
+    }
+    Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| note(ui, st, tr!("Provided by the assistant (mslicer-ai).")));
+}
+
+/// Modell, auf das sich die Kennzahlen beziehen: das einzeln gewählte, sonst das einzige.
+fn focus_model(app: &App) -> Option<usize> {
+    if let Some(id) = app.state.selected.single_model() {
+        return app.project.models.iter().position(|m| m.id == id);
+    }
+    (app.project.models.len() == 1).then_some(0)
+}
+
+// ---------------------------------------------------------------- links: Objekte
+
+fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Style) {
+    let pos = viewport.min + vec2(MARGIN, MARGIN);
+    let max_h = viewport.height() - 2.0 * MARGIN - 120.0;
+    let st = *st;
+    card(ctx, "mslicer_ai_objects", pos, LEFT_WIDTH, max_h, &st, tr!("Objects"), |ui| {
+        ui.add_space(6.0);
+        if app.project.models.is_empty() {
+            Frame::new().inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+                note(ui, &st, tr!("No models loaded yet. Import one under Model › Import Model or drop a file here."));
+            });
+            ui.add_space(6.0);
+            return;
+        }
+        let focus = focus_model(app);
+        let mut delete = None;
+
+        // Sammlungen mit ihren Modellen, danach die übrigen
+        for c in 0..app.project.collections.len() {
+            if c >= app.project.collections.len() {
+                break;
+            }
+            let coll = &app.project.collections[c];
+            let (cid, collapsed) = (coll.id, coll.collapsed);
+            let members: Vec<usize> = (0..app.project.models.len()).filter(|&i| app.project.models[i].collection == Some(cid)).collect();
+            collection_row(app, ui, &st, c, members.len());
+            if !collapsed {
+                for i in members {
+                    model_row(app, ui, &st, i, true, focus == Some(i), tab, &mut delete);
+                }
+            }
+        }
+        for i in 0..app.project.models.len() {
+            if app.project.models.get(i).is_some_and(|m| m.collection.is_none()) {
+                model_row(app, ui, &st, i, false, focus == Some(i), tab, &mut delete);
+            }
+        }
+        ui.add_space(6.0);
+
+        // erst nach dem Zeichnen löschen, damit Indizes und Kennzahlen im Frame stimmen
+        if let Some(id) = delete
+            && let Some(index) = app.project.models.iter().position(|m| m.id == id)
+        {
+            let model = Box::new(app.project.models.remove(index));
+            app.history.track(Action::ModelRemoved { index, model });
+            app.state.selected.clear();
+        }
+
+        // Klick ins Leere hebt die Auswahl auf
+        let rest = ui.available_rect_before_wrap();
+        if rest.height() > 0.0 && ui.interact(rest, ui.id().with("deselect"), Sense::click()).clicked() {
+            app.state.selected.clear();
+        }
+    });
+}
+
+fn collection_row(app: &mut App, ui: &mut Ui, st: &Style, c: usize, count: usize) {
+    let coll = &mut app.project.collections[c];
+    let (rect, resp) = ui.allocate_exact_size(vec2(LEFT_WIDTH, 26.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 0.0, st.head_bg.gamma_multiply(0.6));
+    }
+    let arrow = if coll.collapsed { "▸" } else { "▾" };
+    let p = ui.painter();
+    p.text(rect.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, format!("{arrow} {}", coll.name), egui::FontId::proportional(12.5), st.value);
+    p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, count.to_string(), egui::FontId::proportional(12.0), st.weak);
+    if resp.clicked() {
+        coll.collapsed ^= true;
+    }
+    let id = coll.id;
+    resp.context_menu(|ui| {
+        ui.set_min_width(220.0);
+        crate::interface::panels::models::collection_properties(app, ui, id);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, indent: bool, focused: bool, tab: RibbonTab, delete: &mut Option<ModelId>) {
+    let (id, selected) = {
+        let m = &app.project.models[i];
+        (m.id, app.state.selected.contains_model(m.id))
+    };
+    let left = if indent { 26.0 } else { 12.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(LEFT_WIDTH, 28.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, 0.0, st.head_bg);
+        p.vline(rect.left() + 1.0, rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
+    } else if resp.hovered() {
+        p.rect_filled(rect, 0.0, st.head_bg.gamma_multiply(0.6));
+    }
+
+    let model = &mut app.project.models[i];
+    let faces = format!("{} {}", separate_thousands(model.mesh.face_count()), tr!("triangles"));
+    let right = p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, &faces, egui::FontId::proportional(11.5), st.weak);
+
+    let name_rect = Rect::from_min_max(pos2(rect.left() + left, rect.top()), pos2(right.left() - 8.0, rect.bottom()));
+    if matches!(model.ui.rename, RenameState::None) {
+        let mut name = model.name.clone();
+        if model.hidden {
+            name = format!("{EYE_SLASH} {name}");
+        }
+        let color = if model.hidden { st.weak } else { st.value };
+        let galley = ui.painter().layout(name, egui::FontId::proportional(12.5), color, name_rect.width());
+        let y = name_rect.center().y - galley.size().y / 2.0;
+        ui.painter().with_clip_rect(name_rect).galley(pos2(name_rect.left(), y), galley, color);
+    } else {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name_rect.shrink2(vec2(0.0, 3.0))));
+        let text_edit = TextEdit::singleline(&mut model.name).desired_width(name_rect.width()).show(&mut child);
+        if matches!(model.ui.rename, RenameState::Starting) {
+            text_edit.response.request_focus();
+            let mut state = text_edit.state;
+            state.cursor.set_char_range(Some(CCursorRange::select_all(&text_edit.galley)));
+            state.store(ui.ctx(), text_edit.response.id);
+            model.ui.rename = RenameState::Editing;
+        }
+        let editing = being_edited(&text_edit.response);
+        (!editing).then(|| model.ui.rename = RenameState::None);
+        history_tracked_model((editing, &mut child, &mut app.history), (id, || ModelAction::Name(model.name.clone())));
+    }
+
+    if resp.clicked() {
+        app.state.selected.model_clicked(id, ui.input(|x| x.modifiers.shift));
+    }
+    if resp.double_clicked() {
+        app.project.models[i].ui.rename = RenameState::Starting;
+    }
+    resp.context_menu(|ui| model_menu(app, ui, i, delete));
+
+    if focused {
+        details(app, ui, st, i, tab);
+    }
+}
+
+/// Kennzahlen zum aktiven Reiter unter dem Modell (eingerückt wie im Entwurf).
+fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
+    let m = &app.project.models[i];
+    let size = m.bounds.size();
+    let supports = m.supports.count().to_string();
+    let rows: Vec<(&str, String)> = match tab {
+        RibbonTab::Model => {
+            let mut r = vec![(tr!("Dimensions"), format!("{} × {} × {} mm", de(size.x, 1), de(size.y, 1), de(size.z, 1)))];
+            if let Some(v) = m.volume() {
+                r.push((tr!("Volume"), format!("{} cm³", de(v.get::<Centimeter>(), 2))));
+            }
+            r
+        }
+        RibbonTab::Orient => {
+            let r = m.mesh.rotation().map(|x| x.to_degrees());
+            vec![
+                (tr!("Rotation"), format!("{}° / {}° / {}°", de(r.x, 0), de(r.y, 0), de(r.z, 0))),
+                (tr!("Height"), format!("{} mm", de(size.z, 1))),
+            ]
+        }
+        RibbonTab::Supports => vec![
+            (tr!("Supports"), supports),
+            (tr!("Raft Height"), format!("{} mm", de(app.project.support_config.raft_height.raw(), 1))),
+        ],
+        RibbonTab::Slice => vec![(tr!("Supports"), supports), (tr!("Total Height"), format!("{} mm", de(m.bounds.max.z, 1)))],
+        RibbonTab::Print => match sliced::summary(app) {
+            Some(s) if !s.vector => vec![(tr!("Layers"), s.layers.to_string()), (tr!("Print Time"), s.print_time)],
+            _ => vec![(tr!("Slice Result"), tr!("not sliced yet").to_owned())],
+        },
+        RibbonTab::Tools | RibbonTab::View => vec![(tr!("Supports"), supports)],
+    };
+    Frame::new().inner_margin(Margin { left: 26, right: 12, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.set_width(LEFT_WIDTH - 38.0);
+        ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+        for (a, b) in rows {
+            row(ui, st, a, &b, Tone::Normal);
+        }
+        if !m.warnings.is_empty() {
+            row(ui, st, tr!("Mesh has warnings – see Model › Mesh"), "", Tone::Warn);
+        }
+    });
+}
+
+fn model_menu(app: &mut App, ui: &mut Ui, i: usize, delete: &mut Option<ModelId>) {
+    ui.set_min_width(200.0);
+    let id = app.project.models[i].id;
+    if ui.button(tr!("Rename")).clicked() {
+        app.project.models[i].ui.rename = RenameState::Starting;
+        ui.close();
+    }
+    let hidden = app.project.models[i].hidden;
+    if ui.button(if hidden { tr!("Show") } else { tr!("Hide") }).clicked() {
+        app.history.track_model(id, ModelAction::Hidden(hidden));
+        app.project.models[i].hidden ^= true;
+        ui.close();
+    }
+    ui.horizontal(|ui| {
+        ui.label(tr!("Color"));
+        let model = &mut app.project.models[i];
+        let editing = egui::Popup::is_id_open(ui.ctx(), ui.auto_id_with("popup"));
+        let original = model.color;
+        let mut color = model.color;
+        ui.color_edit_button_rgb(color.as_slice_mut()).changed().then(|| model.color = color);
+        history_tracked_model((editing, ui, &mut app.history), (id, || ModelAction::Color(original)));
+        if ui.button(tr!("Random")).clicked() {
+            app.history.track_model(id, ModelAction::Color(app.project.models[i].color));
+            app.project.models[i].randomize_color();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(tr!("Exposure"));
+        let model = &mut app.project.models[i];
+        let mut value = model.exposure as f32 / 2.55;
+        let editing = being_edited(&DragValue::new(&mut value).range(0.0..=100.0).max_decimals(0).suffix("%").ui(ui));
+        history_tracked_model((editing, ui, &mut app.history), (id, || ModelAction::RelativeExposure(model.exposure)));
+        editing.then(|| model.exposure = (value * 2.55).round() as u8);
+    });
+    ui.separator();
+    if ui.button(tr!("Duplicate")).clicked() {
+        app.state.selected.model_clicked(id, false);
+        duplicate_selected(app);
+        ui.close();
+    }
+    if ui.button(tr!("Collect")).clicked() {
+        let collection = Collection::new_unnamed();
+        app.history.track_model(id, ModelAction::Collection(app.project.models[i].collection));
+        app.project.models[i].collection = Some(collection.id);
+        app.history.track(Action::CollectionAdded { id: collection.id });
+        app.project.collections.push(collection);
+        ui.close();
+    }
+    if ui.button(tr!("Replace")).clicked() {
+        let name = app.project.models[i].name.clone();
+        app.tasks.add(FileDialog::pick_file((tr!("Mesh"), &["stl", "obj"]), move |_app, path, tasks| {
+            tasks.push(Box::new(ReloadModel::new(id, name, path.to_path_buf())));
+        }));
+        ui.close();
+    }
+    if let Some(file) = app.project.models[i].file.clone()
+        && ui.button(tr!("Reload")).clicked()
+    {
+        app.tasks.add(ReloadModel::new(id, app.project.models[i].name.clone(), file));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button(RichText::new(tr!("Delete")).color(Color32::from_rgb(226, 76, 76))).clicked() {
+        *delete = Some(id);
+        ui.close();
+    }
+}
+
+/// Tastenkürzel, die früher im Bereich „Modelle“ hingen (Löschen, Umbenennen, Sammeln …).
+fn keybinds(app: &mut App, ctx: &Context) {
+    // Texteingabe aktiv oder Stützen-Modus (dort löscht Entf die gewählten Stützen)
+    if ctx.wants_keyboard_input() || app.state.tool == Tool::Support {
+        return;
+    }
+    let kb = &app.config.keybinds;
+    let selected: Vec<_> = app.state.selected.selected_models().collect();
+    if selected.is_empty() {
+        return;
+    }
+    if kb.consume(ctx, Keybind::Delete) {
+        for id in &selected {
+            if let Some(index) = app.project.models.iter().position(|x| x.id == *id) {
+                let model = Box::new(app.project.models.remove(index));
+                app.history.track(Action::ModelRemoved { index, model });
+            }
+        }
+        app.state.selected.clear();
+        return;
+    }
+    let kb = &app.config.keybinds;
+    if kb.consume(ctx, Keybind::Duplicate) {
+        duplicate_selected(app);
+    }
+    let kb = &app.config.keybinds;
+    if selected.len() == 1
+        && let Some(i) = app.project.models.iter().position(|m| m.id == selected[0])
+    {
+        if kb.consume(ctx, Keybind::Rename) {
+            app.project.models[i].ui.rename = RenameState::Starting;
+        }
+        let kb = &app.config.keybinds;
+        if kb.consume(ctx, Keybind::Split) {
+            app.tasks.add(SplitBodies::new(&mut app.project.models[i]));
+        }
+    }
+    let kb = &app.config.keybinds;
+    if kb.consume(ctx, Keybind::Collect) {
+        let collection = Collection::new_unnamed();
+        for id in &selected {
+            if let Some(model) = app.project.models.iter_mut().find(|x| x.id == *id) {
+                app.history.track_model(*id, ModelAction::Collection(model.collection));
+                model.collection = Some(collection.id);
+            }
+        }
+        app.history.track(Action::CollectionAdded { id: collection.id });
+        app.project.collections.push(collection);
+    }
+    let kb = &app.config.keybinds;
+    if kb.consume(ctx, Keybind::Align) {
+        let platform = app.project.slice_config.platform_size;
+        for id in &selected {
+            if let Some(model) = app.project.models.iter_mut().find(|x| x.id == *id) {
+                app.history.track_model(*id, ModelAction::Position(model.mesh.position()));
+                model.align_to_bed();
+                model.update_oob(&platform);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- rechts: Ergebnis
+
+fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Style, with_gizmo: bool) {
+    let gizmo = if with_gizmo { app.config.render.basis_size.max(0.0) } else { 0.0 };
+    let top = MARGIN + if gizmo > 0.0 { gizmo + 20.0 } else { 0.0 };
+    let pos = pos2(viewport.right() - MARGIN - RIGHT_WIDTH - 2.0, viewport.top() + top);
+    let max_h = viewport.height() - top - MARGIN - 120.0;
+
+    let key = match tab {
+        RibbonTab::Model => Some("model"),
+        RibbonTab::Orient => Some("orient"),
+        RibbonTab::Supports => Some("supports"),
+        _ => None,
+    };
+    let assist = key.and_then(|k| assistant_card(app, k)).filter(|_| app.config.ui.assistant);
+    let title = match (&assist, tab) {
+        (Some(c), _) if !c.title.is_empty() => c.title.clone(),
+        (_, RibbonTab::Model) => tr!("Mesh").to_owned(),
+        (_, RibbonTab::Orient) => tr!("Current Placement").to_owned(),
+        (_, RibbonTab::Supports) => tr!("Hold").to_owned(),
+        (_, RibbonTab::Slice) => tr!("Slice Result").to_owned(),
+        (_, RibbonTab::Print) => tr!("Printers on the Network").to_owned(),
+        (_, RibbonTab::Tools) => tr!("Exposure Test").to_owned(),
+        (_, RibbonTab::View) => tr!("Display").to_owned(),
+    };
+    let st = *st;
+    card(ctx, "mslicer_ai_result", pos, RIGHT_WIDTH, max_h, &st, &title, |ui| {
+        if let Some(c) = &assist {
+            show_assistant_card(ui, &st, c);
+            return;
+        }
+        match tab {
+            RibbonTab::Model => mesh_result(app, ui, &st),
+            RibbonTab::Orient => orient_result(app, ui, &st),
+            RibbonTab::Supports => supports_result(app, ui, &st),
+            RibbonTab::Slice => slice_result(app, ui, &st),
+            RibbonTab::Print => print_result(app, ui, &st),
+            RibbonTab::Tools => tools_result(app, ui, &st),
+            RibbonTab::View => view_result(app, ui, &st),
+        }
+    });
+}
+
+fn no_model(ui: &mut Ui, st: &Style) {
+    block(ui, st, tr!("No model"), "", Tone::Weak, |ui| note(ui, st, tr!("Import a model under Model › Import Model.")));
+}
+
+fn islands_text(app: &App) -> (&'static str, Tone) {
+    match sliced::islands_state(app) {
+        None => (tr!("checked after slicing"), Tone::Weak),
+        Some(false) => (tr!("not checked yet"), Tone::Weak),
+        Some(true) => (tr!("marked red in the layer preview"), Tone::Normal),
+    }
+}
+
+fn mesh_result(app: &mut App, ui: &mut Ui, st: &Style) {
+    let Some(i) = focus_model(app) else {
+        if app.project.models.is_empty() {
+            no_model(ui, st);
+        } else {
+            block(ui, st, tr!("Several models"), "", Tone::Weak, |ui| note(ui, st, tr!("Select one model to see its mesh check.")));
+        }
+        return;
+    };
+    let m = &app.project.models[i];
+    use crate::core::project::model::MeshWarnings;
+    let defective = m.warnings.contains(MeshWarnings::Defective);
+    let oob = m.warnings.contains(MeshWarnings::OutOfBounds);
+    let size = m.bounds.size();
+    let longest = size.x.max(size.y).max(size.z);
+    block(ui, st, tr!("Topology"), if defective { tr!("defective") } else { tr!("ok") }, if defective { Tone::Warn } else { Tone::Ok }, |ui| {
+        row(ui, st, tr!("Triangles"), &separate_thousands(m.mesh.face_count()), Tone::Normal);
+        let (state, tone) = if defective { (tr!("repair recommended"), Tone::Warn) } else { (tr!("no defects found"), Tone::Normal) };
+        row(ui, st, tr!("Condition"), state, tone);
+        row(ui, st, tr!("Outside the build volume"), if oob { tr!("yes") } else { tr!("no") }, if oob { Tone::Warn } else { Tone::Normal });
+    });
+    block(ui, st, tr!("Unit"), "", Tone::Weak, |ui| {
+        row(ui, st, tr!("Assumed"), m.unit.name(), Tone::Normal);
+        row(ui, st, tr!("Longest Edge"), &format!("{} mm", de(longest, 1)), Tone::Normal);
+    });
+}
+
+fn orient_result(app: &mut App, ui: &mut Ui, st: &Style) {
+    let Some(i) = focus_model(app) else {
+        no_model(ui, st);
+        return;
+    };
+    let m = &app.project.models[i];
+    let r = m.mesh.rotation().map(|x| x.to_degrees());
+    let head = format!("{}° / {}° / {}°", de(r.x, 0), de(r.y, 0), de(r.z, 0));
+    let (overhangs, angle) = app.config.render.overhangs;
+    let (islands, tone) = islands_text(app);
+    block(ui, st, &head, tr!("current"), Tone::Ok, |ui| {
+        row(ui, st, tr!("Height"), &format!("{} mm", de(m.bounds.size().z, 1)), Tone::Normal);
+        let text = if overhangs { format!("{} {}°", tr!("from"), de(angle, 0)) } else { tr!("off").to_owned() };
+        row(ui, st, tr!("Color Overhangs"), &text, Tone::Normal);
+        row(ui, st, tr!("Islands"), islands, tone);
+    });
+    if app.config.ui.assistant {
+        Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+            note(ui, st, tr!("Position suggestions with supports, suction cups and peel area come from the assistant."));
+        });
+    }
+}
+
+fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
+    if app.project.models.is_empty() {
+        no_model(ui, st);
+        return;
+    }
+    let count: usize = app.project.models.iter().map(|m| m.supports.count()).sum();
+    let cfg = &app.project.support_config;
+    let (islands, tone) = islands_text(app);
+    block(ui, st, tr!("Supports"), "", Tone::Weak, |ui| {
+        row(ui, st, tr!("Count"), &count.to_string(), Tone::Normal);
+        let sel = &app.state.selected_supports;
+        if sel.count() > 0 {
+            row(ui, st, tr!("Selected"), &format!("{} ({} {})", sel.count(), sel.model_count(), tr!("models")), Tone::Normal);
+        }
+        row(ui, st, tr!("Tip Ø"), &format!("{} mm", de(cfg.preset.tip_radius.raw() * 2.0, 2)), Tone::Normal);
+        row(ui, st, tr!("Spacing"), &format!("{} mm", de(cfg.auto_placement.face_support_spacing, 1)), Tone::Normal);
+        row(ui, st, tr!("Raft"), &format!("{} mm", de(cfg.raft_height.raw(), 1)), Tone::Normal);
+        row(ui, st, tr!("Lift off Plate"), &format!("{} mm", de(cfg.default_lift.raw(), 1)), Tone::Normal);
+    });
+    block(ui, st, tr!("Inspection"), "", Tone::Weak, |ui| row(ui, st, tr!("Islands"), islands, tone));
+}
+
+fn slice_result(app: &mut App, ui: &mut Ui, st: &Style) {
+    let resin = resin::current(ui, app);
+    let cfg = &app.project.slice_config;
+    let exposure = format!(
+        "{} s · {} {} s",
+        de(cfg.exposure_config.exposure_time.raw(), 1),
+        tr!("bottom"),
+        de(cfg.first_exposure_config.exposure_time.raw(), 0)
+    );
+    match &resin {
+        Some((_, r)) => {
+            let (tag, tone) = if r.calibrated { (tr!("calibrated"), Tone::Ok) } else { (tr!("uncalibrated"), Tone::Warn) };
+            block(ui, st, &r.name, tag, tone, |ui| {
+                row(ui, st, tr!("Density"), &format!("{} g/ml", de(app.config.sliced.resin_density, 2)), Tone::Normal);
+                row(ui, st, tr!("Exposure"), &exposure, Tone::Normal);
+                row(ui, st, tr!("Source"), &r.source, if r.calibrated { Tone::Normal } else { Tone::Warn });
+            });
+        }
+        None => block(ui, st, tr!("No resin selected"), tr!("uncalibrated"), Tone::Warn, |ui| {
+            row(ui, st, tr!("Exposure"), &exposure, Tone::Normal);
+            note(ui, st, tr!("Choose a resin under Slice › Resin."));
+        }),
+    }
+
+    let summary = sliced::summary(app);
+    let printer = slice_config::printer_name(app);
+    block(ui, st, &printer, "", Tone::Weak, |ui| match &summary {
+        Some(s) if !s.vector => {
+            let volume = s.volume_ml;
+            let sliced = &app.config.sliced;
+            row(ui, st, tr!("Layers"), &s.layers.to_string(), Tone::Normal);
+            row(ui, st, tr!("Print Time"), &s.print_time, Tone::Normal);
+            row(ui, st, tr!("Resin Usage"), &format!("{} ml · {} g", de(volume, 1), de(volume * sliced.resin_density, 1)), Tone::Normal);
+            row(ui, st, tr!("Cost"), &format!("{} {}", de(volume * sliced.resin_cost / 1000.0, 2), sliced.currency.symbol()), Tone::Normal);
+            let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (format!("{} {}", s.defect_layers, tr!("layers")), Tone::Warn) };
+            row(ui, st, tr!("Slicing Errors"), &text, tone);
+        }
+        Some(_) => row(ui, st, tr!("Vector result"), tr!("see layer preview"), Tone::Weak),
+        None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
+    });
+    if action(ui, tr!("Continue to “Print”"), summary.is_some()) {
+        ribbon::set_active_tab(ui.ctx(), RibbonTab::Print);
+    }
+}
+
+fn print_result(app: &mut App, ui: &mut Ui, st: &Style) {
+    use ::remote_print::client::{PrintState, TransferState};
+    if !app.remote_print.is_initialized() {
+        block(ui, st, tr!("Remote print is off"), "", Tone::Weak, |ui| {
+            note(ui, st, tr!("Switch it on in the ribbon under Printers on the Network. Only Chitu mainboard printers are supported."));
+        });
+        notification_block(app, ui, st);
+        return;
+    }
+    let clients = app.remote_print.clients();
+    let wanted: Option<String> = ui.ctx().data(|d| d.get_temp(Id::new(PRINT_TARGET)));
+    let target = clients.iter().find(|c| Some(&c.mainboard) == wanted.as_ref()).or(clients.first());
+    let mut remove = None;
+    if clients.is_empty() {
+        block(ui, st, tr!("No printer connected"), "", Tone::Weak, |ui| {
+            note(ui, st, tr!("Search the network or add a printer by its IP address (Print › Printers on the Network)."));
+        });
+    }
+    for client in &clients {
+        let (tag, tone) = match (&client.print, &client.transfer) {
+            (PrintState::Printing { .. }, _) => (tr!("printing"), Tone::Ok),
+            (PrintState::Stopped { pause: true, .. }, _) => (tr!("paused"), Tone::Warn),
+            (PrintState::Stopped { .. } | PrintState::Error { .. }, _) => (tr!("interrupted"), Tone::Warn),
+            (PrintState::Complete { .. }, _) => (tr!("finished"), Tone::Ok),
+            (_, TransferState::Transferring { .. } | TransferState::Checking { .. }) => (tr!("uploading"), Tone::Normal),
+            (_, TransferState::Failed { .. }) => (tr!("upload failed"), Tone::Warn),
+            _ => (tr!("ready"), Tone::Ok),
+        };
+        let uploaded = match &client.transfer {
+            TransferState::Complete { file } => file.clone(),
+            TransferState::Transferring { size, downloaded, .. } if *size > 0 => format!("{} %", downloaded * 100 / size),
+            TransferState::Checking { .. } => tr!("verifying").to_owned(),
+            TransferState::Failed { file } => format!("{} {file}", tr!("failed:")),
+            _ => "–".to_owned(),
+        };
+        let print = match &client.print {
+            PrintState::None => tr!("not started").to_owned(),
+            PrintState::Printing { base } => format!("{} {} / {}", tr!("layer"), base.layer, base.total_layers),
+            PrintState::Stopped { pause: true, .. } => tr!("paused").to_owned(),
+            PrintState::Stopped { .. } | PrintState::Error { .. } => tr!("interrupted").to_owned(),
+            PrintState::Complete { .. } => tr!("finished").to_owned(),
+        };
+        block(ui, st, &client.name, tag, tone, |ui| {
+            row(ui, st, tr!("Mainboard"), &client.mainboard, Tone::Normal);
+            row(ui, st, tr!("Uploaded"), &uploaded, Tone::Normal);
+            row(ui, st, tr!("Print Job"), &print, Tone::Normal);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if ui.small_button(format!("{TRASH_SIMPLE} {}", tr!("Remove Printer"))).clicked() {
+                    remove = Some(client.mainboard.clone());
+                }
+            });
+        });
+    }
+    notification_block(app, ui, st);
+
+    let uploaded = target.and_then(|t| match (&t.print, &t.transfer) {
+        (PrintState::None, TransferState::Complete { file }) => Some((t.mainboard.clone(), file.clone())),
+        _ => None,
+    });
+    let sliced_raster = sliced::summary(app).is_some_and(|s| !s.vector);
+    if let Some((mb, file)) = uploaded {
+        if action(ui, tr!("Start Print"), true)
+            && let Err(e) = app.remote_print.print(&mb, &file)
+        {
+            tracing::warn!("Failed to start print: {e:?}");
+        }
+    } else {
+        let can = sliced_raster && target.is_some_and(|t| t.can_transfer());
+        let mb = target.map(|t| t.mainboard.clone());
+        if action(ui, tr!("Upload Slice Result"), can)
+            && let Some(mb) = mb
+        {
+            sliced::remote_send(app, mb);
+        }
+    }
+    if let Some(mb) = remove
+        && let Err(e) = app.remote_print.remove_printer(&mb)
+    {
+        tracing::warn!("Failed to remove printer: {e:?}");
+    }
+}
+
+fn notification_block(app: &App, ui: &mut Ui, st: &Style) {
+    let cfg = &app.config.remote_print;
+    let on_off = |b: bool| if b { tr!("on") } else { tr!("off") };
+    block(ui, st, tr!("Notification"), "", Tone::Weak, |ui| {
+        row(ui, st, tr!("Notify on print completion"), on_off(cfg.alert_completion), Tone::Normal);
+        row(ui, st, tr!("Webhook"), on_off(cfg.webhook.enabled), Tone::Normal);
+    });
+}
+
+fn tools_result(app: &mut App, ui: &mut Ui, st: &Style) {
+    let printer = slice_config::printer_name(app);
+    block(ui, st, tr!("Purpose"), "", Tone::Weak, |ui| {
+        row(ui, st, tr!("Determines"), tr!("exposure time"), Tone::Normal);
+        row(ui, st, tr!("Uses"), &printer, Tone::Normal);
+    });
+    if action(ui, tr!("Create Test"), true) {
+        ribbon::open_tool(app, crate::interface::tools::exposure_test::NAME, crate::interface::tools::exposure_test::interface);
+    }
+}
+
+fn view_result(app: &mut App, ui: &mut Ui, st: &Style) {
+    use crate::core::config::render::{Projection, RenderStyle};
+    let r = &app.config.render;
+    let projection = match r.projection {
+        Projection::Perspective => tr!("Perspective"),
+        Projection::Orthographic => tr!("Orthographic"),
+    };
+    let style = match r.style {
+        RenderStyle::Rendered => tr!("Rendered"),
+        RenderStyle::Normals => tr!("Normals"),
+        RenderStyle::RandomTriangle => tr!("Triangles"),
+    };
+    let overhangs = if r.overhangs.0 { format!("{} {}°", tr!("from"), de(r.overhangs.1, 0)) } else { tr!("off").to_owned() };
+    block(ui, st, tr!("View"), "", Tone::Weak, |ui| {
+        row(ui, st, tr!("Projection"), projection, Tone::Normal);
+        row(ui, st, tr!("Style"), style, Tone::Normal);
+        row(ui, st, tr!("Color Overhangs"), &overhangs, Tone::Normal);
+    });
+    let theme = if app.config.ui.theme == Theme::Dark { tr!("Dark") } else { tr!("Light") };
+    block(ui, st, tr!("Window"), "", Tone::Weak, |ui| {
+        row(ui, st, tr!("Design"), theme, Tone::Normal);
+        row(ui, st, tr!("Language"), app.config.ui.language.native_name(), Tone::Normal);
+    });
+}

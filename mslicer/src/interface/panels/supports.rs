@@ -14,21 +14,14 @@ use crate::{
 
 const IN_DEV_WARNING: &str = "Support generation and placement is still in development. For the time being consider using RuneBrace for support placement.\n\nAt the moment supports are not saved into the project file!";
 
+/// mslicer-ai: früherer Dock-Bereich.
 pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
-    // mslicer-ai: „Alle vorbereiten“ und „Auto“ entfallen – „Stützen generieren“ im Menüband
-    // bereitet das Modell bei Bedarf selbst vor.
-    // Stärke, Spitzen-Ø, Abstand, Raft-Höhe, Anhebung und Löschen stehen im Menüband (Reiter Stützen).
-    let selected = &app.state.selected_supports;
-    if selected.count() > 0 {
-        let (count, models) = (selected.count(), selected.model_count());
-        ui.label(format!(
-            "{count} support{} selected across {models} model{}.",
-            ["", "s"][(count != 1) as usize],
-            ["", "s"][(models != 1) as usize],
-        ));
-        ui.add_space(4.0);
-    }
+    advanced(app, ui);
+}
 
+/// mslicer-ai: Fenster „Stützen – Erweitert“ (Menüband › Stützen › Voreinstellung).
+/// Stärke, Spitzen-Ø, Abstand, Raft-Höhe, Anhebung und Löschen stehen direkt im Menüband.
+pub fn advanced(app: &mut App, ui: &mut Ui) {
     let config = &mut app.project.support_config.auto_placement;
     ui.collapsing(tr!("Auto Placement"), |ui| {
         grid("auto_placement").show(ui, |ui| {

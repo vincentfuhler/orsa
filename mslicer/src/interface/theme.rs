@@ -9,7 +9,7 @@ use egui::{
 use nalgebra::Vector3;
 
 /// Akzentfarbe (Auswahl, aktive Elemente).
-pub const ACCENT: Color32 = Color32::from_rgb(64, 120, 220);
+pub const ACCENT: Color32 = Color32::from_rgb(0, 112, 201); // #0070c9 (Entwurf)
 
 struct Palette {
     panel: Color32,

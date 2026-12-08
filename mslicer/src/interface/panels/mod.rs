@@ -35,8 +35,9 @@ impl Panels {
             default_dock_layout(surface);
         }
 
-        // mslicer-ai: diese Bereiche leben jetzt in „Eigenschaften“ bzw. im Einstellungsfenster
-        for tab in [Tab::SliceConfig, Tab::Supports, Tab::Workspace, Tab::RemotePrint, Tab::Notes] {
+        // mslicer-ai: diese Bereiche leben jetzt im Menüband, in den Karten über der 3D-Ansicht,
+        // in Fenstern aus dem Menüband bzw. im Einstellungsfenster
+        for tab in [Tab::Models, Tab::SliceConfig, Tab::Supports, Tab::Workspace, Tab::RemotePrint, Tab::Notes] {
             while let Some(found) = surface.find_tab(&tab) {
                 surface.remove_tab(found);
             }
@@ -117,9 +118,9 @@ impl Panels {
     }
 }
 
-fn default_dock_layout(surface: &mut Tree<Tab>) {
-    // mslicer-ai: links nur die Objektliste; Einstellungen stehen rechts in „Eigenschaften“
-    surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Models]);
+fn default_dock_layout(_surface: &mut Tree<Tab>) {
+    // mslicer-ai: keine Seitenbereiche – Objekte und Ergebnisse stehen als Karten über der
+    // 3D-Ansicht, Einstellungen im Menüband.
 }
 
 impl Deref for Panels {

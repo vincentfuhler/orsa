@@ -15,7 +15,7 @@ use crate::{
     interface::{
         keybinds::{Keybind, Keybinds},
         panels::models::{
-            collection::{collection, collection_entry, collection_properties},
+            collection::{collection, collection_entry},
             model::model_properties,
         },
     },
@@ -24,6 +24,9 @@ use crate::{
 
 mod collection;
 pub mod model;
+
+pub use collection::collection_properties;
+
 
 enum UiAction {
     None,

@@ -5,12 +5,13 @@ use egui_dock::DockArea;
 
 use crate::{core::App, interface::panels::Tabs};
 
+pub mod cards;
 pub mod components;
 pub mod elements;
+pub mod flyouts;
 pub mod keybinds;
 pub mod panels;
 pub mod popup;
-pub mod properties;
 pub mod ribbon;
 pub mod settings;
 pub mod shortcuts;

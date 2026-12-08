@@ -24,6 +24,11 @@ pub struct Supports {
 }
 
 impl Supports {
+    /// mslicer-ai: Anzahl Stützen (automatisch + manuell) für die Karten über der 3D-Ansicht.
+    pub fn count(&self) -> usize {
+        self.auto.len() + self.manual.len()
+    }
+
     pub fn set_resolution(&mut self, resolution: u32) {
         self.resolution = resolution;
     }

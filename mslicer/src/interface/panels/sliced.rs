@@ -11,8 +11,8 @@ use std::{
 use egui::{
     Align, Align2, Button, CollapsingHeader, Color32, ComboBox, Context, CursorIcon, DragValue,
     FontId, Frame, Grid, Id, Image, ImageSource, Layout, ProgressBar, Rect,
-    RichText, ScrollArea, Sense, SidePanel, Slider, StrokeKind, Ui, Vec2, Widget,
-    load::SizedTexture, panel::Side, style::HandleShape, vec2,
+    RichText, ScrollArea, Sense, Slider, StrokeKind, Ui, Vec2, Widget,
+    load::SizedTexture, style::HandleShape, vec2,
 };
 use egui_phosphor::regular::{
     ARROW_CLOCKWISE, ARROW_COUNTER_CLOCKWISE, CARET_DOWN, CARET_UP, CLOCK, CORNERS_IN,
@@ -71,7 +71,8 @@ const SURFACE_AREA_DESC: &str = "Surface area in cm² of each layer. Layers with
 const SLICING_DEFECTS: &str = "There were (potential) slicing defects detected on {layers} layer{s}. Try using the mesh repair tool and slicing again.";
 const DEFECT_EXPL: &str = "Defective meshes can cause incorrect slicing. See how many defects were detected in each layer.";
 
-pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
+pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
+    let view_rect = ui.max_rect();
     // idk man
     let ptr = app as *mut _;
 
@@ -168,11 +169,16 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 });
             });
 
-            // todo: fix this
-            if result.inner.as_raster().is_some() {
-                SidePanel::new(Side::Right, "sidebar")
-                    .resizable(false)
-                    .show_animated_inside(ui, app.config.sliced.sidebar, |ui| {
+            // mslicer-ai: Schicht-Details als Fenster statt Seitenleiste (Schalter oben rechts)
+            if result.inner.as_raster().is_some() && app.config.sliced.sidebar {
+                let mut open = true;
+                egui::Window::new(tr!("Layer Details"))
+                    .open(&mut open)
+                    .collapsible(true)
+                    .resizable(true)
+                    .default_width(300.0)
+                    .default_pos(view_rect.left_top() + vec2(LEFT_CARD_SPACE, 48.0))
+                    .show(ui.ctx(), |ui| {
                         ScrollArea::vertical().show(ui, |ui| {
                             let app = SidebarApp {
                                 ptr,
@@ -184,6 +190,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                             sidebar(slice_operation, result, app, ui);
                         })
                     });
+                // Fenster geschlossen: Schalter in der Kopfzeile wieder aus
+                (!open).then(|| app.config.sliced.sidebar = false);
             }
 
             match &mut result.inner {
@@ -282,7 +290,12 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     }
 
     discard.then(|| app.slice_operation = None);
+    // mslicer-ai: Karten wie im Entwurf auch über der Schichtansicht
+    crate::interface::cards::ui(app, ctx, view_rect, false);
 }
+
+/// Platz links für die Karte „Objekte“ (260 px + Abstände).
+const LEFT_CARD_SPACE: f32 = 292.0;
 
 fn slice_preview(
     state: &mut UiState,
@@ -423,6 +436,31 @@ fn layer_slider(state: &mut UiState, ui: &mut egui::Ui, result: &mut RasterSlice
         visuals.fg_stroke,
         StrokeKind::Inside,
     );
+}
+
+/// mslicer-ai: Kennzahlen des aktuellen Slice-Ergebnisses für die Ergebnis-Karte.
+pub(crate) struct Summary {
+    pub layers: usize,
+    pub print_time: String,
+    pub volume_ml: f32,
+    pub defect_layers: u64,
+    pub vector: bool,
+}
+
+pub(crate) fn summary(app: &App) -> Option<Summary> {
+    let op = app.slice_operation.as_ref()?;
+    let guard = op.result();
+    let result = guard.as_ref()?;
+    Some(match &result.inner {
+        GenericSliceResult::Raster(raster) => Summary {
+            layers: raster.layers.len(),
+            print_time: human_duration(raster.print_time.convert()),
+            volume_ml: raster.volume.get::<Centimeter>(),
+            defect_layers: error_stats(&raster.layers).map(|x| x.0).unwrap_or(0),
+            vector: false,
+        },
+        _ => Summary { layers: 0, print_time: String::new(), volume_ml: 0.0, defect_layers: 0, vector: true },
+    })
 }
 
 /// mslicer-ai: `None` ohne Raster-Ergebnis, sonst ob die Inselerkennung schon lief.

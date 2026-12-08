@@ -12,5 +12,5 @@ pub fn ui(app: &mut App, ctx: &Context) {
     top_bar::ui(app, ctx);
     crate::interface::ribbon::ui(app, ctx);
     crate::interface::settings::ui(app, ctx);
-    crate::interface::properties::ui(app, ctx);
+    crate::interface::flyouts::ui(app, ctx);
 }

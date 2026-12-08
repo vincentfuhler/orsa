@@ -141,6 +141,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     }
 
     ui.add_space(8.0);
+    network_settings(app, ui, ctx);
+}
+
+/// mslicer-ai: Dienste, Webhook und Konfiguration des Netzwerkdrucks (Einstellungsfenster).
+pub(crate) fn network_settings(app: &mut App, ui: &mut Ui, ctx: &Context) {
     ui.collapsing(tr!("Services"), |ui| {
         ui.label(crate::i18n::tr(PORTS_DESCRIPTION));
         let initialized = app.remote_print.is_initialized();
@@ -272,7 +277,7 @@ pub(crate) fn upload_file(app: &mut App, mainboard_id: String) {
 }
 
 /// Zustand eines Druckers (nur Anzeige; Aktionen im Menüband).
-fn client_status(ui: &mut Ui, client: &Client) {
+pub(crate) fn client_status(ui: &mut Ui, client: &Client) {
     let mut separator_needed = true;
     match &client.print {
         PrintState::None => match &client.transfer {

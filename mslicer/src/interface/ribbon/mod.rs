@@ -14,6 +14,7 @@ use slicer::geometry::bounds::Bounds3D;
 use crate::{
     core::{App, state::Tool},
     interface::{
+        flyouts::{self, Flyout},
         panels::{Tab, supports::generate_support},
         popup::{Popup, PopupApp},
         shortcuts::{self, Shortcut},
@@ -68,9 +69,19 @@ const SELECT_ONE_HINT: &str = "Select exactly one model first.";
 
 const TAB_ID: &str = "mslicer_ai_ribbon_tab";
 
-/// Aktiver Reiter (für die Seitenleiste „Eigenschaften“).
+/// Aktiver Reiter (für die Karten über der 3D-Ansicht).
 pub fn active_tab(ctx: &Context) -> RibbonTab {
     ctx.data_mut(|d| *d.get_temp_mut_or_default(Id::new(TAB_ID)))
+}
+
+/// Reiter wechseln (z. B. „Weiter zu Drucken“ in der Ergebnis-Karte).
+pub fn set_active_tab(ctx: &Context, tab: RibbonTab) {
+    ctx.data_mut(|d| d.insert_temp(Id::new(TAB_ID), tab));
+}
+
+fn flyout_button(ui: &mut Ui, icon: ImageSource<'static>, label: &str, flyout: Flyout) {
+    let open = flyouts::is_open(ui.ctx(), flyout);
+    toggle_small(ui, icon, label, open).then(|| flyouts::toggle(ui.ctx(), flyout));
 }
 
 pub fn ui(app: &mut App, ctx: &Context) {
@@ -151,6 +162,9 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
                 .on_disabled_hover_text(tr(SELECT_ONE_HINT))
                 .clicked()
                 .then(|| export_mesh(app, single.unwrap()));
+        });
+        ui.vertical(|ui| {
+            flyout_button(ui, icon!("note"), tr!("Notes…"), Flyout::Notes);
         });
     });
 
@@ -395,6 +409,9 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
                 ui.end_row();
             });
         });
+        ui.vertical(|ui| {
+            flyout_button(ui, icon!("fix"), tr!("Advanced…"), Flyout::SupportAdvanced);
+        });
     });
 
     group(ui, tr!("Foundation"), |ui| {
@@ -403,7 +420,7 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(tr!("Raft")).size(12.0).weak());
             config.raft_height.with::<common::units::Milimeter, _>(|x| {
                 egui::DragValue::new(x).suffix(" mm").speed(0.1).range(0.0..=20.0).ui(ui)
-            }).on_hover_text(tr!("Height of the raft under the supports. The raft offset is set in the side panel."));
+            }).on_hover_text(tr!("Height of the raft under the supports. The raft offset is under Preset › Advanced…"));
             ui.end_row();
             ui.label(RichText::new(tr!("Lift off Plate")).size(12.0).weak());
             config.default_lift.with::<common::units::Milimeter, _>(|x| {
@@ -441,14 +458,20 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
                 .weak()
                 .size(12.0),
             );
-            if ui
-                .add(Button::new(RichText::new(tr!("Edit Printer Presets")).size(12.5)).min_size(vec2(0.0, 22.0)))
-                .clicked()
-            {
-                Popup::new(tr!("Edit Printer Presets"), slice_config::edit_presets)
-                    .close_button(true)
-                    .open(&mut app.popup);
-            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add(Button::new(RichText::new(tr!("Edit Printer Presets")).size(12.5)).min_size(vec2(0.0, 22.0)))
+                    .clicked()
+                {
+                    Popup::new(tr!("Edit Printer Presets"), slice_config::edit_presets)
+                        .close_button(true)
+                        .open(&mut app.popup);
+                }
+                let custom = matches!(app.state.selected_printer, crate::core::selected::SelectedPrinter::Project);
+                if custom {
+                    flyout_button(ui, icon!("printer"), tr!("Custom Printer…"), Flyout::CustomPrinter);
+                }
+            });
         });
     });
 
@@ -480,13 +503,14 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
         });
         ui.vertical(|ui| {
             small(ui, icon!("remap"), tr!("Exposure Curve"), "", true)
-                .on_hover_text(tr!("Maps grayscale values of anti-aliased edges to the exposure. Lift, retract and power per phase are set in the side panel."))
+                .on_hover_text(tr!("Maps grayscale values of anti-aliased edges to the exposure."))
                 .clicked()
                 .then(|| {
                     Popup::new(tr!("Exposure Curve"), slice_config::exposure_curve)
                         .close_button(true)
                         .open(&mut app.popup)
                 });
+            flyout_button(ui, icon!("lift"), tr!("Lift & Power…"), Flyout::ExposureTables);
         });
     });
 
@@ -505,6 +529,7 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             slice_config::post_toggles(app, ui);
+            flyout_button(ui, icon!("fix"), tr!("Parameters…"), Flyout::PostProcessing);
         });
     });
 
@@ -827,7 +852,10 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
         ui.vertical(|ui| {
             let resp = small(ui, icon!("panels"), tr!("Panels"), egui_phosphor::regular::CARET_DOWN, true);
             egui::Popup::menu(&resp).show(|ui| {
-                for tab in [Tab::Models, Tab::Sliced, Tab::Logs] {
+                ui.checkbox(&mut app.config.ui.objects_card, tr!("Objects"));
+                ui.checkbox(&mut app.config.ui.result_card, tr!("Result Card"));
+                ui.separator();
+                for tab in [Tab::Sliced, Tab::Logs] {
                     app.panels.checkbox(tab, |open| {
                         ui.checkbox(open, tab.name());
                     });
@@ -909,7 +937,7 @@ fn view_all(app: &mut App) {
     }
 }
 
-fn open_tool(app: &mut App, name: &'static str, interface: fn(&mut PopupApp, &mut Ui) -> bool) {
+pub(crate) fn open_tool(app: &mut App, name: &'static str, interface: fn(&mut PopupApp, &mut Ui) -> bool) {
     Popup::new_seeded(tr(name), interface)
         .close_button(true)
         .open(&mut app.popup);
