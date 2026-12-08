@@ -5,14 +5,14 @@ use std::{
 
 mod logs;
 mod models;
-mod notes;
+pub mod notes;
 pub mod remote_print;
-mod slice_config;
+pub mod slice_config;
 pub mod sliced;
 pub mod supports;
 mod tabs;
 mod viewport;
-mod workspace;
+pub mod workspace;
 
 use egui_dock::{DockState, Node, NodeIndex, Tree};
 
@@ -32,6 +32,13 @@ impl Panels {
             *surface = mem::take(past_state);
         } else {
             default_dock_layout(surface);
+        }
+
+        // mslicer-ai: diese Bereiche leben jetzt in „Eigenschaften“ bzw. im Einstellungsfenster
+        for tab in [Tab::SliceConfig, Tab::Supports, Tab::Workspace, Tab::RemotePrint, Tab::Notes] {
+            while let Some(found) = surface.find_tab(&tab) {
+                surface.remove_tab(found);
+            }
         }
 
         match surface.find_tab(&Tab::Viewport) {
@@ -110,13 +117,8 @@ impl Panels {
 }
 
 fn default_dock_layout(surface: &mut Tree<Tab>) {
-    let [_old_node, new_node] = surface.split_left(NodeIndex::root(), 0.2, vec![Tab::Models]);
-    let [_old_node, new_node] = surface.split_below(
-        new_node,
-        0.4,
-        vec![Tab::SliceConfig, Tab::Supports, Tab::Notes],
-    );
-    surface.split_below(new_node, 0.6, vec![Tab::Workspace, Tab::RemotePrint]);
+    // mslicer-ai: links nur die Objektliste; Einstellungen stehen rechts in „Eigenschaften“
+    surface.split_left(NodeIndex::root(), 0.18, vec![Tab::Models]);
 }
 
 impl Deref for Panels {

@@ -7,9 +7,8 @@ use egui::{
     Sense, TextEdit, Ui, UiBuilder, Widget, text::CCursorRange, vec2,
 };
 use egui_phosphor::regular::{
-    ARROW_LINE_DOWN, ARROWS_COUNTER_CLOCKWISE, BANDAIDS, COPY, CUBE, CURSOR_TEXT, DICE_THREE, EYE,
-    EYE_SLASH, FLOPPY_DISK_BACK, FOLDER_DASHED, INFO, LINE_SEGMENT, LINK_BREAK, LINK_SIMPLE,
-    SUBTRACT_SQUARE, SWAP, TRASH, VECTOR_THREE, WARNING,
+    ARROWS_COUNTER_CLOCKWISE, CURSOR_TEXT, DICE_THREE, EYE,
+    EYE_SLASH, FOLDER_DASHED, INFO, LINE_SEGMENT, LINK_BREAK, LINK_SIMPLE, SWAP, TRASH, WARNING,
 };
 use nalgebra::Vector3;
 
@@ -28,7 +27,7 @@ use crate::{
         keybinds::Keybind,
         panels::models::{UiAction, shortcut},
     },
-    task::{FileDialog, FlipWinding, MeshRepair, MeshSave, ReloadModel, SplitBodies},
+    task::{FileDialog, ReloadModel, SplitBodies},
 };
 
 const WARN_DEFECTIVE: &str = "This mesh is defective, it may produce unexpected results when sliced.\nConsider running it through a mesh repair tool.";
@@ -163,11 +162,8 @@ pub fn model_properties(
             app.state.selected.clear();
         }
 
-        if shortcut(
-            kb,
-            ui.button(cat!(COPY, tr!(" Duplicate"))),
-            Keybind::Duplicate,
-        ) {
+        // mslicer-ai: Duplizieren steht im Menüband (Modell › Anordnen); Tastenkürzel bleibt
+        if kb.consume(ctx, Keybind::Duplicate) {
             *action = UiAction::Duplicate(i);
         }
 
@@ -181,11 +177,8 @@ pub fn model_properties(
             app.project.collections.push(collection);
         }
 
-        if shortcut(
-            kb,
-            ui.button(cat!(ARROW_LINE_DOWN, tr!(" Align to Bed"))),
-            Keybind::Align,
-        ) {
+        // mslicer-ai: „Auf Platte legen“ steht im Menüband (Ausrichten); Tastenkürzel bleibt
+        if kb.consume(ctx, Keybind::Align) {
             let old_pos = model.mesh.position();
             app.history.track_model(id, ModelAction::Position(old_pos));
 
@@ -213,44 +206,10 @@ pub fn model_properties(
             app.tasks.add(task);
         }
 
-        ui.menu_button(cat!(CUBE, tr!(" Mesh")), |ui| {
-            if shortcut(
-                kb,
-                ui.button(cat!(SUBTRACT_SQUARE, tr!(" Split Bodies"))),
-                Keybind::Split,
-            ) {
-                app.tasks.add(SplitBodies::new(model));
-            }
-
-            if ui
-                .button(cat!(VECTOR_THREE, tr!(" Flip Winding Order")))
-                .clicked()
-            {
-                app.tasks.add(FlipWinding::new(model));
-            }
-
-            if ui.button(cat!(BANDAIDS, tr!(" Repair"))).clicked() {
-                app.tasks.add(MeshRepair::new(model));
-            }
-
-            ui.menu_button(cat!(FLOPPY_DISK_BACK, tr!(" Export")), |ui| {
-                for format in mesh_format::Format::ALL {
-                    if ui
-                        .button(format!("{} ({})", format.name(), format.extension()))
-                        .clicked()
-                    {
-                        let mesh = model.mesh.inner().clone();
-                        app.tasks.add(FileDialog::save_file(
-                            (tr!("Mesh"), &[format.extension()]),
-                            move |_app, path, tasks| {
-                                let path = path.with_extension(format.extension());
-                                tasks.push(Box::new(MeshSave::new(path, format, mesh)));
-                            },
-                        ));
-                    }
-                }
-            });
-        });
+        // mslicer-ai: Netz-Funktionen (Teilen, Normalen, Reparieren, Export) stehen im Menüband (Modell)
+        if kb.consume(ctx, Keybind::Split) {
+            app.tasks.add(SplitBodies::new(model));
+        }
     });
 
     CollapsingHeader::new(tr!("Transform"))

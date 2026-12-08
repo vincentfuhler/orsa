@@ -51,6 +51,11 @@ pub fn ui(app: &mut App, ctx: &Context) {
                 ui.label(RichText::new(name).weak());
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let tip = format!("{} ({})", tr!("Settings"), ctx.format_shortcut(&crate::interface::settings::SHORTCUT));
+                    ui.button(egui_phosphor::regular::GEAR_SIX)
+                        .on_hover_text(tip)
+                        .clicked()
+                        .then(|| crate::interface::settings::toggle(ctx));
                     help_menu(app, ui);
                     tasks_button(app, ctx, ui);
                     assistant_status(app, ui);

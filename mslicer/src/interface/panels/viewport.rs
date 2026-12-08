@@ -127,7 +127,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     paint_area_selection(painter, app, &rect, px);
     let gizmo = app.config.render.basis_size;
     crate::interface::theme::axis_gizmo(ui, &mut app.camera, rect, gizmo, app.config.ui.theme);
-    paint_toolbar(app, ctx, &rect);
+    tool_keys_and_hint(app, ui, &rect);
 
     // Can't just use `response.contains_pointer()` since the hover overlay can
     // take focus away from the viewport.
@@ -153,6 +153,36 @@ fn paint_area_selection(painter: &Painter, app: &mut App, rect: &Rect, px: Pos2)
     }
 }
 
+/// mslicer-ai: Modi ohne schwebende Leiste. Tasten 1–3 wählen den Modus, Esc kehrt zur Auswahl
+/// zurück; ein aktiver Modus zeigt unten einen kurzen Hinweis. Die Modi selbst stehen im Menüband.
+fn tool_keys_and_hint(app: &mut App, ui: &Ui, rect: &Rect) {
+    for tool in Tool::ALL {
+        if app.config.keybinds.consume(ui.ctx(), tool.keybind()) {
+            app.state.tool = tool;
+        }
+    }
+    if app.state.tool != Tool::Select && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.state.tool = Tool::Select;
+    }
+
+    let hint = match app.state.tool {
+        Tool::Select => return,
+        Tool::Orient => tr!("Click a face to place it on the build plate · Esc ends"),
+        Tool::Support => tr!("Click the model to place a support · Esc ends"),
+    };
+    let painter = ui.painter_at(*rect);
+    let font = egui::FontId::proportional(13.0);
+    let galley = painter.layout_no_wrap(hint.to_owned(), font, Color32::WHITE);
+    let pad = vec2(14.0, 8.0);
+    let size = galley.size() + pad * 2.0;
+    let pos = pos2(rect.center().x - size.x / 2.0, rect.bottom() - size.y - 16.0);
+    let bg = Rect::from_min_size(pos, size);
+    painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(22, 27, 33, 220));
+    painter.rect_stroke(bg, 4.0, Stroke::new(1.0_f32, crate::interface::theme::ACCENT), StrokeKind::Inside);
+    painter.galley(pos + pad, galley, Color32::WHITE);
+}
+
+#[allow(dead_code)]
 fn paint_toolbar(app: &mut App, ctx: &Context, rect: &Rect) {
     Area::new(Id::new("toolbar"))
         .anchor(Align2::LEFT_TOP, Vec2::splat(10.0))

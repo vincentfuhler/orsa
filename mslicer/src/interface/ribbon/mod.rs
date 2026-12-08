@@ -34,7 +34,7 @@ macro_rules! icon {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum RibbonTab {
+pub enum RibbonTab {
     Model,
     Orient,
     #[default]
@@ -66,8 +66,15 @@ const ASSISTANT_HINT: &str =
     "Triggered by the assistant (Claude with mslicer-ai). Not yet available from this window.";
 const SELECT_ONE_HINT: &str = "Select exactly one model first.";
 
+const TAB_ID: &str = "mslicer_ai_ribbon_tab";
+
+/// Aktiver Reiter (für die Seitenleiste „Eigenschaften“).
+pub fn active_tab(ctx: &Context) -> RibbonTab {
+    ctx.data_mut(|d| *d.get_temp_mut_or_default(Id::new(TAB_ID)))
+}
+
 pub fn ui(app: &mut App, ctx: &Context) {
-    let id = Id::new("mslicer_ai_ribbon_tab");
+    let id = Id::new(TAB_ID);
     let mut tab: RibbonTab = ctx.data_mut(|d| *d.get_temp_mut_or_default(id));
 
     let visuals = ctx.style().visuals.clone();
@@ -195,10 +202,6 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
             small(ui, icon!("plate"), tr!("Drop to Plate"), "", any)
                 .clicked()
                 .then(|| align_selected_to_bed(app));
-            small(ui, icon!("rotate"), tr!("Rotation…"), "", true)
-                .on_hover_text(tr!("Rotation, position and scale are in the Models panel."))
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::Models));
         });
     });
 
@@ -265,9 +268,6 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
                         }
                     });
             });
-            small(ui, icon!("raft"), tr!("Raft & Lift…"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::Supports));
         });
     });
 
@@ -280,13 +280,6 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
 }
 
 fn slice_tab(app: &mut App, ui: &mut Ui) {
-    group(ui, tr!("Profile"), |ui| {
-        large(ui, icon!("printer"), tr!("Printer & Exposure"), true, false)
-            .on_hover_text(tr!("Printer, layer height, exposure, anti-aliasing and post-processing."))
-            .clicked()
-            .then(|| app.panels.focus_tab(Tab::SliceConfig));
-    });
-
     group(ui, tr!("Slice"), |ui| {
         let can = !app.is_slicing() && !app.project.models.is_empty();
         primary(ui, icon!("slice"), tr!("Slice"), can)
@@ -336,13 +329,6 @@ fn print_tab(app: &mut App, ui: &mut Ui) {
                 }
             });
         }
-    });
-
-    group(ui, tr!("Network Printer"), |ui| {
-        large(ui, icon!("printerNet"), tr!("Remote Print"), true, false)
-            .on_hover_text(tr!("Find printers, upload, start, pause and stop prints, notifications."))
-            .clicked()
-            .then(|| app.panels.focus_tab(Tab::RemotePrint));
     });
 
     assistant(ui, icon!("claude"), tr!("Release Check"));
@@ -456,7 +442,7 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
         ui.vertical(|ui| {
             let resp = small(ui, icon!("panels"), tr!("Panels"), egui_phosphor::regular::CARET_DOWN, true);
             egui::Popup::menu(&resp).show(|ui| {
-                for tab in Tab::ALL {
+                for tab in [Tab::Models, Tab::Sliced, Tab::Logs] {
                     app.panels.checkbox(tab, |open| {
                         ui.checkbox(open, tab.name());
                     });
@@ -465,23 +451,9 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
             small(ui, icon!("reset"), tr!("Reset Interface"), "", true)
                 .clicked()
                 .then(|| app.state.queue_reset_ui = true);
-            let dark = app.config.ui.theme == egui::Theme::Dark;
-            small(ui, icon!("theme"), if dark { tr!("Light Theme") } else { tr!("Dark Theme") }, "", true)
-                .clicked()
-                .then(|| app.config.ui.theme = if dark { egui::Theme::Light } else { egui::Theme::Dark });
-        });
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.add(Image::new(icon!("lang")).fit_to_exact_size(Vec2::splat(16.0)));
-                ComboBox::from_id_salt("ribbon_language")
-                    .width(90.0)
-                    .selected_text(app.config.ui.language.native_name())
-                    .show_ui(ui, |ui| {
-                        for lang in crate::i18n::Language::ALL {
-                            ui.selectable_value(&mut app.config.ui.language, lang, lang.native_name());
-                        }
-                    });
-            });
+            let on = app.config.ui.hover_overlay;
+            toggle_small(ui, icon!("why"), tr!("Hover Info"), on)
+                .then(|| app.config.ui.hover_overlay = !on);
         });
     });
 }
@@ -505,6 +477,8 @@ fn align_selected_to_bed(app: &mut App) {
     let platform = app.project.slice_config.platform_size;
     let ids: Vec<_> = app.state.selected.selected_models().collect();
     for model in app.project.models.iter_mut().filter(|m| ids.contains(&m.id)) {
+        let old_pos = model.mesh.position();
+        app.history.track_model(model.id, crate::core::history::ModelAction::Position(old_pos));
         model.align_to_bed();
         model.update_oob(&platform);
     }

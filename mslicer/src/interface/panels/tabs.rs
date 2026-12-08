@@ -24,6 +24,7 @@ pub enum Tab {
 }
 
 impl Tab {
+    #[allow(dead_code)]
     pub const ALL: [Tab; 8] = [
         Self::Logs,
         Self::Models,
