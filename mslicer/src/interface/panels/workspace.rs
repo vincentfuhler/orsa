@@ -330,6 +330,16 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 });
             ui.end_row();
 
+            ui.label("Language");
+            ComboBox::from_id_salt("language")
+                .selected_text(app.config.ui.language.native_name())
+                .show_ui(ui, |ui| {
+                    for lang in crate::i18n::Language::ALL {
+                        ui.selectable_value(&mut app.config.ui.language, lang, lang.native_name());
+                    }
+                });
+            ui.end_row();
+
             ui.label("Grid Size");
             ui.horizontal(|ui| {
                 dragger(ui, "", &mut app.config.render.grid_size, |x| {

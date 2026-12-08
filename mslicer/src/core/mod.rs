@@ -163,6 +163,7 @@ impl eframe::App for App {
 
         // mslicer-ai: eigenes Farbschema (interface/theme.rs)
         interface::theme::apply(ctx, self.config.ui.theme);
+        crate::i18n::set_language(self.config.ui.language);
 
         model::process_previews(self);
         interface::ui(self, ctx);

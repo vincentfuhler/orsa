@@ -20,6 +20,8 @@ pub struct UiConfig {
 
     // Preferences
     pub theme: Theme,
+    /// mslicer-ai: Oberflächensprache
+    pub language: crate::i18n::Language,
     pub history_max_mesh_size: u32, // in MiB
     pub quick_layout_spacing: Milimeters,
     pub hover_overlay: bool,
@@ -174,6 +176,7 @@ impl Default for UiConfig {
             tasks: true,
 
             theme: Theme::Dark,
+            language: crate::i18n::Language::German,
             history_max_mesh_size: 20,
             quick_layout_spacing: Milimeters::new(2.0),
             hover_overlay: true,

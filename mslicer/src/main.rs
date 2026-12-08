@@ -18,6 +18,8 @@ use wgpu::{DeviceDescriptor, Features, Limits};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[macro_use]
+mod i18n;
 mod core;
 mod interface;
 mod render;

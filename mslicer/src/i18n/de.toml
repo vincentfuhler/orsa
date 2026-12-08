@@ -1,0 +1,4 @@
+# Deutsche Übersetzung der mslicer-Oberfläche (mslicer-ai Fork).
+# Schlüssel = englischer Originaltext (exakt, inkl. führender Leerzeichen), Wert = Deutsch.
+"Cancel" = "Abbrechen"
+"Click an axis to view along it." = "Achse anklicken, um entlang dieser Achse zu schauen."

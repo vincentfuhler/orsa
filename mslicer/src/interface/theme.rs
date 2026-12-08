@@ -168,3 +168,94 @@ pub fn build_plate_line(theme: Theme) -> Vector3<f32> {
         Theme::Light => Vector3::new(0.55, 0.58, 0.64),
     }
 }
+
+/// Achsen-Gizmo oben rechts im Arbeitsbereich (ersetzt die 3D-Pfeile):
+/// beschriftete Farbkreise für +X/+Y/+Z, dezente Kreise für die Gegenrichtungen.
+/// Klick auf einen Kreis dreht die Ansicht entlang dieser Achse.
+pub fn axis_gizmo(ui: &egui::Ui, camera: &mut crate::render::camera::Camera, viewport: Rect, size: f32, theme: Theme) {
+    use std::f32::consts::FRAC_PI_2;
+    if size <= 0.0 {
+        return;
+    }
+    let pad = 10.0;
+    let rect = Rect::from_min_size(
+        pos2(viewport.max.x - size - pad, viewport.min.y + pad),
+        egui::vec2(size, size),
+    );
+    let center = rect.center();
+    let radius = size / 2.0;
+    let painter = ui.painter_at(rect.expand(2.0));
+
+    let (bg, ring, label) = match theme {
+        Theme::Dark => (Color32::from_rgba_unmultiplied(30, 33, 40, 150), Color32::from_rgba_unmultiplied(255, 255, 255, 28), Color32::WHITE),
+        Theme::Light => (Color32::from_rgba_unmultiplied(255, 255, 255, 170), Color32::from_rgba_unmultiplied(0, 0, 0, 30), Color32::WHITE),
+    };
+
+    // Kamerabasis
+    let eye = camera.position(1.0).normalize();
+    let forward = -eye;
+    let up_hint = camera.up();
+    let right = forward.cross(&up_hint).normalize();
+    let up = right.cross(&forward);
+
+    let response = ui.interact(rect, ui.id().with("axis_gizmo"), egui::Sense::click());
+    let hovered = response.hover_pos();
+    if response.hovered() {
+        painter.circle_filled(center, radius, bg.gamma_multiply(1.4));
+    } else {
+        painter.circle_filled(center, radius, bg);
+    }
+    painter.circle_stroke(center, radius, Stroke::new(1.0_f32, ring));
+
+    let axes = [
+        (Vector3::x(), "X", Color32::from_rgb(226, 76, 76)),
+        (Vector3::y(), "Y", Color32::from_rgb(108, 186, 72)),
+        (Vector3::z(), "Z", Color32::from_rgb(70, 128, 236)),
+    ];
+    let len = radius * 0.62;
+    let knob = (radius * 0.17).clamp(6.0, 11.0);
+    // (Tiefe, Punkt, Farbe, Beschriftung, Richtung)
+    let mut items = Vec::new();
+    for (axis, name, color) in axes {
+        for sign in [1.0f32, -1.0] {
+            let a = axis * sign;
+            let p = center + egui::vec2(a.dot(&right), -a.dot(&up)) * len;
+            items.push((a.dot(&eye), p, color, (sign > 0.0).then_some(name), a));
+        }
+    }
+    items.sort_by(|a, b| a.0.total_cmp(&b.0)); // hinten zuerst
+
+    let mut clicked_axis = None;
+    for (_, p, color, name, dir) in &items {
+        let hot = hovered.is_some_and(|h| h.distance(*p) <= knob + 2.0);
+        if response.clicked() && hot {
+            clicked_axis = Some(*dir);
+        }
+        match name {
+            Some(n) => {
+                painter.line_segment([center, *p], Stroke::new(2.0_f32, *color));
+                let fill = if hot { color.gamma_multiply(1.25) } else { *color };
+                painter.circle_filled(*p, knob, fill);
+                painter.text(*p, egui::Align2::CENTER_CENTER, *n, egui::FontId::proportional(knob * 1.15), label);
+            }
+            None => {
+                painter.circle_filled(*p, knob * 0.62, color.gamma_multiply(if hot { 0.8 } else { 0.35 }));
+                painter.circle_stroke(*p, knob * 0.62, Stroke::new(1.2_f32, *color));
+            }
+        }
+    }
+
+    if let Some(dir) = clicked_axis {
+        // Kamera auf die angeklickte Achsseite setzen (Blick zum Ziel)
+        let elev_limit = FRAC_PI_2 - 1e-3;
+        if dir.z.abs() > 0.5 {
+            camera.angle.y = elev_limit * dir.z.signum();
+        } else {
+            camera.angle.x = dir.y.atan2(dir.x);
+            camera.angle.y = 0.0;
+        }
+    }
+    if response.hovered() {
+        response.on_hover_text(crate::i18n::tr("Click an axis to view along it."));
+    }
+}

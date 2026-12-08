@@ -125,7 +125,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     painter.add(Callback::new_paint_callback(rect, callback));
 
     paint_area_selection(painter, app, &rect, px);
-    paint_basis_vectors(painter, app, &rect);
+    let gizmo = app.config.render.basis_size;
+    crate::interface::theme::axis_gizmo(ui, &mut app.camera, rect, gizmo, app.config.ui.theme);
     paint_toolbar(app, ctx, &rect);
 
     // Can't just use `response.contains_pointer()` since the hover overlay can
@@ -187,6 +188,7 @@ fn paint_toolbar(app: &mut App, ctx: &Context, rect: &Rect) {
         });
 }
 
+#[allow(dead_code)]
 fn paint_basis_vectors(painter: &Painter, app: &mut App, rect: &Rect) {
     let size = app.config.render.basis_size;
     if size == 0.0 {
