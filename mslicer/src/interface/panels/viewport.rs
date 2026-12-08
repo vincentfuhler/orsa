@@ -114,11 +114,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     }
 
     let painter = ui.painter();
-    let color = match app.config.ui.theme {
-        Theme::Dark => Color32::from_rgb(9, 9, 9),
-        Theme::Light => Color32::from_rgb(255, 255, 255),
-    };
-    painter.rect_filled(rect, 0.0, color);
+    crate::interface::theme::paint_viewport_background(painter, rect, app.config.ui.theme);
 
     let scale_factor = ui.ctx().pixels_per_point();
     let size = (Vector2::new(rect.width(), rect.height()) * scale_factor).map(|x| x.round() as u32);

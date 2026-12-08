@@ -54,10 +54,7 @@ fn generate_mesh(bed_size: Vector3<Milimeters>, grid_size: f32, theme: Theme) ->
     let (a, b) = (bed_size / 2.0, -bed_size / 2.0);
     let z = bed_size.z;
 
-    let color = match theme {
-        Theme::Dark => Vector3::new(1.0, 1.0, 1.0),
-        Theme::Light => Vector3::new(0.0, 0.0, 0.0),
-    };
+    let color = crate::interface::theme::build_plate_line(theme);
 
     let line = |start, end| Line::new(start, end).color(color);
 
