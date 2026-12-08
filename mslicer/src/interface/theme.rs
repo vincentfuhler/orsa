@@ -136,6 +136,31 @@ pub fn paint_viewport_background(painter: &Painter, rect: Rect, theme: Theme) {
     painter.add(mesh);
 }
 
+/// Druckplatte als eigene Fläche unter der 3D-Szene (die Szene wird transparent darüber gerendert).
+/// `vp`: View-Projection-Matrix der Kamera, `plate`: Plattformgröße X/Y in mm.
+pub fn paint_build_plate(painter: &Painter, rect: Rect, vp: &nalgebra::Matrix4<f32>, plate: [f32; 2], theme: Theme) {
+    let (hx, hy) = (plate[0] / 2.0, plate[1] / 2.0);
+    let mut pts = Vec::with_capacity(4);
+    for (x, y) in [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)] {
+        let c = vp * nalgebra::Vector4::new(x, y, 0.0, 1.0);
+        if c.w <= 1e-4 {
+            return; // Ecke hinter der Kamera – lieber nichts zeichnen als Unsinn
+        }
+        let ndc = c.xy() / c.w;
+        pts.push(pos2(
+            rect.min.x + (ndc.x * 0.5 + 0.5) * rect.width(),
+            rect.min.y + (0.5 - ndc.y * 0.5) * rect.height(),
+        ));
+    }
+    let (fill, edge) = match theme {
+        Theme::Dark => (Color32::from_rgb(74, 81, 94), Color32::from_rgb(140, 150, 168)),
+        Theme::Light => (Color32::from_rgb(214, 219, 228), Color32::from_rgb(120, 130, 148)),
+    };
+    painter.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+    pts.push(pts[0]);
+    painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, edge)));
+}
+
 /// Farbe der Bauraum-Linien und des Plattformgitters (linear RGB).
 pub fn build_plate_line(theme: Theme) -> Vector3<f32> {
     match theme {
