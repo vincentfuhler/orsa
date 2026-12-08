@@ -70,7 +70,7 @@ impl Task for BuildAccelerationStructures {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Building Acceleration Structures".into(),
+            name: tr!("Building Acceleration Structures").into(),
             details: self.name.as_ref().map(|name| format!("For `{name}`")),
             progress: self.progress.progress(),
         })

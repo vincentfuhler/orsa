@@ -1,7 +1,6 @@
 use std::{fs::File, mem, sync::Arc};
 
 use common::{misc::separate_thousands, slice::format::RasterFormat};
-use const_format::concatcp;
 use egui::{Button, CollapsingHeader, ComboBox, DragValue, RichText, Ui, vec2};
 use egui_phosphor::regular::{FOLDER_OPEN, INFO, STACK_SIMPLE, SWAP};
 use slicer::util;
@@ -19,28 +18,28 @@ pub const DESCRIPTION: &str =
     "Compares the layer data between two sliced files using your selected difference method.";
 
 pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
-    ui.label(DESCRIPTION);
+    ui.label(crate::i18n::tr(DESCRIPTION));
     ui.add_space(8.0);
 
     let slicing = app.is_slicing();
 
-    if ui.button(concatcp!(SWAP, " Swap Files")).clicked() {
+    if ui.button(cat!(SWAP, tr!(" Swap Files"))).clicked() {
         let tool = &mut app.state.tools.sliced_diff;
         mem::swap(&mut tool.new, &mut tool.old);
     }
 
     ui.add_space(8.0);
     grid("").show(ui, |ui| {
-        ui.label("Old");
+        ui.label(tr!("Old"));
         source_ui(app, ui, SourceId::Old);
         ui.end_row();
 
-        ui.label("New");
+        ui.label(tr!("New"));
         source_ui(app, ui, SourceId::New);
         ui.end_row();
 
         let tool = &mut app.state.tools.sliced_diff;
-        ui.label("Difference");
+        ui.label(tr!("Difference"));
         ComboBox::from_id_salt("difference")
             .selected_text(tool.difference.name())
             .show_ui(ui, |ui| {
@@ -50,7 +49,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
             });
         ui.end_row();
 
-        ui.label("Threshold");
+        ui.label(tr!("Threshold"));
         ui.horizontal(|ui| {
             ui.checkbox(&mut tool.threshold.0, "");
             ui.add_enabled(tool.threshold.0, DragValue::new(&mut tool.threshold.1));
@@ -64,13 +63,13 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     let sources_match = tool.matching_sources();
 
     ui.add_space(8.0);
-    CollapsingHeader::new("Result")
+    CollapsingHeader::new(tr!("Result"))
         .enabled(tool.result.populated())
         .open((!tool.result.populated()).then_some(false))
         .default_open(true)
         .show(ui, |ui| {
             grid("diff_result").show(ui, |ui| {
-                ui.label("Differing Voxels");
+                ui.label(tr!("Differing Voxels"));
                 ui.horizontal(|ui| {
                     ui.label(separate_thousands(tool.result.voxels()));
                     ui.take_available_width();
@@ -78,9 +77,9 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
                 ui.end_row();
 
                 ui.horizontal(|ui| {
-                    ui.label("Value Difference");
-                    ui.label(INFO)
-                        .on_hover_text("Uses your selected difference method.")
+                    ui.label(tr!("Value Difference"));
+                    ui.label(crate::i18n::tr(INFO))
+                        .on_hover_text(tr!("Uses your selected difference method."))
                 });
                 ui.label(tool.result.value().to_string());
                 ui.end_row();
@@ -89,12 +88,12 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     ui.add_space(8.0);
     if has_source && !sources_match {
-        ui.label("Layer resolutions don't match.");
+        ui.label(tr!("Layer resolutions don't match."));
         ui.add_space(8.0);
     }
 
     ui.vertical_centered(|ui| {
-        let button = Button::new("Generate").min_size(vec2(ui.available_width(), 0.0));
+        let button = Button::new(tr!("Generate")).min_size(vec2(ui.available_width(), 0.0));
         if ui
             .add_enabled(!slicing && has_source && sources_match, button)
             .clicked()
@@ -115,8 +114,8 @@ fn source_ui(app: &mut PopupApp, ui: &mut Ui, id: SourceId) {
             && let GenericSliceData::Raster { data, .. } = result.slice_data()
         {
             if ui
-                .button(STACK_SIMPLE)
-                .on_hover_text("Just sliced")
+                .button(crate::i18n::tr(STACK_SIMPLE))
+                .on_hover_text(tr!("Just sliced"))
                 .clicked()
             {
                 *source = Source::Loaded {
@@ -129,12 +128,12 @@ fn source_ui(app: &mut PopupApp, ui: &mut Ui, id: SourceId) {
         }
 
         if ui
-            .button(FOLDER_OPEN)
-            .on_hover_text("Load from disk")
+            .button(crate::i18n::tr(FOLDER_OPEN))
+            .on_hover_text(tr!("Load from disk"))
             .clicked()
         {
             app.tasks.add(FileDialog::pick_file(
-                ("Sliced", &["goo", "ctb", "nanodlp"]),
+                (tr!("Sliced"), &["goo", "ctb", "nanodlp"]),
                 move |app, path, _tasks| {
                     let file = File::open(path).unwrap();
                     let ext = path.extension().unwrap().to_string_lossy();
@@ -150,7 +149,7 @@ fn source_ui(app: &mut PopupApp, ui: &mut Ui, id: SourceId) {
 
         match source {
             Source::Empty => {
-                ui.label("Unspecified");
+                ui.label(tr!("Unspecified"));
             }
             Source::File { path, file } => {
                 let name = path.file_name().unwrap().to_string_lossy();

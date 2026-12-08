@@ -1,4 +1,3 @@
-use const_format::concatcp;
 use egui::{
     Color32, Context, DragAndDrop, Id, Label, LayerId, Order, Rect, Sense, Ui, UiBuilder, Widget,
     emath::TSTransform, vec2,
@@ -134,14 +133,14 @@ pub fn collection_properties(app: &mut App, ui: &mut Ui, id: CollectionId) {
         let kb = &app.config.keybinds;
         if shortcut(
             kb,
-            ui.button(concatcp!(CURSOR_TEXT, " Rename")),
+            ui.button(cat!(CURSOR_TEXT, tr!(" Rename"))),
             Keybind::Rename,
         ) && let Some(collection) = app.project.collection(id)
         {
             collection.rename = RenameState::Starting;
         }
 
-        if shortcut(kb, ui.button(concatcp!(TRASH, " Delete")), Keybind::Delete) {
+        if shortcut(kb, ui.button(cat!(TRASH, tr!(" Delete"))), Keybind::Delete) {
             app.state.selected.clear();
 
             for model in app.project.models.iter_mut() {
@@ -163,10 +162,11 @@ pub fn collection_properties(app: &mut App, ui: &mut Ui, id: CollectionId) {
             .find(|x| x.collection == Some(id))
             .map(|x| x.hidden)
             .unwrap_or_default();
-        let text = [
-            concatcp!(EYE_SLASH, " Hide All"),
-            concatcp!(EYE, " Show All"),
-        ][hidden as usize];
+        let text = if hidden {
+            cat!(EYE, tr!(" Show All"))
+        } else {
+            cat!(EYE_SLASH, tr!(" Hide All"))
+        };
         if shortcut(kb, ui.button(text), Keybind::Hide) {
             (app.project.models.iter_mut())
                 .filter(|x| x.collection == Some(id))
@@ -175,7 +175,7 @@ pub fn collection_properties(app: &mut App, ui: &mut Ui, id: CollectionId) {
 
         if shortcut(
             kb,
-            ui.button(concatcp!(SELECTION, " Select Models")),
+            ui.button(cat!(SELECTION, tr!(" Select Models"))),
             Keybind::Select,
         ) {
             (app.project.models.iter())

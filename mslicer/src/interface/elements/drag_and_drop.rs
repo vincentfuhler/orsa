@@ -36,7 +36,7 @@ pub fn update(app: &mut App, ctx: &Context) {
         painter.text(
             center,
             Align2::CENTER_CENTER,
-            "Drop files to import",
+            tr!("Drop files to import"),
             FontId::default(),
             Color32::WHITE,
         );

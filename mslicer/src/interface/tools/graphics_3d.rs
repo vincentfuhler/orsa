@@ -12,21 +12,21 @@ pub const NAME: &str = "3D Graphics";
 pub const DESCRIPTION: &str = "peak unemployment";
 
 pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
-    ui.label(DESCRIPTION);
+    ui.label(crate::i18n::tr(DESCRIPTION));
     ui.add_space(8.0);
 
     let slicing = app.is_slicing();
     let tool = &mut app.state.tools.graphics_3d;
 
     grid("").show(ui, |ui| {
-        ui.label("Angles");
+        ui.label(tr!("Angles"));
         DragValue::new(&mut tool.angles).range(1..=u32::MAX).ui(ui);
         ui.end_row();
     });
     ui.add_space(8.0);
 
     ui.centered_and_justified(|ui| {
-        if ui.add_enabled(!slicing, Button::new("Generate")).clicked() {
+        if ui.add_enabled(!slicing, Button::new(tr!("Generate"))).clicked() {
             tool.meshes = app.project.models.iter().map(|x| x.mesh.clone()).collect();
 
             let camera = app.camera.clone();

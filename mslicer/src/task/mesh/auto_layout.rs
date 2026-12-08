@@ -37,7 +37,7 @@ impl AutoLayout {
 impl Task for AutoLayout {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Failed to Layout Models")
+            .poll(app, tr!("Failed to Layout Models"))
             .into_poll_result(|x| {
                 let platform = &app.project.slice_config.platform_size;
                 x.iter()
@@ -48,7 +48,7 @@ impl Task for AutoLayout {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Auto Layout".into(),
+            name: tr!("Auto Layout").into(),
             details: None,
             progress: self.progress.progress(),
         })

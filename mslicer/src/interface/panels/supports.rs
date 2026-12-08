@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use common::units::Milimeter;
-use const_format::concatcp;
 use egui::{Button, ComboBox, Context, DragValue, Ui, Widget};
 use egui_phosphor::regular::{LINE_SEGMENT, SELECTION_INVERSE, SPARKLE, TRASH};
 use slicer::geometry::mesh::MeshBuilder;
@@ -19,7 +18,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     ui.horizontal_wrapped(|ui| {
         prepare(app, ui);
 
-        ui.menu_button(concatcp!(SPARKLE, " Auto"), |ui| {
+        ui.menu_button(cat!(SPARKLE, tr!(" Auto")), |ui| {
             ui.set_width(200.0);
 
             let mut any = false;
@@ -34,7 +33,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
             }
 
             if !any {
-                ui.label("No models have been prepared for supports.");
+                ui.label(tr!("No models have been prepared for supports."));
             }
         });
     });
@@ -55,7 +54,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.button(concatcp!(TRASH, " Delete")).clicked() {
+            if ui.button(cat!(TRASH, tr!(" Delete"))).clicked() {
                 for support in selected.iter() {
                     let model = app.project.model(support.model).unwrap();
                     model.supports.remove(support.support);
@@ -64,7 +63,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 selected.clear();
             }
 
-            ui.button(concatcp!(SELECTION_INVERSE, " Deselect"))
+            ui.button(cat!(SELECTION_INVERSE, tr!(" Deselect")))
                 .clicked()
                 .then(|| selected.clear());
         });
@@ -76,8 +75,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         ui.add_space(8.0);
     }
 
-    ui.collapsing("Support", |ui| {
-        ui.label("Preset");
+    ui.collapsing(tr!("Support"), |ui| {
+        ui.label(tr!("Preset"));
         ui.horizontal(|ui| {
             ComboBox::from_id_salt("preset")
                 .selected_text("todo")
@@ -85,17 +84,17 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                     ui.selectable_value(
                         &mut app.project.support_config.preset,
                         SupportPreset::LIGHT,
-                        "Light",
+                        crate::i18n::tr_ctx("support preset", "Light"),
                     );
                     ui.selectable_value(
                         &mut app.project.support_config.preset,
                         SupportPreset::MDEIUM,
-                        "Medium",
+                        crate::i18n::tr_ctx("support preset", "Medium"),
                     );
                     ui.selectable_value(
                         &mut app.project.support_config.preset,
                         SupportPreset::HEAVY,
-                        "Heavy",
+                        crate::i18n::tr_ctx("support preset", "Heavy"),
                     );
                 });
             ui.take_available_width();
@@ -104,33 +103,33 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     });
 
     let config = &mut app.project.support_config.auto_placement;
-    ui.collapsing("Auto Placement", |ui| {
+    ui.collapsing(tr!("Auto Placement"), |ui| {
         grid("auto_placement").show(ui, |ui| {
-            ui.label("Default Lift");
+            ui.label(tr!("Default Lift"));
             (app.project.support_config.default_lift)
-                .with::<Milimeter, _>(|x| DragValue::new(x).suffix(" mm").ui(ui));
+                .with::<Milimeter, _>(|x| DragValue::new(x).suffix(tr!(" mm")).ui(ui));
             ui.end_row();
 
-            ui.label("Max Angle");
+            ui.label(tr!("Max Angle"));
             DragValue::new(&mut config.max_angle).speed(0.01).ui(ui);
             ui.end_row();
 
-            ui.label("Face Support Spacing");
+            ui.label(tr!("Face Support Spacing"));
             DragValue::new(&mut config.face_support_spacing)
-                .suffix(" mm")
+                .suffix(tr!(" mm"))
                 .speed(0.01)
                 .ui(ui);
             ui.end_row();
 
-            ui.label("Edge Angle Delta");
+            ui.label(tr!("Edge Angle Delta"));
             DragValue::new(&mut config.edge_angle_delta).ui(ui);
             ui.end_row();
 
-            ui.label("Edge Support Spacing");
+            ui.label(tr!("Edge Support Spacing"));
             DragValue::new(&mut config.edge_support_spacing).ui(ui);
             ui.end_row();
 
-            ui.label("Minimum Support Spacing");
+            ui.label(tr!("Minimum Support Spacing"));
             ui.horizontal(|ui| {
                 DragValue::new(&mut config.min_spacing).ui(ui);
                 ui.take_available_width();
@@ -139,28 +138,28 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         });
     });
 
-    ui.collapsing("Mesh", |ui| {
+    ui.collapsing(tr!("Mesh"), |ui| {
         grid("mesh").show(ui, |ui| {
-            ui.label("Resolution");
+            ui.label(tr!("Resolution"));
             DragValue::new(&mut app.project.support_config.mesh_resolution).ui(ui);
             ui.end_row();
         });
     });
 
-    ui.collapsing("Raft", |ui| {
+    ui.collapsing(tr!("Raft"), |ui| {
         grid("raft").show(ui, |ui| {
             let config = &mut app.project.support_config;
 
-            ui.label("Height");
+            ui.label(tr!("Height"));
             config.raft_height.with::<Milimeter, _>(|x| {
-                DragValue::new(x).suffix(" mm").speed(0.1).ui(ui);
+                DragValue::new(x).suffix(tr!(" mm")).speed(0.1).ui(ui);
             });
             ui.end_row();
 
-            ui.label("Offset");
+            ui.label(tr!("Offset"));
             ui.horizontal(|ui| {
                 config.raft_offset.with::<Milimeter, _>(|x| {
-                    DragValue::new(x).suffix(" mm").speed(0.1).ui(ui);
+                    DragValue::new(x).suffix(tr!(" mm")).speed(0.1).ui(ui);
                 });
                 ui.take_available_width();
             });
@@ -171,7 +170,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     ui.add_space(4.0);
     ui.separator();
     ui.add_space(4.0);
-    ui.label(IN_DEV_WARNING);
+    ui.label(crate::i18n::tr(IN_DEV_WARNING));
 }
 
 fn generate_support(app: &mut App, model: usize) {
@@ -247,7 +246,7 @@ pub fn manual_support_placement(app: &mut App, clicked: bool) {
 
 fn prepare(app: &mut App, ui: &mut Ui) {
     let active = (app.project.models.iter()).any(|model| !model.has_acceleration_structures());
-    let button = Button::new(concatcp!(LINE_SEGMENT, " Prepare All"));
+    let button = Button::new(cat!(LINE_SEGMENT, tr!(" Prepare All")));
     if ui.add_enabled(active, button).clicked() {
         let mut meshes = HashMap::new();
         for model in app.project.models.iter() {

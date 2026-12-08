@@ -90,13 +90,13 @@ pub fn height(ui: &mut Ui, slice_height: Milimeters, height: &mut Height) -> boo
         changed |= match height {
             Height::Layers(layers) => DragValue::new(layers).ui(ui).changed(),
             Height::Distance(length) => length.with::<Milimeter, _>(|x| {
-                DragValue::new(x).speed(0.1).suffix(" mm").ui(ui).changed()
+                DragValue::new(x).speed(0.1).suffix(tr!(" mm")).ui(ui).changed()
             }),
         };
 
-        let tip = ["Specify height in layers", "Specify height in mm"]
+        let tip = [tr!("Specify height in layers"), tr!("Specify height in mm")]
             [matches!(height, Height::Layers(..)) as usize];
-        if ui.button(SCALES).on_hover_text(tip).clicked() {
+        if ui.button(crate::i18n::tr(SCALES)).on_hover_text(tip).clicked() {
             *height = height.flip(slice_height);
             changed |= true;
         }

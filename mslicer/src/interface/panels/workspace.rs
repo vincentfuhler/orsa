@@ -1,7 +1,6 @@
 use std::time::Instant;
 
 use common::units::Milimeter;
-use const_format::concatcp;
 use egui::{
     Align, CollapsingHeader, Color32, ComboBox, Context, DragValue, Grid, Layout, Response, Theme,
     Ui, Widget,
@@ -47,7 +46,7 @@ const AVG_TIME_TIP: &str = "The duration which the frame time and FPS is average
 pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button(concatcp!(FOLDER, " Open Config Directory"))
+            .button(cat!(FOLDER, tr!(" Open Config Directory")))
             .clicked()
             && let Err(err) = open::that_detached(&app.config_dir)
         {
@@ -55,7 +54,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         }
 
         if ui
-            .button(concatcp!(ARROW_COUNTER_CLOCKWISE, " Reset Config"))
+            .button(cat!(ARROW_COUNTER_CLOCKWISE, tr!(" Reset Config")))
             .clicked()
         {
             app.config = Default::default();
@@ -63,32 +62,32 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     });
 
     ui.add_space(8.0);
-    ui.heading("Rendering");
+    ui.heading(tr!("Rendering"));
 
-    ui.collapsing("Preview Image", |ui| {
+    ui.collapsing(tr!("Preview Image"), |ui| {
         let preview = &mut app.config.render.preview;
         grid("preview_image").show(ui, |ui| {
             let mut edited = false;
 
-            ui.label("Background");
+            ui.label(tr!("Background"));
             preview.background.with_linear(|color| {
                 ui.color_edit_button_rgb(color.as_slice_mut())
                     .being_edited(&mut edited);
             });
             ui.end_row();
 
-            ui.label("Size");
+            ui.label(tr!("Size"));
             ui.horizontal(|ui| {
                 edited |= dragger::vec2(ui, preview.size.as_mut(), |x| x);
                 ui.take_available_width();
             });
             ui.end_row();
 
-            ui.label("Projection");
+            ui.label(tr!("Projection"));
             projection_combobox(ui, &mut preview.projection).being_edited(&mut edited);
             ui.end_row();
 
-            ui.label("Fov");
+            ui.label(tr!("Fov"));
             let mut fov = preview.fov.to_degrees();
             ui.add(DragValue::new(&mut fov).speed(1.0).suffix("°"))
                 .being_edited(&mut edited);
@@ -107,16 +106,16 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         });
     });
 
-    ui.collapsing("Camera", |ui| {
+    ui.collapsing(tr!("Camera"), |ui| {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button(concatcp!(ARROW_COUNTER_CLOCKWISE, " Reset"))
+                .button(cat!(ARROW_COUNTER_CLOCKWISE, tr!(" Reset")))
                 .clicked()
             {
                 app.camera = Default::default();
             }
 
-            if ui.button(concatcp!(SELECTION_ALL, " View All")).clicked() {
+            if ui.button(cat!(SELECTION_ALL, tr!(" View All"))).clicked() {
                 let mut bounds = Bounds3D::empty();
                 for model in app.project.models.iter().filter(|x| !x.hidden) {
                     bounds.extend(&model.bounds);
@@ -132,11 +131,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         ui.add_space(8.0);
 
         grid("workspace_camera").show(ui, |ui| {
-            ui.label("Projection");
+            ui.label(tr!("Projection"));
             projection_combobox(ui, &mut app.config.render.projection);
             ui.end_row();
 
-            ui.label("Fov");
+            ui.label(tr!("Fov"));
             ui.horizontal(|ui| {
                 let mut fov = app.camera.fov.to_degrees();
                 if ui
@@ -152,32 +151,32 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
         ui.add_space(8.0);
         ui.visuals_mut().collapsing_header_frame = false;
-        ui.collapsing("View", |ui| {
+        ui.collapsing(tr!("View"), |ui| {
             grid("view").show(ui, |ui| {
-                ui.label("Target");
+                ui.label(tr!("Target"));
                 ui.horizontal(|ui| {
                     dragger::vec3(ui, app.camera.target.as_mut(), |x| x);
                     ui.take_available_width();
                 });
                 ui.end_row();
 
-                ui.label("Angle");
+                ui.label(tr!("Angle"));
                 dragger::vec2(ui, app.camera.angle.as_mut(), |x| x.speed(0.01));
                 ui.end_row();
 
-                ui.label("Distance");
+                ui.label(tr!("Distance"));
                 dragger(ui, "", &mut app.camera.distance, |x| x.speed(5));
                 ui.end_row();
             })
         });
     });
 
-    ui.collapsing("Models", |ui| {
+    ui.collapsing(tr!("Models"), |ui| {
         grid("style").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Render Style");
-                ui.label(INFO)
-                    .on_hover_text("This setting is really only intended for debugging.");
+                ui.label(tr!("Render Style"));
+                ui.label(crate::i18n::tr(INFO))
+                    .on_hover_text(tr!("This setting is really only intended for debugging."));
             });
             ComboBox::from_id_salt("render_style")
                 .selected_text(app.config.render.style.name())
@@ -188,7 +187,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 });
             ui.end_row();
 
-            ui.label("Overhangs");
+            ui.label(tr!("Overhangs"));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut app.config.render.overhangs.0, "");
                 DragValue::new(&mut app.config.render.overhangs.1)
@@ -199,11 +198,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
             });
             ui.end_row();
 
-            ui.label("Normals");
+            ui.label(tr!("Normals"));
             debug_renderer(ui, &mut app.config.render.normals);
             ui.end_row();
 
-            ui.label("Bounding Boxes");
+            ui.label(tr!("Bounding Boxes"));
             ui.horizontal(|ui| {
                 debug_renderer(ui, &mut app.config.render.bounding_box);
                 ui.take_available_width();
@@ -214,13 +213,13 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
     let aa = &mut app.config.render.anti_aliasing;
     aa.enabled = collapsing_toggle(
-        "Anti Aliasing",
+        tr!("Anti Aliasing"),
         aa.enabled,
         |ui| {
-            ui.label(AA_DESC);
+            ui.label(crate::i18n::tr(AA_DESC));
 
             grid("aa").show(ui, |ui| {
-                ui.label("Mode");
+                ui.label(tr!("Mode"));
                 ui.horizontal(|ui| {
                     ComboBox::from_id_salt("aa_mode")
                         .selected_text(aa.mode.name())
@@ -240,16 +239,16 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
     let ao = &mut app.config.render.ambient_occlusion;
     ao.enabled = collapsing_toggle(
-        "Ambient Occlusion",
+        tr!("Ambient Occlusion"),
         ao.enabled,
         |ui| {
-            ui.label(SSAO_DESC);
+            ui.label(crate::i18n::tr(SSAO_DESC));
             ui.add_space(4.0);
 
             grid("ao").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Scale");
-                    ui.label(INFO).on_hover_text(SSAO_SCALE_TIP);
+                    ui.label(tr!("Scale"));
+                    ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(SSAO_SCALE_TIP));
                 });
                 DragValue::new(&mut ao.scale)
                     .range(0.1..=1.0)
@@ -257,18 +256,18 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                     .ui(ui);
                 ui.end_row();
 
-                ui.label("Samples");
+                ui.label(tr!("Samples"));
                 DragValue::new(&mut ao.samples).ui(ui);
                 ui.end_row();
 
-                ui.label("Range");
+                ui.label(tr!("Range"));
                 DragValue::new(&mut ao.range)
                     .range(0.0..=f32::MAX)
                     .speed(0.1)
                     .ui(ui);
                 ui.end_row();
 
-                ui.label("Bias");
+                ui.label(tr!("Bias"));
                 ui.horizontal(|ui| {
                     DragValue::new(&mut ao.bias)
                         .range(0.0..=1.0)
@@ -281,25 +280,25 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
             ui.add_space(8.0);
             ui.visuals_mut().collapsing_header_frame = false;
-            ui.collapsing("Blur", |ui| {
+            ui.collapsing(tr!("Blur"), |ui| {
                 grid("ao_blur").show(ui, |ui| {
-                    ui.label("Radius");
+                    ui.label(tr!("Radius"));
                     DragValue::new(&mut ao.blur_radius).range(0..=16).ui(ui);
                     ui.end_row();
 
-                    ui.label("Spatial");
+                    ui.label(tr!("Spatial"));
                     DragValue::new(&mut ao.blur_spatial)
                         .range(0.01..=f32::MAX)
                         .ui(ui);
                     ui.end_row();
 
-                    ui.label("Depth");
+                    ui.label(tr!("Depth"));
                     DragValue::new(&mut ao.blur_depth)
                         .range(0.01..=f32::MAX)
                         .ui(ui);
                     ui.end_row();
 
-                    ui.label("Normal");
+                    ui.label(tr!("Normal"));
                     ui.horizontal(|ui| {
                         DragValue::new(&mut ao.blur_normal)
                             .range(0.01..=f32::MAX)
@@ -315,22 +314,22 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     );
 
     ui.add_space(8.0);
-    ui.heading("Miscellaneous");
-    ui.collapsing("Interface", |ui| {
+    ui.heading(tr!("Miscellaneous"));
+    ui.collapsing(tr!("Interface"), |ui| {
         grid("interface").show(ui, |ui| {
-            ui.label("Theme");
+            ui.label(tr!("Theme"));
             ComboBox::from_id_salt("theme")
                 .selected_text(match app.config.ui.theme {
-                    Theme::Dark => "Dark",
-                    Theme::Light => "Light",
+                    Theme::Dark => tr!("Dark"),
+                    Theme::Light => tr!("Light"),
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut app.config.ui.theme, Theme::Dark, "Dark");
-                    ui.selectable_value(&mut app.config.ui.theme, Theme::Light, "Light");
+                    ui.selectable_value(&mut app.config.ui.theme, Theme::Dark, tr!("Dark"));
+                    ui.selectable_value(&mut app.config.ui.theme, Theme::Light, tr!("Light"));
                 });
             ui.end_row();
 
-            ui.label("Language");
+            ui.label(tr!("Language"));
             ComboBox::from_id_salt("language")
                 .selected_text(app.config.ui.language.native_name())
                 .show_ui(ui, |ui| {
@@ -340,7 +339,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 });
             ui.end_row();
 
-            ui.label("Grid Size");
+            ui.label(tr!("Grid Size"));
             ui.horizontal(|ui| {
                 dragger(ui, "", &mut app.config.render.grid_size, |x| {
                     x.speed(0.1).range(1.0..=f32::MAX)
@@ -350,20 +349,20 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
             ui.end_row();
 
             ui.horizontal(|ui| {
-                ui.label("Basis Size");
-                ui.label(INFO).on_hover_text(BASIS_TIP);
+                ui.label(tr!("Basis Size"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(BASIS_TIP));
             });
             DragValue::new(&mut app.config.render.basis_size)
                 .range(0.0..=200.0)
-                .suffix(" px")
+                .suffix(tr!(" px"))
                 .ui(ui);
             ui.end_row();
         });
     });
 
-    ui.collapsing("Limits", |ui| {
+    ui.collapsing(tr!("Limits"), |ui| {
         grid("limits").show(ui, |ui| {
-            ui.label("Check for Updates");
+            ui.label(tr!("Check for Updates"));
             ComboBox::from_id_salt("update_frequency")
                 .selected_text(app.config.ui.update_check.name())
                 .show_ui(ui, |ui| {
@@ -373,51 +372,51 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 });
             ui.end_row();
 
-            ui.label("Max Recents");
+            ui.label(tr!("Max Recents"));
             DragValue::new(&mut app.config.ui.recents.max)
                 .range(1..=u8::MAX)
                 .ui(ui);
             ui.end_row();
 
             ui.horizontal(|ui| {
-                ui.label("Max History Mesh");
-                ui.label(INFO).on_hover_text(MAX_HISTORY_MESH_TIP);
+                ui.label(tr!("Max History Mesh"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(MAX_HISTORY_MESH_TIP));
             });
             ui.horizontal(|ui| {
                 DragValue::new(&mut app.config.ui.history_max_mesh_size)
-                    .suffix(" MiB")
+                    .suffix(tr!(" MiB"))
                     .ui(ui);
                 ui.take_available_width();
             });
             ui.end_row();
 
             ui.horizontal(|ui| {
-                ui.label("Max Buffer Size");
-                ui.label(INFO).on_hover_text(MAX_BUFFER_SIZE_TIP);
+                ui.label(tr!("Max Buffer Size"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(MAX_BUFFER_SIZE_TIP));
             });
             let mut mib = app.config.render.max_buffer_size / B_PER_MIB as u64;
-            if DragValue::new(&mut mib).suffix(" MiB").ui(ui).changed() {
+            if DragValue::new(&mut mib).suffix(tr!(" MiB")).ui(ui).changed() {
                 app.config.render.max_buffer_size = mib * B_PER_MIB as u64;
             }
             ui.end_row();
 
-            ui.label("Quick Layout Spacing");
+            ui.label(tr!("Quick Layout Spacing"));
             (app.config.ui.quick_layout_spacing).with::<Milimeter, _>(|x| {
-                DragValue::new(x).suffix(" mm").ui(ui);
+                DragValue::new(x).suffix(tr!(" mm")).ui(ui);
             });
             ui.end_row();
         });
     });
 
-    CollapsingHeader::new("Spacenav")
+    CollapsingHeader::new(tr!("Spacenav"))
         .enabled(cfg!(unix))
         .show(ui, |ui| {
             if app.spacenav.is_connected() {
-                ui.label(SPACENAV_CONNECTED);
+                ui.label(crate::i18n::tr(SPACENAV_CONNECTED));
             } else {
-                ui.label(SPACENAV_UNCONNECTED);
+                ui.label(crate::i18n::tr(SPACENAV_UNCONNECTED));
                 ui.add_space(8.0);
-                ui.button(concatcp!(ARROWS_CLOCKWISE, " Reconnect"))
+                ui.button(cat!(ARROWS_CLOCKWISE, tr!(" Reconnect")))
                     .clicked()
                     .then(|| app.spacenav.try_connect());
             }
@@ -435,15 +434,15 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
                     let config = &mut app.config.spacenav;
 
-                    ui.label("Overall Sensitivity");
+                    ui.label(tr!("Overall Sensitivity"));
                     dragger(&mut config.gain, ui);
                     ui.end_row();
 
-                    ui.label("Rotation Sensitivity");
+                    ui.label(tr!("Rotation Sensitivity"));
                     dragger(&mut config.rotation_gain, ui);
                     ui.end_row();
 
-                    ui.label("Position Sensitivity");
+                    ui.label(tr!("Position Sensitivity"));
                     ui.horizontal(|ui| {
                         dragger(&mut config.position_gain, ui);
                         ui.take_available_width();
@@ -452,34 +451,34 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 });
         })
         .header_response
-        .on_hover_text("Only supported on Linux systems at the moment.");
+        .on_hover_text(tr!("Only supported on Linux systems at the moment."));
 
-    ui.collapsing("Keybinds", |ui| {
+    ui.collapsing(tr!("Keybinds"), |ui| {
         ui.visuals_mut().collapsing_header_frame = false;
         app.config.keybinds.ui(ui);
     });
 
     ui.add_space(8.0);
-    ui.heading("Stats");
+    ui.heading(tr!("Stats"));
 
-    ui.collapsing("Rendering", |ui| {
+    ui.collapsing(tr!("Rendering"), |ui| {
         let avg_time = app.config.render.stats_average_time;
         let frame_time = app.fps.avg_frame_time(Some(avg_time));
         grid("stats_rendering").show(ui, |ui| {
-            ui.label("Frame Time");
+            ui.label(tr!("Frame Time"));
             ui.horizontal(|ui| {
                 ui.label(format!("{:.2}ms", frame_time * 1000.0));
                 ui.take_available_width();
             });
             ui.end_row();
 
-            ui.label("Frames/sec");
+            ui.label(tr!("Frames/sec"));
             ui.label(format!("{:.2}", frame_time.recip()));
             ui.end_row();
 
             ui.horizontal(|ui| {
-                ui.label("Average");
-                ui.label(INFO).on_hover_text(AVG_TIME_TIP);
+                ui.label(tr!("Average"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(AVG_TIME_TIP));
             });
             DragValue::new(app.config.render.stats_average_time.raw_mut())
                 .suffix(" s")
@@ -510,39 +509,39 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         ui.add_space(4.0);
     });
 
-    ui.collapsing("Memory", |ui| {
+    ui.collapsing(tr!("Memory"), |ui| {
         let report = MemoryBreakdown::create(app);
         let mib = |bytes| bytes as f32 / B_PER_MIB as f32;
 
         ui.horizontal(|ui| {
             grid("memory").show(ui, |ui| {
-                ui.label("Models");
+                ui.label(tr!("Models"));
                 ui.label(format!("{:.2} MiB", mib(report.models)));
                 ui.end_row();
 
-                ui.label("History");
+                ui.label(tr!("History"));
                 ui.label(format!("{:.2} MiB", mib(report.history)));
                 ui.end_row();
 
-                ui.label("Sliced");
+                ui.label(tr!("Sliced"));
                 ui.label(format!("{:.2} MiB", mib(report.sliced)));
                 ui.end_row();
 
-                ui.label("Other");
+                ui.label(tr!("Other"));
                 ui.label(format!("{:.2} MiB", mib(report.remaining())));
                 ui.end_row();
 
-                ui.strong("Total");
+                ui.strong(tr!("Total"));
                 ui.label(format!("{:.2} MiB", mib(report.total)));
                 ui.end_row();
             });
 
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 PieChart::new(ui.available_width().min(ui.available_height()))
-                    .slice("Models", report.models as f32)
-                    .slice("Sliced", report.sliced as f32)
-                    .slice("History", report.history as f32)
-                    .slice("Other", report.remaining() as f32)
+                    .slice(tr!("Models"), report.models as f32)
+                    .slice(tr!("Sliced"), report.sliced as f32)
+                    .slice(tr!("History"), report.history as f32)
+                    .slice(tr!("Other"), report.remaining() as f32)
                     .show(ui);
             });
         })

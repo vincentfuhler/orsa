@@ -18,16 +18,16 @@ pub const NAME: &str = "Height Map";
 pub const DESCRIPTION: &str = "Generate a mesh from a grayscale height map image.";
 
 pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
-    ui.label(DESCRIPTION);
+    ui.label(crate::i18n::tr(DESCRIPTION));
     ui.add_space(8.0);
 
     let slicing = app.is_slicing();
     let tool = &mut app.state.tools.height_map;
 
     ui.horizontal(|ui| {
-        if ui.button("Load Image").clicked() {
+        if ui.button(tr!("Load Image")).clicked() {
             app.tasks.add(FileDialog::pick_file(
-                ("Image", IMAGE_FORMATS),
+                (tr!("Image"), IMAGE_FORMATS),
                 |app, path, _tasks| {
                     let format = ImageFormat::from_path(path).unwrap();
                     let file = BufReader::new(File::open(path).unwrap());
@@ -43,7 +43,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.label("Loaded ");
+                ui.label(tr!("Loaded "));
                 ui.label(RichText::new(name).underline())
                     .on_hover_text(path.to_string_lossy());
                 ui.label(".");
@@ -53,36 +53,36 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     ui.add_space(8.0);
     grid("").show(ui, |ui| {
-        ui.label("Size (mm)");
+        ui.label(tr!("Size (mm)"));
         ui.horizontal(|ui| {
             dragger::vec2(ui, tool.size.as_mut_parts(), |x| x.speed(0.1));
             ui.take_available_width();
         });
         ui.end_row();
 
-        ui.label("Max Height");
+        ui.label(tr!("Max Height"));
         DragValue::new(&mut tool.max_height)
             .speed(0.1)
-            .suffix(" mm")
+            .suffix(tr!(" mm"))
             .ui(ui);
         ui.end_row();
 
-        ui.label("Base Height");
+        ui.label(tr!("Base Height"));
         DragValue::new(&mut tool.base_height)
             .speed(0.1)
-            .suffix(" mm")
+            .suffix(tr!(" mm"))
             .ui(ui);
         ui.end_row();
     });
     ui.add_space(8.0);
 
     ui.vertical_centered(|ui| {
-        let button = Button::new("Generate").min_size(vec2(ui.available_width(), 0.0));
+        let button = Button::new(tr!("Generate")).min_size(vec2(ui.available_width(), 0.0));
         if ui
             .add_enabled(!slicing && tool.data.is_some(), button)
             .clicked()
         {
-            mesh_generator_tool!(app, tool, "Height Map");
+            mesh_generator_tool!(app, tool, tr!("Height Map"));
         }
     });
 

@@ -37,15 +37,15 @@ impl Tab {
 
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Logs => "Logs",
-            Self::Models => "Models",
-            Self::Notes => "Notes",
-            Self::RemotePrint => "Remote Print",
-            Self::SliceConfig => "Slice Config",
-            Self::Sliced => "Sliced",
-            Self::Supports => "Supports",
-            Self::Viewport => "Viewport",
-            Self::Workspace => "Workspace",
+            Self::Logs => tr!("Logs"),
+            Self::Models => tr!("Models"),
+            Self::Notes => tr!("Notes"),
+            Self::RemotePrint => tr!("Remote Print"),
+            Self::SliceConfig => tr!("Slice Config"),
+            Self::Sliced => tr!("Sliced"),
+            Self::Supports => tr!("Supports"),
+            Self::Viewport => tr!("Viewport"),
+            Self::Workspace => tr!("Workspace"),
         }
     }
 }

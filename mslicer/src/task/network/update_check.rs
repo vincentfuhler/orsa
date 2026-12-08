@@ -75,7 +75,7 @@ impl Task for UpdateCheck {
         self.handle.poll_ignore_err().into_poll_result(|result| {
             if let CheckResult::Outdated(manifest) = result {
                 app.popup
-                    .open(Popup::new("Update Available", move |app, ui| {
+                    .open(Popup::new(tr!("Update Available"), move |app, ui| {
                         Grid::new(ui.id().with("grid"))
                             .num_columns(2)
                             .show(ui, |ui| {
@@ -85,10 +85,10 @@ impl Task for UpdateCheck {
                                 );
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
-                                    ui.label("There is a mslicer update available! ");
+                                    ui.label(tr!("There is a mslicer update available! "));
                                     ui.code(format!("v{}", manifest.version));
                                     ui.label(format!(" was released {}. ", manifest.release_date));
-                                    ui.label("View the changelog ");
+                                    ui.label(tr!("View the changelog "));
                                     ui.hyperlink_to("here", CHANGELOG);
                                     ui.label(".");
                                 });
@@ -100,8 +100,8 @@ impl Task for UpdateCheck {
                         button_row(
                             ui,
                             [
-                                ("Close", &mut || close.set(true)),
-                                ("Don't Tell Me Again", &mut || {
+                                (tr!("Close"), &mut || close.set(true)),
+                                (tr!("Don't Tell Me Again"), &mut || {
                                     app.config.ui.ignore_update = Some(manifest.version.clone());
                                     close.set(true);
                                 }),

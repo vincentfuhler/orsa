@@ -46,10 +46,10 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         app.project.slice_config != app.config.default_slice_config,
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.button(concatcp!(ARROW_COUNTER_CLOCKWISE, " Reset to Default"))
+                ui.button(cat!(ARROW_COUNTER_CLOCKWISE, tr!(" Reset to Default")))
                     .clicked()
                     .then(|| app.project.slice_config = app.config.default_slice_config.clone());
-                (ui.button(concatcp!(NOTE_PENCIL, " Set Default")).clicked())
+                (ui.button(cat!(NOTE_PENCIL, tr!(" Set Default"))).clicked())
                     .then(|| app.config.default_slice_config = app.project.slice_config.clone());
             });
         },
@@ -58,7 +58,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
     let slice_config = &mut app.project.slice_config;
     grid("slice_config").show(ui, |ui| {
-        ui.label("Slice Mode");
+        ui.label(tr!("Slice Mode"));
         let old_mode = slice_config.mode;
         let format = slice_config.mode;
         ComboBox::from_id_salt("slice_mode")
@@ -73,12 +73,12 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         }
         ui.end_row();
 
-        ui.label("Printer");
+        ui.label(tr!("Printer"));
         ui.horizontal(|ui| {
             ui.style_mut().spacing.item_spacing.x = 4.0;
             ComboBox::from_id_salt("printer")
                 .selected_text(match app.state.selected_printer {
-                    SelectedPrinter::Project => Cow::Borrowed("Custom"),
+                    SelectedPrinter::Project => Cow::Borrowed(tr!("Custom")),
                     SelectedPrinter::Custom(i) => app.config.printers[i].name.clone(),
                     SelectedPrinter::Preset(brand, model) => {
                         let brand = DEFAULT_PRINTERS[brand];
@@ -89,9 +89,9 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                     printer_presets(ui, &mut app.config, &mut app.state);
                 });
 
-            if ui.button(PENCIL).clicked() {
+            if ui.button(crate::i18n::tr(PENCIL)).clicked() {
                 app.popup
-                    .open(Popup::new("Edit Printer Presets", edit_presets).close_button(true));
+                    .open(Popup::new(tr!("Edit Printer Presets"), edit_presets).close_button(true));
             }
         });
         ui.end_row();
@@ -101,7 +101,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
         match app.state.selected_printer {
             SelectedPrinter::Project => {
-                ui.label("Platform Resolution");
+                ui.label(tr!("Platform Resolution"));
                 let old_resolution = slice_config.platform_resolution;
                 let editing = dragger::vec2(ui, slice_config.platform_resolution.as_mut(), |x| x);
                 history_tracked_value(
@@ -112,7 +112,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 );
                 ui.end_row();
 
-                ui.label("Platform Size (mm)");
+                ui.label(tr!("Platform Size (mm)"));
                 let mut editing = false;
                 ui.horizontal(|ui| {
                     (DragValue::new(platform.x.raw_mut()).ui(ui)).being_edited(&mut editing);
@@ -163,7 +163,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 .for_each(|model| model.update_oob(&slice_config.platform_size));
         }
 
-        ui.label("Layer Height");
+        ui.label(tr!("Layer Height"));
         ui.horizontal(|ui| {
             let old_slice_height = slice_config.slice_height;
             let mut editing = false;
@@ -185,8 +185,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         ui.end_row();
 
         ui.horizontal(|ui| {
-            ui.label("Anti Aliasing");
-            ui.label(INFO).on_hover_text(ANTI_ALIAS_TIP);
+            ui.label(tr!("Anti Aliasing"));
+            ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(ANTI_ALIAS_TIP));
         });
         ui.horizontal(|ui| {
             let old_supersample = slice_config.supersample;
@@ -235,7 +235,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         });
         ui.end_row();
 
-        ui.label("Bottom Layers");
+        ui.label(tr!("Bottom Layers"));
         let old_first_layers = slice_config.first_layers;
         let changed = dragger::height(
             ui,
@@ -251,8 +251,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         ui.end_row();
 
         ui.horizontal(|ui| {
-            ui.label("Transition Layers");
-            ui.label(INFO).on_hover_text(TRANSITION_LAYER_TIP);
+            ui.label(tr!("Transition Layers"));
+            ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(TRANSITION_LAYER_TIP));
         });
         let old_transition_layers = slice_config.transition_layers;
         let changed = dragger::height(
@@ -270,7 +270,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     });
 
     ui.add_space(8.0);
-    ui.collapsing("Layer Exposure", |ui| {
+    ui.collapsing(tr!("Layer Exposure"), |ui| {
         let editing = exposure_config(ui, &mut slice_config.exposure_config);
         history_tracked_value(
             (editing, ui, &mut app.history),
@@ -280,7 +280,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         );
     });
 
-    ui.collapsing("Bottom Exposure", |ui| {
+    ui.collapsing(tr!("Bottom Exposure"), |ui| {
         let editing = exposure_config(ui, &mut slice_config.first_exposure_config);
         history_tracked_value(
             (editing, ui, &mut app.history),
@@ -291,9 +291,9 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     });
 
     ui.add_space(8.0);
-    ui.heading("Post Processors");
+    ui.heading(tr!("Post Processors"));
 
-    ui.collapsing("Exposure Remapping", |ui| {
+    ui.collapsing(tr!("Exposure Remapping"), |ui| {
         exposure_remapping(
             &mut slice_config.exposure_remap,
             &mut app.state.selected_remap_point,
@@ -314,7 +314,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     let old_variable_layer_height = post_processing.variable_layer_height.clone();
     let mut editing = false;
     post_processing.variable_layer_height.enabled = collapsing_toggle(
-        "Variable Layer Height",
+        tr!("Variable Layer Height"),
         old_variable_layer_height.enabled,
         |ui| editing = variable_layer_height(&mut post_processing.variable_layer_height, ui),
         false,
@@ -335,7 +335,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     let old_elephant_foot_fixer = post_processing.elephant_foot_fixer.clone();
     let mut editing = false;
     post_processing.elephant_foot_fixer.enabled = collapsing_toggle(
-        "Elephant Foot Fixer (Deprecated)",
+        tr!("Elephant Foot Fixer (Deprecated)"),
         old_elephant_foot_fixer.enabled,
         |ui| editing = elephant_foot_fixer(&mut post_processing.elephant_foot_fixer, ui),
         false,
@@ -355,12 +355,12 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
 fn printer_presets(ui: &mut Ui, config: &mut Config, state: &mut UiState) {
     let this_selected = matches!(state.selected_printer, SelectedPrinter::Project);
-    if ui.selectable_label(this_selected, "Custom").clicked() {
+    if ui.selectable_label(this_selected, tr!("Custom")).clicked() {
         state.selected_printer = SelectedPrinter::Project;
     }
 
     ui.add_enabled_ui(!config.printers.is_empty(), |ui| {
-        ui.menu_button("Your Presets", |ui| {
+        ui.menu_button(tr!("Your Presets"), |ui| {
             for (i, printer) in config.printers.iter().enumerate() {
                 let this_selected =
                     matches!(state.selected_printer, SelectedPrinter::Custom(x) if x == i);
@@ -401,15 +401,15 @@ fn preset_hover(ui: &mut Ui, preset: &Printer) {
     let size = preset.volume.map(|x| x.get::<Milimeter>());
 
     grid("preset_hover").show(ui, |ui| {
-        ui.label("Build Volume (mm)");
+        ui.label(tr!("Build Volume (mm)"));
         ui.label(format!("{}×{}×{}", size.x, size.y, size.z));
         ui.end_row();
 
-        ui.label("Resolution");
+        ui.label(tr!("Resolution"));
         ui.label(format!("{}×{}", res.x, res.y));
         ui.end_row();
 
-        ui.label("Pixel Size (μm)");
+        ui.label(tr!("Pixel Size (μm)"));
         let px = (preset.volume.xy())
             .map(|x| x.get::<Micrometer>())
             .component_div(&res.cast::<f32>());
@@ -420,7 +420,7 @@ fn preset_hover(ui: &mut Ui, preset: &Printer) {
     if preset.validated {
         ui.shrink_width_to_current();
         ui.add_space(8.0);
-        ui.label(VALIDATED_TIP);
+        ui.label(crate::i18n::tr(VALIDATED_TIP));
     }
 }
 
@@ -435,7 +435,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig) -> bool {
         .column(Column::remainder())
         .header(16.0, |mut row| {
             row.col(|ui| {
-                ui.label("Exposure");
+                ui.label(tr!("Exposure"));
             });
 
             row.col(|ui| {
@@ -461,7 +461,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig) -> bool {
                         .being_edited(&mut editing);
                     config.pwm = (pwm * 2.55).round() as u8;
 
-                    ui.label(TIMER).on_hover_text("Exposure delay");
+                    ui.label(crate::i18n::tr(TIMER)).on_hover_text(tr!("Exposure delay"));
                     DragValue::new(config.exposure_delay.raw_mut())
                         .suffix(" s")
                         .speed(0.1)
@@ -474,12 +474,12 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig) -> bool {
         .body(|mut body| {
             body.row(16.0, |mut row| {
                 row.col(|ui| {
-                    ui.label("Lift");
+                    ui.label(tr!("Lift"));
                 });
 
                 row.col(|ui| {
                     DragValue::new(config.lift_distance.raw_mut())
-                        .suffix(" mm")
+                        .suffix(tr!(" mm"))
                         .speed(0.1)
                         .range(0.0..=f32::MAX)
                         .ui(ui)
@@ -495,26 +495,26 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig) -> bool {
                     ui.horizontal(|ui| {
                         config.lift_speed.with::<Milimeter, Minute>(|val| {
                             DragValue::new(val)
-                                .suffix(" mm/min")
+                                .suffix(tr!(" mm/min"))
                                 .speed(0.1)
                                 .range(0.0..=f32::MAX)
                                 .ui(ui)
                                 .being_edited(&mut editing);
                         });
-                        ui.label(ARROW_LINE_UP).on_hover_text("Lift speed");
+                        ui.label(crate::i18n::tr(ARROW_LINE_UP)).on_hover_text(tr!("Lift speed"));
                         ui.add_space(4.0);
                     });
 
                     ui.horizontal(|ui| {
                         config.retract_speed.with::<Milimeter, Minute>(|val| {
                             DragValue::new(val)
-                                .suffix(" mm/min")
+                                .suffix(tr!(" mm/min"))
                                 .speed(0.1)
                                 .range(0.0..=f32::MAX)
                                 .ui(ui)
                                 .being_edited(&mut editing);
                         });
-                        ui.label(ARROW_LINE_DOWN).on_hover_text("Retract speed");
+                        ui.label(crate::i18n::tr(ARROW_LINE_DOWN)).on_hover_text(tr!("Retract speed"));
                     });
                 });
             });
@@ -525,7 +525,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig) -> bool {
 
 fn edit_presets(app: &mut PopupApp, ui: &mut Ui) -> bool {
     if app.config.printers.is_empty() {
-        ui.vertical_centered(|ui| ui.label("No custom printers added yet."));
+        ui.vertical_centered(|ui| ui.label(tr!("No custom printers added yet.")));
     } else {
         TableBuilder::new(ui)
             .striped(true)
@@ -535,7 +535,7 @@ fn edit_presets(app: &mut PopupApp, ui: &mut Ui) -> bool {
             .column(Column::auto())
             .header(16.0, |mut row| {
                 row.col(|_ui| {});
-                for label in ["Name", "Resolution", "Size"] {
+                for label in [tr!("Name"), tr!("Resolution"), tr!("Size")] {
                     row.col(|ui| {
                         ui.label(label);
                     });
@@ -547,7 +547,7 @@ fn edit_presets(app: &mut PopupApp, ui: &mut Ui) -> bool {
                     body.row(16.0, |mut row| {
                         row.col(|ui| {
                             ui.visuals_mut().button_frame = false;
-                            if ui.button(TRASH).clicked() {
+                            if ui.button(crate::i18n::tr(TRASH)).clicked() {
                                 delete = Some(i);
                             }
                         });
@@ -588,7 +588,7 @@ fn edit_presets(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     ui.add_space(8.0);
     ui.vertical_centered(|ui| {
-        if ui.button(concatcp!(PLUS, " New")).clicked() {
+        if ui.button(cat!(PLUS, tr!(" New"))).clicked() {
             app.config.printers.push(Default::default());
         }
     });
@@ -602,7 +602,7 @@ fn exposure_remapping(
     ui: &mut Ui,
 ) {
     const EXPOSURE_REMAPPING_DESCRIPTION: &str = "Fractional exposure values don't necessarily correspond linearly to voxel growth, so you may need to adjust the mapping with the curve below to get ideal results with antialiasing.";
-    ui.label(EXPOSURE_REMAPPING_DESCRIPTION);
+    ui.label(crate::i18n::tr(EXPOSURE_REMAPPING_DESCRIPTION));
     ui.add_space(8.0);
 
     let [p1, p2, p3, p4] = remap.points();
@@ -672,29 +672,29 @@ fn variable_layer_height(this: &mut VariableLayerHeight, ui: &mut Ui) -> bool {
     const VARIABLE_LAYER_HEIGHT_THRESHOLD_TOOLTIP: &str =
         "Maximum allowed average value deviation between layers (in value/mm²).";
 
-    ui.label("Merges identical layers into thicker layers to reduce printing time while retaining resolution where needed.");
-    ui.label("Note that with this post processor enabled you won't be able to save as NanoDLP.");
+    ui.label(tr!("Merges identical layers into thicker layers to reduce printing time while retaining resolution where needed."));
+    ui.label(tr!("Note that with this post processor enabled you won't be able to save as NanoDLP."));
     ui.add_space(8.0);
 
     let mut editing = false;
     grid("variable_layer_height").show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label("Threshold");
-            ui.label(INFO)
-                .on_hover_text(VARIABLE_LAYER_HEIGHT_THRESHOLD_TOOLTIP);
+            ui.label(tr!("Threshold"));
+            ui.label(crate::i18n::tr(INFO))
+                .on_hover_text(crate::i18n::tr(VARIABLE_LAYER_HEIGHT_THRESHOLD_TOOLTIP));
         });
         DragValue::new(&mut this.threshold)
             .ui(ui)
             .being_edited(&mut editing);
         ui.end_row();
 
-        ui.label("Max Layers");
+        ui.label(tr!("Max Layers"));
         DragValue::new(&mut this.max_layers)
             .ui(ui)
             .being_edited(&mut editing);
         ui.end_row();
 
-        ui.label("Exposure");
+        ui.label(tr!("Exposure"));
         DragValue::new(this.exposure.raw_mut())
             .suffix(" s")
             .ui(ui)
@@ -706,7 +706,7 @@ fn variable_layer_height(this: &mut VariableLayerHeight, ui: &mut Ui) -> bool {
 }
 
 fn elephant_foot_fixer(this: &mut ElephantFootFixer, ui: &mut Ui) -> bool {
-    ui.label("Fixes the 'Elephant Foot' effect by exposing the edges of the bottom layers at a lower intensity. You may have to make a few test prints to find the right settings for your printer and resin.");
+    ui.label(tr!("Fixes the 'Elephant Foot' effect by exposing the edges of the bottom layers at a lower intensity. You may have to make a few test prints to find the right settings for your printer and resin."));
     ui.add_space(8.0);
 
     const INSET_TIP: &str = "The distance in from the edges that will have a reduced intensity.";
@@ -721,9 +721,9 @@ fn elephant_foot_fixer(this: &mut ElephantFootFixer, ui: &mut Ui) -> bool {
         .striped(true)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Inset Distance");
-                ui.label(INFO).on_hover_text(INSET_TIP);
-                ui.label(WARNING).on_hover_text(INSET_WARNING);
+                ui.label(tr!("Inset Distance"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(INSET_TIP));
+                ui.label(crate::i18n::tr(WARNING)).on_hover_text(crate::i18n::tr(INSET_WARNING));
             });
             ui.horizontal(|ui| {
                 DragValue::new(&mut this.inset_distance)
@@ -736,8 +736,8 @@ fn elephant_foot_fixer(this: &mut ElephantFootFixer, ui: &mut Ui) -> bool {
             ui.end_row();
 
             ui.horizontal(|ui| {
-                ui.label("Intensity");
-                ui.label(INFO).on_hover_text(INTENSITY_TIP);
+                ui.label(tr!("Intensity"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(INTENSITY_TIP));
             });
             ui.horizontal(|ui| {
                 DragValue::new(&mut this.intensity_multiplier)

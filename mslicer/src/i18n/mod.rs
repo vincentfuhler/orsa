@@ -48,7 +48,11 @@ pub fn language() -> Language {
 }
 
 fn german() -> &'static HashMap<&'static str, &'static str> {
-    GERMAN.get_or_init(|| parse(include_str!("de.toml")))
+    GERMAN.get_or_init(|| {
+        let mut map = parse(include_str!("de_consts.toml"));
+        map.extend(parse(include_str!("de.toml")));
+        map
+    })
 }
 
 fn parse(src: &'static str) -> HashMap<&'static str, &'static str> {
@@ -70,21 +74,14 @@ pub fn tr(text: &'static str) -> &'static str {
     }
 }
 
-/// Wie [`tr`], für zur Laufzeit erzeugte Texte (z. B. Platzhalter `{}` im Katalog-Schlüssel).
-/// `tr_fmt("Loaded {} models", &[&n])` – Platzhalter werden der Reihe nach ersetzt.
-pub fn tr_fmt(template: &'static str, args: &[&dyn std::fmt::Display]) -> String {
-    let mut out = String::new();
-    let mut parts = tr(template).split("{}");
-    if let Some(first) = parts.next() {
-        out.push_str(first);
+/// Übersetzung mit Kontext, wenn derselbe englische Text je nach Stelle anders heißt
+/// (z. B. „Light“: Design „Hell“ vs. Stützen „Leicht“). Katalog-Schlüssel: `"<kontext>|<text>"`.
+pub fn tr_ctx(context: &'static str, text: &'static str) -> &'static str {
+    if language() == Language::English {
+        return text;
     }
-    for (i, part) in parts.enumerate() {
-        if let Some(a) = args.get(i) {
-            out.push_str(&a.to_string());
-        }
-        out.push_str(part);
-    }
-    out
+    let key = format!("{context}|{text}");
+    german().get(key.as_str()).copied().unwrap_or_else(|| tr(text))
 }
 
 #[macro_export]
@@ -109,6 +106,44 @@ mod tests {
         }
     }
 
+    /// Jeder `tr!("…")`-Text im Quellcode braucht eine deutsche Übersetzung.
+    #[test]
+    fn every_tr_literal_is_translated() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut files);
+        let de = german();
+        let mut missing = Vec::new();
+        for f in files {
+            if f.ends_with("i18n/mod.rs") {
+                continue; // `include_str!("…")` sieht für den Scanner wie `tr!("…")` aus
+            }
+            let src = std::fs::read_to_string(&f).unwrap();
+            for part in src.split("tr!(\"").skip(1) {
+                let Some(end) = part.find("\")") else { continue };
+                let key = &part[..end];
+                if key.contains('\\') {
+                    continue; // Escapes: nicht im Rohtext vergleichbar
+                }
+                if !de.contains_key(key) {
+                    missing.push(format!("{}: {key:?}", f.display()));
+                }
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "{} fehlende Übersetzungen:\n{}", missing.len(), missing.join("\n"));
+    }
+
     #[test]
     fn fallback_and_switch() {
         set_language(Language::German);
@@ -117,4 +152,14 @@ mod tests {
         assert_eq!(tr("Cancel"), "Cancel");
         set_language(Language::German);
     }
+}
+
+/// Laufzeit-Gegenstück zu `const_format::concatcp!` für Texte mit `tr!` (Icon + übersetzter Text).
+#[macro_export]
+macro_rules! cat {
+    ($($e:expr),+ $(,)?) => {{
+        let mut s = String::new();
+        $( s.push_str(&$e); )+
+        s
+    }};
 }

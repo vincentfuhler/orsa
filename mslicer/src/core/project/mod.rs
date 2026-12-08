@@ -97,7 +97,7 @@ impl Project {
 
 impl Project {
     pub fn load() -> FileDialog {
-        FileDialog::pick_file(("mslicer project", &["mslicer"]), |_app, path, tasks| {
+        FileDialog::pick_file((tr!("mslicer project"), &["mslicer"]), |_app, path, tasks| {
             tasks.push(Box::new(ProjectLoad::new(path.to_path_buf())))
         })
     }
@@ -117,7 +117,7 @@ impl Project {
         &self,
         callback: impl FnOnce(&mut TaskApp) -> Vec<Box<dyn Task>> + 'static,
     ) -> FileDialog {
-        FileDialog::save_file(("mslicer project", &["mslicer"]), |app, path, tasks| {
+        FileDialog::save_file((tr!("mslicer project"), &["mslicer"]), |app, path, tasks| {
             let path = path.with_extension("mslicer");
             tasks.push(Box::new(
                 ProjectSave::new(app.project.clone(), path.to_path_buf()).with_callback(callback),
@@ -138,7 +138,7 @@ impl Collection {
     }
 
     pub fn new_unnamed() -> Self {
-        Self::new("Collection".into())
+        Self::new(tr!("Collection").into())
     }
 }
 

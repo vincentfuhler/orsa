@@ -33,7 +33,7 @@ impl Printer {
 impl Default for Printer {
     fn default() -> Self {
         Self {
-            name: Cow::Owned("New Printer".into()),
+            name: Cow::Owned(tr!("New Printer").into()),
             resolution: Vector2::new(10_000, 5_000),
             volume: Vector3::repeat(100.0).map(Milimeters::new),
             validated: false,

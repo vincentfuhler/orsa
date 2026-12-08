@@ -46,7 +46,7 @@ impl MeshRepair {
 impl Task for MeshRepair {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Failed to Repair Mesh")
+            .poll(app, tr!("Failed to Repair Mesh"))
             .into_poll_result(|result| {
                 let platform = app.project.slice_config.platform_size;
                 let Some(model) = app.project.model(self.model) else {
@@ -55,19 +55,19 @@ impl Task for MeshRepair {
 
                 let has_defects = result.any_defects();
                 has_defects.then(|| model.replace_mesh(result.mesh, None, &platform));
-                Popup::new("Repair Report", move |_app, ui| {
+                Popup::new(tr!("Repair Report"), move |_app, ui| {
                     let mut close = false;
                     if has_defects {
-                        ui.label("Mesh repaired successfully, the following defects were found:");
+                        ui.label(tr!("Mesh repaired successfully, the following defects were found:"));
 
                         ui.add_space(8.0);
                         grid("repair").show(ui, |ui| {
                             for (name, value) in [
-                                ("Unwelded Vertices", result.unwelded_vertices),
-                                ("Degenerative Faces", result.degenerative_faces),
-                                ("Repeated Faces", result.repeated_faces),
-                                ("Holes", result.holes),
-                                ("Flipped Winding", result.flipped_winding),
+                                (tr!("Unwelded Vertices"), result.unwelded_vertices),
+                                (tr!("Degenerative Faces"), result.degenerative_faces),
+                                (tr!("Repeated Faces"), result.repeated_faces),
+                                (tr!("Holes"), result.holes),
+                                (tr!("Flipped Winding"), result.flipped_winding),
                             ]
                             .into_iter()
                             .filter(|(_, v)| *v > 0)
@@ -81,14 +81,14 @@ impl Task for MeshRepair {
                             }
                         });
                     } else {
-                        ui.label("No defects found.");
+                        ui.label(tr!("No defects found."));
                     }
 
                     ui.add_space(8.0);
 
                     ui.add_space(5.0);
                     ui.centered_and_justified(|ui| {
-                        close = ui.button("Close").clicked();
+                        close = ui.button(tr!("Close")).clicked();
                     });
                     close
                 })
@@ -100,7 +100,7 @@ impl Task for MeshRepair {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Mesh Repair".into(),
+            name: tr!("Mesh Repair").into(),
             details: None,
             progress: self.progress.progress(),
         })

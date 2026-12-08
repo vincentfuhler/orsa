@@ -24,7 +24,7 @@ impl Webhook {
 impl Task for Webhook {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Failed to Send Webhook")
+            .poll(app, tr!("Failed to Send Webhook"))
             .into_poll_result(|_| PollResult::complete())
     }
 }

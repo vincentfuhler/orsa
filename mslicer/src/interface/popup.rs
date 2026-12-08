@@ -174,7 +174,7 @@ impl Popup {
                         ui.add(Label::new(body.clone()).wrap());
                     });
                 ui.add_space(5.0);
-                close = ui.button("Close").clicked();
+                close = ui.button(tr!("Close")).clicked();
             });
             close
         })
@@ -278,12 +278,12 @@ pub fn confirm_unsaved(
 
     let mut callback = Some(callback);
     app.popup
-        .open(Popup::new_seeded("Unsaved Changes", move |app, ui| {
+        .open(Popup::new_seeded(tr!("Unsaved Changes"), move |app, ui| {
             ui.add_space(8.0);
             ui.label(if app.project.path.is_some() {
-                "Do you want to save the changes made to this project?"
+                tr!("Do you want to save the changes made to this project?")
             } else {
-                "Do you want to save this project?"
+                tr!("Do you want to save this project?")
             });
             ui.add_space(8.0);
 
@@ -291,9 +291,9 @@ pub fn confirm_unsaved(
             button_row(
                 ui,
                 [
-                    ("Cancel", &mut || cancel = true),
-                    ("Don't Save", &mut || dont_save = true),
-                    ("Save", &mut || save = true),
+                    (tr!("Cancel"), &mut || cancel = true),
+                    (tr!("Don't Save"), &mut || dont_save = true),
+                    (tr!("Save"), &mut || save = true),
                 ],
             );
 

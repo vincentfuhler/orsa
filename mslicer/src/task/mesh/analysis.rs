@@ -46,7 +46,7 @@ impl Task for MeshAnalysis {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         let defective_result = self
             .defective
-            .poll(app, "Failed to Check for Mesh Defects")
+            .poll(app, tr!("Failed to Check for Mesh Defects"))
             .into_poll_result(|defective| {
                 let models = app.project.models.iter_mut();
                 for model in models.filter(|x| x.mesh.mesh_id() == self.mesh_id) {
@@ -57,7 +57,7 @@ impl Task for MeshAnalysis {
 
         let volume_result = self
             .volume
-            .poll(app, "Failed to find Mesh Volume")
+            .poll(app, tr!("Failed to find Mesh Volume"))
             .into_poll_result(|volume| {
                 let models = app.project.models.iter_mut();
                 for model in models.filter(|x| x.mesh.mesh_id() == self.mesh_id) {
@@ -71,7 +71,7 @@ impl Task for MeshAnalysis {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Mesh Analysis".into(),
+            name: tr!("Mesh Analysis").into(),
             details: None,
             progress: self.progress.progress(),
         })

@@ -182,7 +182,7 @@ fn paint_toolbar(app: &mut App, ctx: &Context, rect: &Rect) {
                     let icon = [INFO, MAGNIFYING_GLASS][*hover_detail as usize];
                     *[hover_overlay, hover_detail][ui.input(|i| i.modifiers.shift) as usize] ^=
                         (button(icon).selected(*hover_overlay).ui(ui))
-                            .on_hover_text(TOGGLE_HOVER_TIP)
+                            .on_hover_text(crate::i18n::tr(TOGGLE_HOVER_TIP))
                             .clicked();
                 })
         });
@@ -256,17 +256,17 @@ fn paint_hover_overlay(ui: &mut Ui, app: &mut App, hover: GeometryHit, px: Pos2)
 
                     if enabled {
                         grid("overlay").spacing([8.0, 4.0]).show(ui, |ui| {
-                            ui.label("Model");
+                            ui.label(tr!("Model"));
                             ui.label(&model.name);
                             ui.end_row();
 
                             if detail && !hover.support {
-                                ui.label("Face");
+                                ui.label(tr!("Face"));
                                 let [a, b, c] = model.mesh.face(hover.face as usize);
                                 ui.label(format!("{} ({a}, {b}, {c})", hover.face));
                                 ui.end_row();
 
-                                ui.label("Normal");
+                                ui.label(tr!("Normal"));
                                 let normal = model.mesh.normal(hover.face as usize);
                                 let transformed_normal = model.mesh.transform_normal(&normal);
                                 ui.vertical(|ui| {
@@ -275,7 +275,7 @@ fn paint_hover_overlay(ui: &mut Ui, app: &mut App, hover: GeometryHit, px: Pos2)
                                     if transformed_normal != normal {
                                         ui.horizontal(|ui| {
                                             ui.label(format_vector(&transformed_normal));
-                                            ui.label("(Transformed)");
+                                            ui.label(tr!("(Transformed)"));
                                         });
                                     }
                                 });
@@ -286,18 +286,18 @@ fn paint_hover_overlay(ui: &mut Ui, app: &mut App, hover: GeometryHit, px: Pos2)
                                 && let Some(id) = model.supports.support_for_face(hover.face)
                                 && let Some(support) = model.supports.get(id)
                             {
-                                ui.label("Support");
+                                ui.label(tr!("Support"));
                                 ui.label(format!("#{}", id.raw()));
                                 ui.end_row();
 
-                                ui.label("Radius");
+                                ui.label(tr!("Radius"));
                                 ui.label(format!(
                                     "{:.2}mm ({:.2}mm tip)",
                                     support.radius, support.tip_radius
                                 ));
                                 ui.end_row();
 
-                                ui.label("Touch Point");
+                                ui.label(tr!("Touch Point"));
                                 ui.vertical(|ui| {
                                     ui.label(format_vector(&support.points[0]));
 
@@ -310,7 +310,7 @@ fn paint_hover_overlay(ui: &mut Ui, app: &mut App, hover: GeometryHit, px: Pos2)
                             }
 
                             if app.state.tool == Tool::Orient {
-                                ui.label("Rotation");
+                                ui.label(tr!("Rotation"));
                                 let rotation = hover_rotation(model, hover.face as usize)
                                     .map(|x| x.to_degrees());
                                 ui.label(format!(
@@ -324,7 +324,7 @@ fn paint_hover_overlay(ui: &mut Ui, app: &mut App, hover: GeometryHit, px: Pos2)
 
                     if app.state.tool == Tool::Support && !model.has_acceleration_structures() {
                         enabled.then(|| ui.add_space(8.0));
-                        ui.label(CANT_SUPPORT);
+                        ui.label(crate::i18n::tr(CANT_SUPPORT));
                     }
                 })
                 .response;

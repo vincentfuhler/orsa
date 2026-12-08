@@ -87,7 +87,7 @@ impl ProjectSave {
 
 impl Task for ProjectLoad {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
-        (self.handle.poll(app, "Failed to Load Project")).into_poll_result(|project| {
+        (self.handle.poll(app, tr!("Failed to Load Project"))).into_poll_result(|project| {
             app.config.ui.recents.add_recent(self.path.to_path_buf());
             *app.project = project;
             app.history.clear();
@@ -118,7 +118,7 @@ impl Task for ProjectLoad {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Loading Project".into(),
+            name: tr!("Loading Project").into(),
             details: Some(format!("Loading `{}`", file_name(&self.path))),
             progress: self.progress.progress(),
         })
@@ -127,7 +127,7 @@ impl Task for ProjectLoad {
 
 impl Task for ProjectSave {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
-        (self.handle.poll(app, "Failed to Save Project")).into_poll_result(|_| {
+        (self.handle.poll(app, tr!("Failed to Save Project"))).into_poll_result(|_| {
             app.config.ui.recents.add_recent(self.path.to_path_buf());
             if let Some(callback) = self.callback.take() {
                 PollResult::complete().with_tasks(callback(app))
@@ -139,7 +139,7 @@ impl Task for ProjectSave {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Saving Project".into(),
+            name: tr!("Saving Project").into(),
             details: Some(format!("Saving `{}`", file_name(&self.path))),
             progress: self.progress.progress(),
         })

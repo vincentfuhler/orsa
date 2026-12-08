@@ -1,4 +1,3 @@
-use const_format::concatcp;
 use egui::{Context, OutputCommand, ScrollArea, TextEdit, Ui, Widget};
 use egui_phosphor::regular::{COPY, TRASH};
 
@@ -9,10 +8,10 @@ const DESCRIPTION: &str =
 
 pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     ui.horizontal_wrapped(|ui| {
-        (ui.button(concatcp!(COPY, " Copy")).clicked())
+        (ui.button(cat!(COPY, tr!(" Copy"))).clicked())
             .then(|| ctx.send_cmd(OutputCommand::CopyText(app.project.notes.clone())));
 
-        ui.button(concatcp!(TRASH, " Clear"))
+        ui.button(cat!(TRASH, tr!(" Clear")))
             .clicked()
             .then(|| app.project.notes.clear());
     });

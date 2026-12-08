@@ -75,7 +75,7 @@ impl SplitBodies {
 impl Task for SplitBodies {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Unexpected Error Splitting Bodies")
+            .poll(app, tr!("Unexpected Error Splitting Bodies"))
             .into_poll_result(|meshes| {
                 let mut result = PollResult::complete();
 
@@ -102,7 +102,7 @@ impl Task for SplitBodies {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Splitting Bodies".into(),
+            name: tr!("Splitting Bodies").into(),
             details: None,
             progress: self.progress.progress(),
         })

@@ -3,7 +3,6 @@ use std::{collections::HashMap, path::PathBuf};
 
 use chrono::Utc;
 use common::{misc::human_duration, units::Seconds};
-use const_format::concatcp;
 use egui::{
     Align, Align2, Button, Context, FontId, Frame, Grid, Id, Layout, PopupAnchor, ProgressBar,
     Stroke, StrokeKind, TopBottomPanel, Ui, vec2,
@@ -33,12 +32,12 @@ const LINK_REPORT_BUG: &str = "https://github.com/connorslade/mslicer/issues/new
 macro_rules! tool {
     ($app:expr, $ui:expr, $module:ident) => {
         if $ui
-            .button(tools::$module::NAME)
-            .on_hover_text(tools::$module::DESCRIPTION)
+            .button(crate::i18n::tr(tools::$module::NAME))
+            .on_hover_text(crate::i18n::tr(tools::$module::DESCRIPTION))
             .clicked()
         {
             $crate::interface::popup::Popup::new_seeded(
-                tools::$module::NAME,
+                crate::i18n::tr(tools::$module::NAME),
                 tools::$module::interface,
             )
             .close_button(true)
@@ -61,49 +60,49 @@ pub fn ui(app: &mut App, ctx: &Context) {
                 ui.separator();
 
                 ui.style_mut().spacing.item_spacing.x = 6.0;
-                ui.menu_button(concatcp!(FILE_TEXT, " File"), |ui| {
+                ui.menu_button(cat!(FILE_TEXT, tr!(" File")), |ui| {
                     ui.set_width(150.0);
 
-                    labeled_separator(ui, "Import");
+                    labeled_separator(ui, tr!("Import"));
                     menu_button(
                         (ui, app, ctx),
                         &shortcuts::IMPORT_MODEL_SHORTCUT,
-                        "Load Mesh",
+                        tr!("Load Mesh"),
                     );
                     menu_button(
                         (ui, app, ctx),
                         &shortcuts::LOAD_TEAPOT_SHORTCUT,
-                        "Utah Teapot",
+                        tr!("Utah Teapot"),
                     );
                     menu_button(
                         (ui, app, ctx),
                         &shortcuts::IMPORT_SLICED_SHORTCUT,
-                        "Load Sliced",
+                        tr!("Load Sliced"),
                     );
 
-                    labeled_separator(ui, "Project");
-                    menu_button((ui, app, ctx), &shortcuts::NEW_PROJECT_SHORTCUT, "New");
-                    menu_button((ui, app, ctx), &shortcuts::LOAD_PROJECT_SHORTCUT, "Open");
+                    labeled_separator(ui, tr!("Project"));
+                    menu_button((ui, app, ctx), &shortcuts::NEW_PROJECT_SHORTCUT, tr!("New"));
+                    menu_button((ui, app, ctx), &shortcuts::LOAD_PROJECT_SHORTCUT, tr!("Open"));
                     ui.add_enabled_ui(!app.config.ui.recents.is_empty(), |ui| {
                         let mut action = None;
-                        ui.menu_button("Recent", |ui| {
+                        ui.menu_button(tr!("Recent"), |ui| {
                             ui.set_width(250.0);
                             let recents = &app.config.ui.recents;
 
                             if !recents.pinned.is_empty() {
-                                labeled_separator(ui, "Pinned");
+                                labeled_separator(ui, tr!("Pinned"));
                                 (recents.pinned.iter())
                                     .for_each(|r| recent_button(ui, &mut action, r));
                             }
 
                             if !recents.projects.is_empty() {
-                                labeled_separator(ui, "Projects");
+                                labeled_separator(ui, tr!("Projects"));
                                 (recents.projects.iter())
                                     .for_each(|r| recent_button(ui, &mut action, r));
                             }
 
                             if !recents.other.is_empty() {
-                                labeled_separator(ui, "Other");
+                                labeled_separator(ui, tr!("Other"));
                                 (recents.other.iter())
                                     .for_each(|r| recent_button(ui, &mut action, r));
                             }
@@ -121,19 +120,19 @@ pub fn ui(app: &mut App, ctx: &Context) {
                             }
                         }
                     });
-                    menu_button((ui, app, ctx), &shortcuts::SAVE_PROJECT_SHORTCUT, "Save");
+                    menu_button((ui, app, ctx), &shortcuts::SAVE_PROJECT_SHORTCUT, tr!("Save"));
                     ui.add_enabled_ui(app.project.path.is_some(), |ui| {
                         menu_button(
                             (ui, app, ctx),
                             &shortcuts::SAVE_AS_PROJECT_SHORTCUT,
-                            "Save As",
+                            tr!("Save As"),
                         )
                     });
 
-                    labeled_separator(ui, "Misc");
+                    labeled_separator(ui, tr!("Misc"));
 
                     #[cfg(windows)]
-                    if app.config.portable && ui.button("Install").clicked() {
+                    if app.config.portable && ui.button(tr!("Install")).clicked() {
                         confirm_unsaved(app, |app| {
                             if launch_install().is_ok() {
                                 app.config.portable = false;
@@ -144,68 +143,68 @@ pub fn ui(app: &mut App, ctx: &Context) {
                         });
                     }
 
-                    menu_button((ui, app, ctx), &shortcuts::QUIT_SHORTCUT, "Quit");
+                    menu_button((ui, app, ctx), &shortcuts::QUIT_SHORTCUT, tr!("Quit"));
                 });
 
-                ui.menu_button(concatcp!(GIT_DIFF, " Edit"), |ui| {
+                ui.menu_button(cat!(GIT_DIFF, tr!(" Edit")), |ui| {
                     ui.set_width(150.0);
 
-                    labeled_separator(ui, "History");
+                    labeled_separator(ui, tr!("History"));
                     ui.add_enabled_ui(app.history.can_undo(), |ui| {
-                        menu_button((ui, app, ctx), &shortcuts::UNDO_SHORTCUT, "Undo")
+                        menu_button((ui, app, ctx), &shortcuts::UNDO_SHORTCUT, tr!("Undo"))
                     });
                     ui.add_enabled_ui(app.history.can_redo(), |ui| {
-                        menu_button((ui, app, ctx), &shortcuts::REDO_SHORTCUT, "Redo");
+                        menu_button((ui, app, ctx), &shortcuts::REDO_SHORTCUT, tr!("Redo"));
                     });
 
                     ui.add_enabled_ui(app.history.can_undo() || app.history.can_redo(), |ui| {
-                        ui.button("Clear").clicked().then(|| app.history.clear());
-                        ui.menu_button("Actions", |ui| actions_menu(app, ui));
+                        ui.button(tr!("Clear")).clicked().then(|| app.history.clear());
+                        ui.menu_button(tr!("Actions"), |ui| actions_menu(app, ui));
                     });
 
-                    labeled_separator(ui, "Selections");
+                    labeled_separator(ui, tr!("Selections"));
                     menu_button(
                         (ui, app, ctx),
                         &shortcuts::SELECT_ALL_SHORTCUT,
-                        "Select Models",
+                        tr!("Select Models"),
                     );
                     ui.add_enabled_ui(app.state.selected.has_any(), |ui| {
-                        menu_button((ui, app, ctx), &shortcuts::SELECT_NONE_SHORTCUT, "Deselect");
+                        menu_button((ui, app, ctx), &shortcuts::SELECT_NONE_SHORTCUT, tr!("Deselect"));
                     });
                 });
 
-                ui.menu_button(concatcp!(HAMMER, " Tools"), |ui| {
+                ui.menu_button(cat!(HAMMER, tr!(" Tools")), |ui| {
                     ui.set_width(150.0);
-                    labeled_separator(ui, "Auto Layout");
-                    menu_button((ui, app, ctx), &shortcuts::LAYOUT_SHORTCUT, "Quick Layout");
+                    labeled_separator(ui, tr!("Auto Layout"));
+                    menu_button((ui, app, ctx), &shortcuts::LAYOUT_SHORTCUT, tr!("Quick Layout"));
                     tool!(app, ui, auto_layout);
 
-                    labeled_separator(ui, "Exposure");
+                    labeled_separator(ui, tr!("Exposure"));
                     tool!(app, ui, printed_circuit_board);
                     tool!(app, ui, image);
 
-                    ui.menu_button("Calibration", |ui| {
+                    ui.menu_button(tr!("Calibration"), |ui| {
                         tool!(app, ui, test_pattern);
                         tool!(app, ui, exposure_test);
                         tool!(app, ui, internal_exposure_test);
                     });
 
-                    labeled_separator(ui, "Mesh");
+                    labeled_separator(ui, tr!("Mesh"));
                     tool!(app, ui, height_map);
-                    ui.menu_button("Fun", |ui| {
+                    ui.menu_button(tr!("Fun"), |ui| {
                         tool!(app, ui, phonograph_record);
                         tool!(app, ui, graphics_3d);
                     });
 
-                    labeled_separator(ui, "Miscellaneous");
-                    ui.button("Collect Instances")
+                    labeled_separator(ui, tr!("Miscellaneous"));
+                    ui.button(tr!("Collect Instances"))
                         .clicked()
                         .then(|| collect_instances(app));
                     tool!(app, ui, sliced_diff);
 
                     ui.add_enabled_ui(cfg!(feature = "experimental"), |ui| {
                         #[allow(unused)]
-                        ui.menu_button("Experimental", |ui| {
+                        ui.menu_button(tr!("Experimental"), |ui| {
                             #[cfg(feature = "experimental")]
                             {
                                 tool!(app, ui, sdf_slicer);
@@ -213,17 +212,17 @@ pub fn ui(app: &mut App, ctx: &Context) {
                             }
                         })
                         .response
-                        .on_disabled_hover_text("Experiential tools are disabled in this build.");
+                        .on_disabled_hover_text(tr!("Experiential tools are disabled in this build."));
                     });
                 });
 
-                ui.menu_button(concatcp!(CARDS, " View"), |ui| {
+                ui.menu_button(cat!(CARDS, tr!(" View")), |ui| {
                     ui.set_width(150.0);
 
-                    labeled_separator(ui, "Actions");
-                    app.state.queue_reset_ui |= ui.button("Reset Interface").clicked();
+                    labeled_separator(ui, tr!("Actions"));
+                    app.state.queue_reset_ui |= ui.button(tr!("Reset Interface")).clicked();
 
-                    labeled_separator(ui, "Windows");
+                    labeled_separator(ui, tr!("Windows"));
                     for tab in Tab::ALL {
                         app.panels.checkbox(tab, |open| {
                             ui.checkbox(open, tab.name());
@@ -231,20 +230,20 @@ pub fn ui(app: &mut App, ctx: &Context) {
                     }
                 });
 
-                ui.menu_button(concatcp!(LIFEBUOY, " Help"), |ui| {
-                    link_button(ui, "Project Homepage", LINK_WEBSITE);
-                    link_button(ui, "Zulip Chat", LINK_ZULIP);
-                    link_button(ui, "Source Code", LINK_SOURCE_CODE);
-                    link_button(ui, "Bug Report", LINK_REPORT_BUG);
+                ui.menu_button(cat!(LIFEBUOY, tr!(" Help")), |ui| {
+                    link_button(ui, tr!("Project Homepage"), LINK_WEBSITE);
+                    link_button(ui, tr!("Zulip Chat"), LINK_ZULIP);
+                    link_button(ui, tr!("Source Code"), LINK_SOURCE_CODE);
+                    link_button(ui, tr!("Bug Report"), LINK_REPORT_BUG);
 
                     ui.separator();
-                    app.config.ui.about |= ui.button("About mslicer").clicked();
+                    app.config.ui.about |= ui.button(tr!("About mslicer")).clicked();
                 });
 
                 ui.add_enabled_ui(!app.is_slicing(), |ui| {
                     let shortcut = app.config.keybinds.get(shortcuts::SLICE_SHORTCUT.keybind);
                     let slice_button = ui.add(
-                        Button::new(concatcp!(STACK, " Slice"))
+                        Button::new(cat!(STACK, tr!(" Slice")))
                             .shortcut_text(ctx.format_shortcut(&shortcut)),
                     );
                     slice_button.clicked().then(|| app.slice());
@@ -302,7 +301,7 @@ fn actions_menu(app: &mut App, ui: &mut Ui) {
 fn tasks_button(app: &mut App, ctx: &Context, ui: &mut Ui) {
     let y = ui.spacing().interact_size.y;
     let (rect, mut response) = ui.allocate_exact_size(vec2(y, y), egui::Sense::click());
-    response = response.on_hover_text("Monitor the progress of async background tasks.");
+    response = response.on_hover_text(tr!("Monitor the progress of async background tasks."));
     app.config.ui.tasks ^= response.clicked();
 
     let visuals = ui
@@ -375,11 +374,11 @@ fn recent_button(ui: &mut Ui, action: &mut Option<(RecentAction, PathBuf)>, file
             ui.horizontal(|ui| {
                 ui.set_width(150.0);
 
-                (ui.button(ARROW_SQUARE_IN).on_hover_text("Open").clicked())
+                (ui.button(crate::i18n::tr(ARROW_SQUARE_IN)).on_hover_text(tr!("Open")).clicked())
                     .then(|| *action = Some((RecentAction::Open, file.path.clone())));
-                (ui.button(X).on_hover_text("Remove recent").clicked())
+                (ui.button(X).on_hover_text(tr!("Remove recent")).clicked())
                     .then(|| *action = Some((RecentAction::Remove, file.path.clone())));
-                (ui.button(PUSH_PIN).on_hover_text("Toggle pin").clicked())
+                (ui.button(crate::i18n::tr(PUSH_PIN)).on_hover_text(tr!("Toggle pin")).clicked())
                     .then(|| *action = Some((RecentAction::Pin, file.path.clone())));
             });
 

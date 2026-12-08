@@ -172,9 +172,9 @@ impl Tool {
 
     pub fn name(&self) -> &str {
         match self {
-            Tool::Select => "Select (Default)",
-            Tool::Support => "Support Placement",
-            Tool::Orient => "Orient to Face",
+            Tool::Select => tr!("Select (Default)"),
+            Tool::Support => tr!("Support Placement"),
+            Tool::Orient => tr!("Orient to Face"),
         }
     }
 }

@@ -10,13 +10,13 @@ pub const NAME: &str = "Internal Exposure Test";
 pub const DESCRIPTION: &str = "Generates a rectangular prism with a gradient of voxel vales inside. Intended for use with translucent resins.";
 
 pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
-    ui.label(DESCRIPTION);
+    ui.label(crate::i18n::tr(DESCRIPTION));
     ui.add_space(8.0);
 
     let slicing = app.is_slicing();
     let tool = &mut app.state.tools.internal_exposure_test;
     grid("").show(ui, |ui| {
-        ui.label("Size (mm)");
+        ui.label(tr!("Size (mm)"));
 
         let size = tool.size.as_mut();
         let platform = (app.project.slice_config.platform_size).map(|x| x.get::<Milimeter>());
@@ -34,11 +34,11 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         });
         ui.end_row();
 
-        ui.label("Cavity");
+        ui.label(tr!("Cavity"));
         DragValue::new(&mut tool.wall).ui(ui);
         ui.end_row();
 
-        ui.label("Border Exposure");
+        ui.label(tr!("Border Exposure"));
         ui.horizontal(|ui| {
             DragValue::new(&mut tool.border_exposure)
                 .range(0.0..=1.0)
@@ -51,7 +51,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     ui.add_space(8.0);
 
     ui.centered_and_justified(|ui| {
-        if ui.add_enabled(!slicing, Button::new("Generate")).clicked() {
+        if ui.add_enabled(!slicing, Button::new(tr!("Generate"))).clicked() {
             generator_tool!(app, tool);
         }
     });

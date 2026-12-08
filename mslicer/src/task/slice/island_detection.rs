@@ -43,13 +43,13 @@ impl IslandDetection {
 impl Task for IslandDetection {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Unexpected Error Detecting Islands")
+            .poll(app, tr!("Unexpected Error Detecting Islands"))
             .into_poll_result(|_| PollResult::complete())
     }
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Detecting Islands".into(),
+            name: tr!("Detecting Islands").into(),
             details: None,
             progress: self.progress.progress(),
         })

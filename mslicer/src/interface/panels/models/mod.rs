@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use const_format::concatcp;
 use egui::{
     Color32, Context, DragAndDrop, Frame, Response, ScrollArea, Sense, Stroke, StrokeKind,
     TopBottomPanel, Ui, Vec2,
@@ -40,7 +39,7 @@ struct DraggedModel {
 pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     if app.project.models.is_empty() && app.project.collections.is_empty() {
         ui.vertical_centered(|ui| {
-            ui.label("No models loaded yet.");
+            ui.label(tr!("No models loaded yet."));
         });
         return;
     }
@@ -188,7 +187,7 @@ fn shortcut(keybinds: &Keybinds, response: Response, keybind: Keybind) -> bool {
 fn selection_properties(app: &mut App, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         let kb = &app.config.keybinds;
-        if shortcut(kb, ui.button(concatcp!(TRASH, " Delete")), Keybind::Delete) {
+        if shortcut(kb, ui.button(cat!(TRASH, tr!(" Delete"))), Keybind::Delete) {
             let selected = app.state.selected.selected_models().collect::<Vec<_>>();
             for id in selected {
                 if let Some(index) = app.project.models.iter().position(|x| x.id == id) {
@@ -201,7 +200,7 @@ fn selection_properties(app: &mut App, ui: &mut Ui) {
 
         if shortcut(
             kb,
-            ui.button(concatcp!(FOLDER_DASHED, " Collect")),
+            ui.button(cat!(FOLDER_DASHED, tr!(" Collect"))),
             Keybind::Collect,
         ) {
             let collection = Collection::new_unnamed();
@@ -222,7 +221,7 @@ fn selection_properties(app: &mut App, ui: &mut Ui) {
 
         if shortcut(
             kb,
-            ui.button(concatcp!(COPY, " Duplicate")),
+            ui.button(cat!(COPY, tr!(" Duplicate"))),
             Keybind::Duplicate,
         ) {
             for id in app.state.selected.selected_models() {
@@ -234,7 +233,7 @@ fn selection_properties(app: &mut App, ui: &mut Ui) {
             }
         }
 
-        if ui.button(concatcp!(LINE_SEGMENT, " Prepare")).clicked() {
+        if ui.button(cat!(LINE_SEGMENT, tr!(" Prepare"))).clicked() {
             let meshes = (app.state.selected.selected_models())
                 .filter_map(|id| {
                     (app.project.model(id))

@@ -20,14 +20,14 @@ pub const NAME: &str = "Auto Layout";
 pub const DESCRIPTION: &str = "Automatically lays out models on the print bed. Slower than the Quick Layout, but produces better results.";
 
 pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
-    ui.label(DESCRIPTION);
+    ui.label(crate::i18n::tr(DESCRIPTION));
     ui.add_space(8.0);
 
     let tool = &mut app.state.tools.advanced_layout;
     let edit = tool.running.is_none();
 
     grid("").show(ui, |ui| {
-        ui.label("Objective");
+        ui.label(tr!("Objective"));
         ui.add_enabled_ui(edit, |ui| {
             ComboBox::from_id_salt("objective")
                 .selected_text(tool.config.objective.name())
@@ -43,7 +43,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         });
         ui.end_row();
 
-        ui.label("Rotation");
+        ui.label(tr!("Rotation"));
         ui.add_enabled_ui(edit, |ui| {
             ComboBox::from_id_salt("rotation")
                 .selected_text(tool.config.rotation.name())
@@ -55,11 +55,11 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         });
         ui.end_row();
 
-        ui.label("Padding");
-        ui.add_enabled(edit, DragValue::new(&mut tool.config.padding).suffix(" mm"));
+        ui.label(tr!("Padding"));
+        ui.add_enabled(edit, DragValue::new(&mut tool.config.padding).suffix(tr!(" mm")));
         ui.end_row();
 
-        ui.label("Segment Steps");
+        ui.label(tr!("Segment Steps"));
         ui.horizontal(|ui| {
             ui.add_enabled(edit, DragValue::new(&mut tool.config.segment_steps));
             ui.take_available_width();
@@ -68,28 +68,28 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     });
 
     ui.add_space(8.0);
-    ui.collapsing("Annealing", |ui| {
+    ui.collapsing(tr!("Annealing"), |ui| {
         grid("annealing").show(ui, |ui| {
-            ui.label("Start Temperature");
+            ui.label(tr!("Start Temperature"));
             ui.add_enabled(edit, DragValue::new(&mut tool.config.start_temp));
             ui.end_row();
 
-            ui.label("End Temperature");
+            ui.label(tr!("End Temperature"));
             ui.add_enabled(edit, DragValue::new(&mut tool.config.end_temp));
             ui.end_row();
 
-            ui.label("Iterations");
+            ui.label(tr!("Iterations"));
             ui.add_enabled(edit, DragValue::new(&mut tool.config.iters));
             ui.end_row();
 
-            ui.label("Cooling");
+            ui.label(tr!("Cooling"));
             ui.horizontal(|ui| {
                 ui.add_enabled(edit, DragValue::new(&mut tool.config.cooling));
                 ui.take_available_width();
             });
             ui.end_row();
 
-            ui.label("Bounds Penalty");
+            ui.label(tr!("Bounds Penalty"));
             ui.add_enabled(edit, DragValue::new(&mut tool.config.bounds_penalty));
             ui.end_row();
         });
@@ -97,7 +97,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     ui.add_space(8.0);
     if let Some(running) = &tool.running {
-        CollapsingHeader::new("Status")
+        CollapsingHeader::new(tr!("Status"))
             .default_open(true)
             .show(ui, |ui| {
                 Plot::new("score_history")
@@ -130,14 +130,14 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         }
 
         ui.vertical_centered(|ui| {
-            let button = Button::new("Stop")
+            let button = Button::new(tr!("Stop"))
                 .min_size(vec2(ui.available_width(), 0.0))
                 .ui(ui);
             button.clicked().then(|| tool.stop());
         });
     } else {
         ui.vertical_centered(|ui| {
-            let button = Button::new("Start")
+            let button = Button::new(tr!("Start"))
                 .min_size(vec2(ui.available_width(), 0.0))
                 .ui(ui);
 

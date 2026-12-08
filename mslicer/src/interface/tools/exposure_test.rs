@@ -8,13 +8,13 @@ pub const NAME: &str = "Exposure Test";
 pub const DESCRIPTION: &str = "Generates a rectangular prism with a gradient of voxel vales across the top layer. Measuring the printed result will allow you get the value to voxel size mapping.";
 
 pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
-    ui.label(DESCRIPTION);
+    ui.label(crate::i18n::tr(DESCRIPTION));
     ui.add_space(8.0);
 
     let slicing = app.is_slicing();
     let tool = &mut app.state.tools.exposure_test;
     grid("").show(ui, |ui| {
-        ui.label("Size (mm)");
+        ui.label(tr!("Size (mm)"));
 
         let size = tool.size.as_mut();
         let platform = (app.project.slice_config.platform_size).map(|x| x.get::<Milimeter>());
@@ -37,7 +37,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         });
         ui.end_row();
 
-        ui.label("Steps");
+        ui.label(tr!("Steps"));
         ui.horizontal(|ui| {
             DragValue::new(&mut tool.steps).range(1..=256).ui(ui);
 
@@ -47,7 +47,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         ui.end_row();
 
         ui.horizontal(|ui| {
-            ui.label("Supports");
+            ui.label(tr!("Supports"));
             ui.checkbox(&mut tool.supports.enabled, "");
         });
         ui.horizontal(|ui| {
@@ -55,13 +55,13 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
                 DragValue::new(&mut tool.supports.height)
                     .range(0.1..=5.0)
                     .ui(ui);
-                ui.label(RULER);
+                ui.label(crate::i18n::tr(RULER));
 
                 ui.separator();
                 DragValue::new(&mut tool.supports.spacing)
                     .range(0.1..=5.0)
                     .ui(ui);
-                ui.label(SQUARES_FOUR);
+                ui.label(crate::i18n::tr(SQUARES_FOUR));
             });
         });
         ui.end_row();
@@ -69,7 +69,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     ui.add_space(8.0);
 
     ui.centered_and_justified(|ui| {
-        if ui.add_enabled(!slicing, Button::new("Generate")).clicked() {
+        if ui.add_enabled(!slicing, Button::new(tr!("Generate"))).clicked() {
             crate::generator_tool!(app, tool);
         }
     });

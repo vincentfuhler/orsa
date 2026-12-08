@@ -62,7 +62,7 @@ pub(crate) fn initialize(app: &mut App) {
 
             if completion.alert {
                 Notification::new()
-                    .summary("Print Complete")
+                    .summary(tr!("Print Complete"))
                     .body(&format!(
                         "Printer `{}` has finished printing `{file}`.",
                         client.name
@@ -88,31 +88,31 @@ pub(crate) fn initialize(app: &mut App) {
 
 pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     if !app.remote_print.is_initialized() {
-        ui.heading("Initialization");
-        ui.label("Remote print services have not been initialized. This feature is disabled by default for security reasons.");
+        ui.heading(tr!("Initialization"));
+        ui.label(tr!("Remote print services have not been initialized. This feature is disabled by default for security reasons."));
         ui.add_space(8.0);
 
         ui.vertical_centered(|ui| {
-            if ui.button(concatcp!(NETWORK, " Initialize")).clicked() {
+            if ui.button(cat!(NETWORK, tr!(" Initialize"))).clicked() {
                 initialize(app);
             }
         });
     } else {
         let mut action = HashMap::new();
 
-        ui.heading("Printers");
+        ui.heading(tr!("Printers"));
         let clients = app.remote_print.clients();
-        (clients.is_empty()).then(|| ui.label("No printers have been added yet."));
+        (clients.is_empty()).then(|| ui.label(tr!("No printers have been added yet.")));
 
         for client in clients.iter() {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 let width = ui
                     .horizontal(|ui| {
-                        (ui.button(TRASH_SIMPLE).on_hover_text("Delate").clicked())
+                        (ui.button(crate::i18n::tr(TRASH_SIMPLE)).on_hover_text(tr!("Delate")).clicked())
                             .then(|| Action::Remove.schedule(client, &mut action));
 
                         ui.add_enabled_ui(client.can_transfer(), |ui| {
-                            (ui.button(UPLOAD_SIMPLE).on_hover_text("Upload").clicked())
+                            (ui.button(crate::i18n::tr(UPLOAD_SIMPLE)).on_hover_text(tr!("Upload")).clicked())
                                 .then(|| Action::UploadFile.schedule(client, &mut action));
                         });
                     })
@@ -130,22 +130,22 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                             PrintState::None => match &client.transfer {
                                 TransferState::None => {
                                     // todo: allow printing previously uploaded files or manual file entry???
-                                    ui.label("Ready.");
-                                    ui.weak(PRINTER_READY_TIP);
+                                    ui.label(tr!("Ready."));
+                                    ui.weak(crate::i18n::tr(PRINTER_READY_TIP));
                                 }
                                 TransferState::Complete { file } => {
                                     let mb = &client.mainboard;
-                                    (ui.button(concatcp!(PRINTER, " Print")).clicked())
+                                    (ui.button(cat!(PRINTER, tr!(" Print"))).clicked())
                                         .then(|| app.remote_print.print(mb, file).unwrap());
-                                    status_line(ui, "Upload of ", file, " successful.");
+                                    status_line(ui, tr!("Upload of "), file, tr!(" successful."));
                                 }
                                 _ => separator_needed = false,
                             },
                             PrintState::Printing { base } => {
                                 ui.horizontal(|ui| {
-                                    (ui.button(concatcp!(PAUSE, " Pause")).clicked())
+                                    (ui.button(cat!(PAUSE, tr!(" Pause"))).clicked())
                                         .then(|| Action::Pause.schedule(client, &mut action));
-                                    (ui.button(concatcp!(STOP, " Stop")).clicked())
+                                    (ui.button(cat!(STOP, tr!(" Stop"))).clicked())
                                         .then(|| Action::Stop.schedule(client, &mut action));
                                 });
 
@@ -155,9 +155,9 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                                     ));
 
                                     let suffix = format!(", {eta} remaining.");
-                                    status_line(ui, "Printing ", &base.file, &suffix);
+                                    status_line(ui, tr!("Printing "), &base.file, &suffix);
                                 } else {
-                                    status_line(ui, "Printing ", &base.file, "");
+                                    status_line(ui, tr!("Printing "), &base.file, "");
                                 }
 
                                 ProgressBar::new(base.layer as f32 / base.total_layers as f32)
@@ -168,20 +168,20 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                             PrintState::Stopped {
                                 base, pause: true, ..
                             } => {
-                                (ui.button(concatcp!(PLAY, " Resume")).clicked())
+                                (ui.button(cat!(PLAY, tr!(" Resume"))).clicked())
                                     .then(|| Action::Resume.schedule(client, &mut action));
-                                status_line(ui, "Paused printing of ", &base.file, ".");
+                                status_line(ui, tr!("Paused printing of "), &base.file, ".");
                             }
                             PrintState::Stopped {
                                 base, pause: false, ..
                             }
                             | PrintState::Error { base } => {
-                                status_line(ui, "Printing of ", &base.file, " interrupted.");
+                                status_line(ui, tr!("Printing of "), &base.file, tr!(" interrupted."));
                             }
                             PrintState::Complete { file, duration, .. } => {
                                 let print_time = human_duration(Miliseconds::new(*duration as f32));
                                 let suffix = format!(" in {print_time}.");
-                                status_line(ui, "Finished printing ", file, &suffix);
+                                status_line(ui, tr!("Finished printing "), file, &suffix);
                             }
                         }
 
@@ -192,7 +192,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                                 downloaded,
                             } => {
                                 separator_needed.then(|| ui.separator());
-                                status_line(ui, "Transferring ", file, ".");
+                                status_line(ui, tr!("Transferring "), file, ".");
                                 ProgressBar::new(*downloaded as f32 / *size as f32)
                                     .desired_width(ui.available_width())
                                     .show_percentage()
@@ -205,7 +205,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                                 checked,
                             } => {
                                 separator_needed.then(|| ui.separator());
-                                status_line(ui, "Verifying ", file, ".");
+                                status_line(ui, tr!("Verifying "), file, ".");
                                 ProgressBar::new(*checked as f32 / *size as f32)
                                     .desired_width(ui.available_width())
                                     .show_percentage()
@@ -214,7 +214,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                             }
                             TransferState::Failed { file } => {
                                 separator_needed.then(|| ui.separator());
-                                status_line(ui, "Failed to upload ", file, ".");
+                                status_line(ui, tr!("Failed to upload "), file, ".");
                             }
                             _ => {}
                         }
@@ -223,18 +223,18 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
         }
 
         ui.add_space(8.0);
-        ui.heading("Add Printer");
-        ui.label("Only Chitu mainboard printers are supported.");
+        ui.heading(tr!("Add Printer"));
+        ui.label(tr!("Only Chitu mainboard printers are supported."));
 
         if app.state.remote_print_connecting != RemotePrintConnectStatus::None {
             ui.horizontal(|ui| {
                 ui.add(Spinner::new());
                 match app.state.remote_print_connecting {
                     RemotePrintConnectStatus::Connecting => {
-                        ui.label("Connecting to printer…");
+                        ui.label(tr!("Connecting to printer…"));
                     }
                     RemotePrintConnectStatus::Scanning => {
-                        ui.label("Scanning for printers…");
+                        ui.label(tr!("Scanning for printers…"));
                     }
                     _ => {}
                 };
@@ -245,7 +245,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
             app.state.remote_print_connecting == RemotePrintConnectStatus::None,
             |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    let scan = ui.button(concatcp!(NETWORK, " Scan"));
+                    let scan = ui.button(cat!(NETWORK, tr!(" Scan")));
                     let height = scan.rect.height();
                     if scan.clicked() {
                         app.state.remote_print_connecting = RemotePrintConnectStatus::Scanning;
@@ -256,7 +256,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                     }
 
                     ui.add_sized(vec2(2.0, height), Separator::default());
-                    if ui.button(concatcp!(PLUGS, " Connect")).clicked() {
+                    if ui.button(cat!(PLUGS, tr!(" Connect"))).clicked() {
                         if let Ok(address) = Ipv4Addr::from_str(&app.state.working_address) {
                             app.state.remote_print_connecting =
                                 RemotePrintConnectStatus::Connecting;
@@ -267,7 +267,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                                 "The entered address `{}` is invalid.",
                                 app.state.working_address,
                             );
-                            Popup::simple("Remote Print Error", PopupIcon::Error, body)
+                            Popup::simple(tr!("Remote Print Error"), PopupIcon::Error, body)
                                 .open(&mut app.popup);
                             app.state.working_address.clear();
                         }
@@ -301,14 +301,14 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
     ui.add_space(8.0);
     if app.remote_print.is_initialized() {
-        ui.button(concatcp!(STOP, " Disable Remote Print"))
+        ui.button(cat!(STOP, tr!(" Disable Remote Print")))
             .clicked()
             .then(|| app.remote_print.shutdown());
         ui.add_space(8.0);
     }
 
-    ui.collapsing("Services", |ui| {
-        ui.label(PORTS_DESCRIPTION);
+    ui.collapsing(tr!("Services"), |ui| {
+        ui.label(crate::i18n::tr(PORTS_DESCRIPTION));
         let initialized = app.remote_print.is_initialized();
 
         let (mut mqtt, mut http, mut udp) = (&mut 0, &mut 0, &mut 0);
@@ -326,11 +326,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
         ui.add_space(8.0);
         grid("ports").show(ui, |ui| {
-            for (proto, port) in [("MQTT", mqtt), ("HTTP", http), ("UDP", udp)] {
+            for (proto, port) in [(tr!("MQTT"), mqtt), (tr!("HTTP"), http), (tr!("UDP"), udp)] {
                 ui.label(proto);
                 ui.horizontal(|ui| {
                     ui.add_enabled(!initialized, DragValue::new(port));
-                    if initialized && ui.button(COPY).clicked() {
+                    if initialized && ui.button(crate::i18n::tr(COPY)).clicked() {
                         ctx.send_cmd(OutputCommand::CopyText(port.to_string()));
                     }
                     ui.take_available_width();
@@ -340,29 +340,29 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
         });
     });
 
-    ui.collapsing("Webhook", |ui| {
+    ui.collapsing(tr!("Webhook"), |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(WEBHOOK_DESCRIPTION);
-            ui.label("In the body, you can use the formatters");
+            ui.label(crate::i18n::tr(WEBHOOK_DESCRIPTION));
+            ui.label(tr!("In the body, you can use the formatters"));
             ui.code("%file%");
-            ui.label("for the file name and");
+            ui.label(tr!("for the file name and"));
             ui.code("%printer%");
-            ui.label("for the printer name");
+            ui.label(tr!("for the printer name"));
         });
         ui.add_space(16.0);
 
         let webhook = &mut app.config.remote_print.webhook;
         grid("webhook").show(ui, |ui| {
-            ui.label("Event");
+            ui.label(tr!("Event"));
             ComboBox::from_id_salt("event")
-                .selected_text(["Never", "Print Completion"][webhook.enabled as usize])
+                .selected_text([tr!("Never"), tr!("Print Completion")][webhook.enabled as usize])
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut webhook.enabled, false, "Never");
-                    ui.selectable_value(&mut webhook.enabled, true, "Print Completion");
+                    ui.selectable_value(&mut webhook.enabled, false, tr!("Never"));
+                    ui.selectable_value(&mut webhook.enabled, true, tr!("Print Completion"));
                 });
             ui.end_row();
 
-            ui.label("Content Type");
+            ui.label(tr!("Content Type"));
             ComboBox::from_id_salt("content_type")
                 .selected_text(webhook.content_type.name())
                 .show_ui(ui, |ui| {
@@ -376,25 +376,25 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                 });
             ui.end_row();
 
-            ui.label("URL");
+            ui.label(tr!("URL"));
             ui.text_edit_singleline(&mut webhook.url);
             ui.end_row();
 
-            ui.label("Body");
+            ui.label(tr!("Body"));
             ui.text_edit_singleline(&mut webhook.body);
             ui.end_row();
         });
     });
 
-    ui.collapsing("Config", |ui| {
+    ui.collapsing(tr!("Config"), |ui| {
         let config = &mut app.config.remote_print;
 
-        ui.checkbox(&mut config.alert_completion, "Send toast on print complete");
+        ui.checkbox(&mut config.alert_completion, tr!("Send toast on print complete"));
 
-        ui.checkbox(&mut config.init_at_startup, "Initialize at startup");
+        ui.checkbox(&mut config.init_at_startup, tr!("Initialize at startup"));
 
         let last_status_proxy = config.status_proxy;
-        ui.checkbox(&mut config.status_proxy, "Enable HTTP status proxy");
+        ui.checkbox(&mut config.status_proxy, tr!("Enable HTTP status proxy"));
 
         if app.remote_print.is_initialized() && last_status_proxy != config.status_proxy {
             app.remote_print.http.set_proxy_enabled(config.status_proxy);
@@ -409,7 +409,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                     .speed(0.1)
                     .range(0.1..=60.0),
             );
-            ui.label("Network timeout");
+            ui.label(tr!("Network timeout"));
         });
 
         if app.remote_print.is_initialized() && last_timeout != config.timeout {
@@ -424,7 +424,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
 // - uploading other file types might be fine; testing needed
 fn upload_file(app: &mut App, mainboard_id: String) {
     if let Some(file) = FileDialog::new()
-        .add_filter("Sliced Model", &["goo", "ctb"])
+        .add_filter(tr!("Sliced Model"), &["goo", "ctb"])
         .pick_file()
     {
         let Some(format) = file
@@ -432,7 +432,7 @@ fn upload_file(app: &mut App, mainboard_id: String) {
             .and_then(|x| x.to_str())
             .and_then(RasterFormat::from_extension)
         else {
-            Popup::simple("Invalid File", PopupIcon::Error, INVALID_FORMAT_MESSAGE)
+            Popup::simple(tr!("Invalid File"), PopupIcon::Error, INVALID_FORMAT_MESSAGE)
                 .open(&mut app.popup);
             return;
         };

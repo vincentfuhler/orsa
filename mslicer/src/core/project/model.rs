@@ -251,11 +251,11 @@ impl MeshUnit {
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Millimeters => "Millimeters",
-            Self::Centimeters => "Centimeters",
-            Self::Meters => "Meters",
-            Self::Inches => "Inches",
-            Self::Custom(_) => "Custom",
+            Self::Millimeters => tr!("Millimeters"),
+            Self::Centimeters => tr!("Centimeters"),
+            Self::Meters => tr!("Meters"),
+            Self::Inches => tr!("Inches"),
+            Self::Custom(_) => tr!("Custom"),
         }
     }
 

@@ -2,7 +2,6 @@ use common::{
     misc::{separate_thousands, subscript_number},
     units::Centimeter,
 };
-use const_format::concatcp;
 use egui::{
     Align, CollapsingHeader, Color32, ComboBox, Context, DragValue, Label, Layout, Popup, Response,
     Sense, TextEdit, Ui, UiBuilder, Widget, text::CCursorRange, vec2,
@@ -82,7 +81,7 @@ pub fn model_entry(
 
             if ui
                 .button(if model.hidden { EYE_SLASH } else { EYE })
-                .on_hover_text(if model.hidden { "Show" } else { "Hide" })
+                .on_hover_text(if model.hidden { tr!("Show") } else { tr!("Hide") })
                 .clicked()
             {
                 app.history
@@ -128,7 +127,7 @@ pub fn model_entry(
                 }
 
                 if model.has_acceleration_structures() {
-                    icon(LINE_SEGMENT).ui(ui).on_hover_text(SUPPORTABLE_TIP);
+                    icon(LINE_SEGMENT).ui(ui).on_hover_text(crate::i18n::tr(SUPPORTABLE_TIP));
                 }
             });
         });
@@ -153,20 +152,20 @@ pub fn model_properties(
     ui.horizontal_wrapped(|ui| {
         if shortcut(
             kb,
-            ui.button(concatcp!(CURSOR_TEXT, " Rename")),
+            ui.button(cat!(CURSOR_TEXT, tr!(" Rename"))),
             Keybind::Rename,
         ) {
             model.ui.rename = RenameState::Starting;
         }
 
-        if shortcut(kb, ui.button(concatcp!(TRASH, " Delete")), Keybind::Delete) {
+        if shortcut(kb, ui.button(cat!(TRASH, tr!(" Delete"))), Keybind::Delete) {
             *action = UiAction::Remove(i);
             app.state.selected.clear();
         }
 
         if shortcut(
             kb,
-            ui.button(concatcp!(COPY, " Duplicate")),
+            ui.button(cat!(COPY, tr!(" Duplicate"))),
             Keybind::Duplicate,
         ) {
             *action = UiAction::Duplicate(i);
@@ -174,7 +173,7 @@ pub fn model_properties(
 
         if shortcut(
             kb,
-            ui.button(concatcp!(FOLDER_DASHED, " Collect")),
+            ui.button(cat!(FOLDER_DASHED, tr!(" Collect"))),
             Keybind::Collect,
         ) {
             let collection = Collection::new_unnamed();
@@ -184,7 +183,7 @@ pub fn model_properties(
 
         if shortcut(
             kb,
-            ui.button(concatcp!(ARROW_LINE_DOWN, " Align to Bed")),
+            ui.button(cat!(ARROW_LINE_DOWN, tr!(" Align to Bed"))),
             Keybind::Align,
         ) {
             let old_pos = model.mesh.position();
@@ -194,10 +193,10 @@ pub fn model_properties(
             model.update_oob(platform);
         }
 
-        if ui.button(concatcp!(SWAP, " Replace")).clicked() {
+        if ui.button(cat!(SWAP, tr!(" Replace"))).clicked() {
             let (id, name) = (model.id, model.name.clone());
             app.tasks.add(FileDialog::pick_file(
-                ("Mesh", &["stl", "obj"]),
+                (tr!("Mesh"), &["stl", "obj"]),
                 move |_app, path, tasks| {
                     let task = ReloadModel::new(id, name, path.to_path_buf());
                     tasks.push(Box::new(task));
@@ -207,34 +206,34 @@ pub fn model_properties(
 
         if let Some(file) = &model.file
             && ui
-                .button(concatcp!(ARROWS_COUNTER_CLOCKWISE, " Reload"))
+                .button(cat!(ARROWS_COUNTER_CLOCKWISE, tr!(" Reload")))
                 .clicked()
         {
             let task = ReloadModel::new(model.id, model.name.clone(), file.clone());
             app.tasks.add(task);
         }
 
-        ui.menu_button(concatcp!(CUBE, " Mesh"), |ui| {
+        ui.menu_button(cat!(CUBE, tr!(" Mesh")), |ui| {
             if shortcut(
                 kb,
-                ui.button(concatcp!(SUBTRACT_SQUARE, " Split Bodies")),
+                ui.button(cat!(SUBTRACT_SQUARE, tr!(" Split Bodies"))),
                 Keybind::Split,
             ) {
                 app.tasks.add(SplitBodies::new(model));
             }
 
             if ui
-                .button(concatcp!(VECTOR_THREE, " Flip Winding Order"))
+                .button(cat!(VECTOR_THREE, tr!(" Flip Winding Order")))
                 .clicked()
             {
                 app.tasks.add(FlipWinding::new(model));
             }
 
-            if ui.button(concatcp!(BANDAIDS, " Repair")).clicked() {
+            if ui.button(cat!(BANDAIDS, tr!(" Repair"))).clicked() {
                 app.tasks.add(MeshRepair::new(model));
             }
 
-            ui.menu_button(concatcp!(FLOPPY_DISK_BACK, " Export"), |ui| {
+            ui.menu_button(cat!(FLOPPY_DISK_BACK, tr!(" Export")), |ui| {
                 for format in mesh_format::Format::ALL {
                     if ui
                         .button(format!("{} ({})", format.name(), format.extension()))
@@ -242,7 +241,7 @@ pub fn model_properties(
                     {
                         let mesh = model.mesh.inner().clone();
                         app.tasks.add(FileDialog::save_file(
-                            ("Mesh", &[format.extension()]),
+                            (tr!("Mesh"), &[format.extension()]),
                             move |_app, path, tasks| {
                                 let path = path.with_extension(format.extension());
                                 tasks.push(Box::new(MeshSave::new(path, format, mesh)));
@@ -254,11 +253,11 @@ pub fn model_properties(
         });
     });
 
-    CollapsingHeader::new("Transform")
+    CollapsingHeader::new(tr!("Transform"))
         .default_open(true)
         .show(ui, |ui| {
             grid("model_props_grid").show(ui, |ui| {
-                ui.label("Position");
+                ui.label(tr!("Position"));
                 ui.horizontal(|ui| {
                     let mut position = model.mesh.position();
                     let editing = dragger::vec3(ui, position.as_mut(), |x| x);
@@ -272,7 +271,7 @@ pub fn model_properties(
                 });
                 ui.end_row();
 
-                ui.label("Scale");
+                ui.label(tr!("Scale"));
 
                 ui.horizontal(|ui| {
                     let factor = model.unit.conversion();
@@ -302,7 +301,7 @@ pub fn model_properties(
                 });
                 ui.end_row();
 
-                ui.label("Rotation");
+                ui.label(tr!("Rotation"));
                 let mut rotation = rad_to_deg(model.mesh.rotation());
                 let editing = dragger::vec3(ui, rotation.as_mut(), |x| x.suffix("°"));
                 history_tracked_model(
@@ -317,7 +316,7 @@ pub fn model_properties(
 
                 ui.end_row();
 
-                ui.label("Color");
+                ui.label(tr!("Color"));
                 ui.horizontal(|ui| {
                     let editing = Popup::is_id_open(ctx, ui.auto_id_with("popup"));
                     let original_color = model.color;
@@ -330,7 +329,7 @@ pub fn model_properties(
                         (id, || ModelAction::Color(original_color)),
                     );
 
-                    if ui.button(concatcp!(DICE_THREE, " Random")).clicked() {
+                    if ui.button(cat!(DICE_THREE, tr!(" Random"))).clicked() {
                         app.history.track_model(id, ModelAction::Color(model.color));
                         model.randomize_color();
                     }
@@ -338,11 +337,11 @@ pub fn model_properties(
             });
         });
 
-    ui.collapsing("Miscellaneous", |ui| {
+    ui.collapsing(tr!("Miscellaneous"), |ui| {
         grid("model_props_grid").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Mesh Units");
-                ui.label(INFO).on_hover_text(UNIT_TIP);
+                ui.label(tr!("Mesh Units"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(UNIT_TIP));
             });
             ui.horizontal(|ui| {
                 let last_factor = model.unit.conversion();
@@ -356,7 +355,7 @@ pub fn model_properties(
 
                 if let MeshUnit::Custom(factor) = &mut model.unit {
                     DragValue::new(factor).speed(0.1).ui(ui);
-                    ui.label(INFO).on_hover_text(CUSTOM_UNIT_TIP);
+                    ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(CUSTOM_UNIT_TIP));
                 }
 
                 let factor = model.unit.conversion();
@@ -368,7 +367,7 @@ pub fn model_properties(
 
             ui.end_row();
 
-            ui.label("Exposure");
+            ui.label(tr!("Exposure"));
             let mut value = model.exposure as f32 / 2.55;
             let editing = being_edited(
                 &DragValue::new(&mut value)
@@ -386,7 +385,7 @@ pub fn model_properties(
 
             ui.end_row();
 
-            ui.label("Faces");
+            ui.label(tr!("Faces"));
             ui.horizontal(|ui| {
                 ui.label(format!(
                     "{} ({:.2} MiB)",
@@ -398,7 +397,7 @@ pub fn model_properties(
             ui.end_row();
 
             if let Some(volume) = model.volume().map(|v| v.get::<Centimeter>()) {
-                ui.label("Volume");
+                ui.label(tr!("Volume"));
                 ui.label(format!("{volume:.2} cm³"));
                 ui.end_row();
             }

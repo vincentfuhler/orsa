@@ -208,13 +208,13 @@ impl Action {
         match self {
             Self::Model { action, .. } => action.description(),
             Self::SliceConfig(action) => action.description(),
-            Self::ModelAdded { .. } => ActionDescription::new("Loaded Model"),
+            Self::ModelAdded { .. } => ActionDescription::new(tr!("Loaded Model")),
             Self::ModelRemoved { model, .. } => {
-                ActionDescription::new("Removed Model").with_extra(model.name.clone())
+                ActionDescription::new(tr!("Removed Model")).with_extra(model.name.clone())
             }
-            Self::CollectionAdded { .. } => ActionDescription::new("Created Collection"),
+            Self::CollectionAdded { .. } => ActionDescription::new(tr!("Created Collection")),
             Self::CollectionRemoved { collection, .. } => {
-                ActionDescription::new("Removed Collection").with_extra(collection.name.clone())
+                ActionDescription::new(tr!("Removed Collection")).with_extra(collection.name.clone())
             }
         }
     }
@@ -254,18 +254,18 @@ impl Action {
 impl SliceConfigAction {
     pub fn description(&self) -> ActionDescription {
         match self {
-            Self::Mode(_) => ActionDescription::new("Changed Slice Mode"),
-            Self::PlatformResolution(_) => ActionDescription::new("Changed Platform Resolution"),
-            Self::PlatformSize(_) => ActionDescription::new("Changed Platform Size"),
-            Self::SliceHeight(_) => ActionDescription::new("Changed Slice Height"),
-            Self::Supersample(_) => ActionDescription::new("Changed Anti Aliasing"),
-            Self::FirstLayers(_) => ActionDescription::new("Changed First Layers"),
-            Self::TransitionLayers(_) => ActionDescription::new("Changed Transition Layers"),
-            Self::NormalExposure(_) => ActionDescription::new("Changed Normal Layer Exposure"),
-            Self::FirstExposure(_) => ActionDescription::new("Changed First Layer Exposure"),
-            Self::ExposureRemap(_) => ActionDescription::new("Changed Exposure Remapping"),
-            Self::VariableLayerHeight(_) => ActionDescription::new("Changed Variable Layer Height"),
-            Self::ElephantFootFixer(_) => ActionDescription::new("Changed Elephant Foot Fixer"),
+            Self::Mode(_) => ActionDescription::new(tr!("Changed Slice Mode")),
+            Self::PlatformResolution(_) => ActionDescription::new(tr!("Changed Platform Resolution")),
+            Self::PlatformSize(_) => ActionDescription::new(tr!("Changed Platform Size")),
+            Self::SliceHeight(_) => ActionDescription::new(tr!("Changed Slice Height")),
+            Self::Supersample(_) => ActionDescription::new(tr!("Changed Anti Aliasing")),
+            Self::FirstLayers(_) => ActionDescription::new(tr!("Changed First Layers")),
+            Self::TransitionLayers(_) => ActionDescription::new(tr!("Changed Transition Layers")),
+            Self::NormalExposure(_) => ActionDescription::new(tr!("Changed Normal Layer Exposure")),
+            Self::FirstExposure(_) => ActionDescription::new(tr!("Changed First Layer Exposure")),
+            Self::ExposureRemap(_) => ActionDescription::new(tr!("Changed Exposure Remapping")),
+            Self::VariableLayerHeight(_) => ActionDescription::new(tr!("Changed Variable Layer Height")),
+            Self::ElephantFootFixer(_) => ActionDescription::new(tr!("Changed Elephant Foot Fixer")),
         }
     }
 
@@ -319,17 +319,17 @@ impl SliceConfigAction {
 impl ModelAction {
     pub fn description(&self) -> ActionDescription {
         match self {
-            Self::Name(name) => ActionDescription::new("Renamed Model").with_extra(name.clone()),
-            Self::Color(_) => ActionDescription::new("Changed Model Color"),
+            Self::Name(name) => ActionDescription::new(tr!("Renamed Model")).with_extra(name.clone()),
+            Self::Color(_) => ActionDescription::new(tr!("Changed Model Color")),
             Self::Hidden(hide) => {
-                ActionDescription::new(if *hide { "Showed Model" } else { "Hid Model" })
+                ActionDescription::new(if *hide { tr!("Showed Model") } else { tr!("Hid Model") })
             }
-            Self::Position(_) => ActionDescription::new("Moved Model"),
-            Self::Scale(_) => ActionDescription::new("Scaled Model"),
-            Self::Rotation(_) => ActionDescription::new("Rotated Model"),
-            Self::RelativeExposure(_) => ActionDescription::new("Changed Model Exposure"),
-            Self::Collection(_) => ActionDescription::new("Changed Model Collection"),
-            Self::Move(..) => ActionDescription::new("Moved Model"),
+            Self::Position(_) => ActionDescription::new(tr!("Moved Model")),
+            Self::Scale(_) => ActionDescription::new(tr!("Scaled Model")),
+            Self::Rotation(_) => ActionDescription::new(tr!("Rotated Model")),
+            Self::RelativeExposure(_) => ActionDescription::new(tr!("Changed Model Exposure")),
+            Self::Collection(_) => ActionDescription::new(tr!("Changed Model Collection")),
+            Self::Move(..) => ActionDescription::new(tr!("Moved Model")),
         }
     }
 

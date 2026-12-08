@@ -53,7 +53,7 @@ impl GenerateSupports {
 impl Task for GenerateSupports {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Failed to Generate Supports")
+            .poll(app, tr!("Failed to Generate Supports"))
             .into_poll_result(|supports| {
                 if let Some(model) = app.project.model(self.model) {
                     model.supports.replace_auto(&self.preset, supports);
@@ -65,7 +65,7 @@ impl Task for GenerateSupports {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Generating Supports".into(),
+            name: tr!("Generating Supports").into(),
             details: None,
             progress: self.progress.progress(),
         })

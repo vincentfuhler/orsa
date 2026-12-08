@@ -31,18 +31,18 @@ pub fn ui(app: &mut App, ctx: &Context) {
             });
             ui.separator();
 
-            ui.label(DESCRIPTION);
+            ui.label(crate::i18n::tr(DESCRIPTION));
             ui.add_space(5.0);
 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
 
-                ui.label("Source code is available on Github at ");
-                ui.hyperlink_to("@connorslade/mslicer", GITHUB_LINK)
-                    .on_hover_text(GITHUB_LINK);
-                ui.label(" and documentation is available at ");
+                ui.label(tr!("Source code is available on Github at "));
+                ui.hyperlink_to(tr!("@connorslade/mslicer"), GITHUB_LINK)
+                    .on_hover_text(crate::i18n::tr(GITHUB_LINK));
+                ui.label(tr!(" and documentation is available at "));
                 ui.hyperlink_to("mslicer.com", HOMEPAGE_LINK)
-                    .on_hover_text(HOMEPAGE_LINK);
+                    .on_hover_text(crate::i18n::tr(HOMEPAGE_LINK));
                 ui.label(".");
             });
 
@@ -50,20 +50,20 @@ pub fn ui(app: &mut App, ctx: &Context) {
             ui.horizontal(|ui| {
                 let mut check_enabled = app.config.ui.update_check.enabled();
                 if ui
-                    .checkbox(&mut check_enabled, "Check for Updates on Startup")
+                    .checkbox(&mut check_enabled, tr!("Check for Updates on Startup"))
                     .changed()
                 {
                     app.config.ui.update_check.toggle();
                 }
-                ui.label(INFO).on_hover_text(UPDATE_CHECK_TIP);
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(UPDATE_CHECK_TIP));
             });
 
             ui.add_space(5.0);
             button_row(
                 ui,
                 [
-                    ("Continue", &mut || app.config.ui.about = false),
-                    ("Getting Started Guide", &mut || {
+                    (tr!("Continue"), &mut || app.config.ui.about = false),
+                    (tr!("Getting Started Guide"), &mut || {
                         let _ = open::that_detached(GETTING_STARTED_LINK);
                     }),
                 ],

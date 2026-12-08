@@ -14,7 +14,7 @@ pub const DESCRIPTION: &str = "Generates a phonograph record mesh from an audio 
 pub const MESH_GEN_TIP: &str = "The mesh generation mode. A minimal mesh may not slice in other programs or when rotated (excluding yaw).";
 
 pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
-    ui.label(DESCRIPTION);
+    ui.label(crate::i18n::tr(DESCRIPTION));
     ui.add_space(8.0);
 
     let slicing = app.is_slicing();
@@ -22,9 +22,9 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     let audio_loaded = !tool.audio.as_os_str().is_empty();
     ui.horizontal(|ui| {
-        if ui.button("Load Audio").clicked() {
+        if ui.button(tr!("Load Audio")).clicked() {
             app.tasks.add(FileDialog::pick_file(
-                ("Waveform Audio", &["wav"]),
+                (tr!("Waveform Audio"), &["wav"]),
                 |app, path, _tasks| {
                     app.state.tools.phonograph_record.audio = path.to_path_buf();
                 },
@@ -35,7 +35,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
             let name = tool.audio.file_name().unwrap().to_string_lossy();
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.label("Loaded ");
+                ui.label(tr!("Loaded "));
                 ui.label(RichText::new(name).underline())
                     .on_hover_text(tool.audio.to_string_lossy());
                 ui.label(".");
@@ -44,9 +44,9 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     });
 
     ui.add_space(8.0);
-    ui.collapsing("Audio Processing", |ui| {
+    ui.collapsing(tr!("Audio Processing"), |ui| {
         grid("audio").show(ui, |ui| {
-            ui.label("Channels");
+            ui.label(tr!("Channels"));
             ComboBox::from_id_salt("channels")
                 .selected_text(tool.channels.name())
                 .show_ui(ui, |ui| {
@@ -56,7 +56,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
                 });
             ui.end_row();
 
-            ui.label("Equalization");
+            ui.label(tr!("Equalization"));
             ui.horizontal(|ui| {
                 ComboBox::from_id_salt("eq")
                     .selected_text(tool.equalization.name())
@@ -73,43 +73,43 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         });
     });
 
-    ui.collapsing("Disk", |ui| {
+    ui.collapsing(tr!("Disk"), |ui| {
         grid("disk").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Mesh Generation");
-                ui.label(INFO).on_hover_text(MESH_GEN_TIP);
+                ui.label(tr!("Mesh Generation"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(MESH_GEN_TIP));
             });
             ComboBox::from_id_salt("mesh")
-                .selected_text(["Minimal", "Watertight"][tool.watertight as usize])
+                .selected_text([tr!("Minimal"), tr!("Watertight")][tool.watertight as usize])
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut tool.watertight, false, "Minimal");
-                    ui.selectable_value(&mut tool.watertight, true, "Watertight");
+                    ui.selectable_value(&mut tool.watertight, false, tr!("Minimal"));
+                    ui.selectable_value(&mut tool.watertight, true, tr!("Watertight"));
                 });
             ui.end_row();
 
-            ui.label("Outer Radius");
+            ui.label(tr!("Outer Radius"));
             DragValue::new(tool.outer_radius.raw_mut())
-                .suffix(" mm")
+                .suffix(tr!(" mm"))
                 .ui(ui);
             ui.end_row();
 
-            ui.label("Inner Radius");
+            ui.label(tr!("Inner Radius"));
             DragValue::new(tool.inner_radius.raw_mut())
-                .suffix(" mm")
+                .suffix(tr!(" mm"))
                 .ui(ui);
             ui.end_row();
 
             // todo: make a dropdown
-            ui.label("Hole Radius");
+            ui.label(tr!("Hole Radius"));
             DragValue::new(tool.hole_radius.raw_mut())
-                .suffix(" mm")
+                .suffix(tr!(" mm"))
                 .ui(ui);
             ui.end_row();
 
-            ui.label("Thickness");
+            ui.label(tr!("Thickness"));
             ui.horizontal(|ui| {
                 DragValue::new(tool.thickness.raw_mut())
-                    .suffix(" mm")
+                    .suffix(tr!(" mm"))
                     .ui(ui);
                 ui.take_available_width();
             });
@@ -117,9 +117,9 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         });
     });
 
-    ui.collapsing("Groove", |ui| {
+    ui.collapsing(tr!("Groove"), |ui| {
         grid("groove").show(ui, |ui| {
-            ui.label("Pitch");
+            ui.label(tr!("Pitch"));
             ui.horizontal(|ui| {
                 tool.pitch.with::<Micrometer, _>(|x| {
                     DragValue::new(x).suffix(" μm").ui(ui);
@@ -128,26 +128,26 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
             });
             ui.end_row();
 
-            ui.label("Width");
+            ui.label(tr!("Width"));
             tool.width.with::<Micrometer, _>(|x| {
                 DragValue::new(x).suffix(" μm").ui(ui);
             });
             ui.end_row();
 
-            ui.label("Modulation");
+            ui.label(tr!("Modulation"));
             tool.modulation.with::<Micrometer, _>(|x| {
                 DragValue::new(x).suffix(" μm").ui(ui);
             });
             ui.end_row();
 
-            ui.label("Resolution");
+            ui.label(tr!("Resolution"));
             DragValue::new(&mut tool.groove_resolution)
-                .suffix(" Hz")
+                .suffix(tr!(" Hz"))
                 .ui(ui);
             ui.end_row();
 
-            ui.label("Playback Speed");
-            DragValue::new(&mut tool.rpm).suffix(" RPM").ui(ui);
+            ui.label(tr!("Playback Speed"));
+            DragValue::new(&mut tool.rpm).suffix(tr!(" RPM")).ui(ui);
             ui.end_row();
         });
     });
@@ -156,9 +156,9 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     // todo: make this a component
     ui.vertical_centered(|ui| {
-        let button = Button::new("Generate").min_size(vec2(ui.available_width(), 0.0));
+        let button = Button::new(tr!("Generate")).min_size(vec2(ui.available_width(), 0.0));
         if ui.add_enabled(!slicing && audio_loaded, button).clicked() {
-            mesh_generator_tool!(app, tool, "Record");
+            mesh_generator_tool!(app, tool, tr!("Record"));
         }
     });
 

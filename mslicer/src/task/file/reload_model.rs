@@ -24,7 +24,7 @@ pub struct ReloadModel {
 
 impl ReloadModel {
     pub fn new(model: ModelId, name: String, path: PathBuf) -> Self {
-        let ext = (path.extension().context("Unspecified file type").unwrap()).to_string_lossy();
+        let ext = (path.extension().context(tr!("Unspecified file type")).unwrap()).to_string_lossy();
         let format = Format::from_extension(&ext).unwrap();
 
         let file = File::open(&path).unwrap();
@@ -47,7 +47,7 @@ impl ReloadModel {
 
 impl Task for ReloadModel {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
-        (self.handle.poll(app, "Failed to Load Model")).into_poll_result(|mesh| {
+        (self.handle.poll(app, tr!("Failed to Load Model"))).into_poll_result(|mesh| {
             info!(
                 "Reloaded model `{}` with {} faces",
                 self.name,
@@ -67,7 +67,7 @@ impl Task for ReloadModel {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Reloading Model".into(),
+            name: tr!("Reloading Model").into(),
             details: Some(format!("Loading `{}`", self.name)),
             progress: self.progress.progress(),
         })

@@ -20,10 +20,10 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
 
-        ui.label(DESCRIPTION);
-        ui.label(" See the ");
-        ui.hyperlink_to("PCB Photolighography", DOCS_PAGE);
-        ui.label(" docs for more info information.");
+        ui.label(crate::i18n::tr(DESCRIPTION));
+        ui.label(tr!(" See the "));
+        ui.hyperlink_to(tr!("PCB Photolighography"), DOCS_PAGE);
+        ui.label(tr!(" docs for more info information."));
     });
     ui.add_space(8.0);
 
@@ -31,9 +31,9 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     let tool = &mut app.state.tools.printed_circuit_board;
 
     ui.horizontal(|ui| {
-        if ui.button("Load Gerbers").clicked() {
+        if ui.button(tr!("Load Gerbers")).clicked() {
             app.tasks.add(MultiFileDialog::pick_files(
-                ("Gerber", &["gbr"]),
+                (tr!("Gerber"), &["gbr"]),
                 |app, paths, _tasks| {
                     (paths.iter()).for_each(|path| app.state.tools.printed_circuit_board.load(path))
                 },
@@ -41,10 +41,10 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         }
 
         ui.add_enabled_ui(!tool.layers.is_empty(), |ui| {
-            if ui.button("Export SVG").clicked() {
+            if ui.button(tr!("Export SVG")).clicked() {
                 let svg = tool.svg();
                 app.tasks.add(FileDialog::save_file(
-                    ("SVG", &["svg"]),
+                    (tr!("SVG"), &["svg"]),
                     move |_app, path, _tasks| {
                         File::create(path.with_extension("svg"))
                             .unwrap()
@@ -70,13 +70,13 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
             .header(16.0, |mut row| {
                 row.col(|_| {});
                 row.col(|ui| {
-                    ui.label(EYE).on_hover_text("Layer visible");
+                    ui.label(crate::i18n::tr(EYE)).on_hover_text(tr!("Layer visible"));
                 });
                 row.col(|ui| {
-                    ui.label(BOUNDING_BOX).on_hover_text("Part of bounding box");
+                    ui.label(crate::i18n::tr(BOUNDING_BOX)).on_hover_text(tr!("Part of bounding box"));
                 });
 
-                for label in ["Layer", "Project"] {
+                for label in [tr!("Layer"), tr!("Project")] {
                     row.col(|ui| {
                         ui.label(label);
                     });
@@ -88,7 +88,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
                     body.row(16.0, |mut row| {
                         row.col(|ui| {
                             ui.style_mut().visuals.button_frame = false;
-                            ui.button(TRASH).clicked().then(|| delete = Some(i));
+                            ui.button(crate::i18n::tr(TRASH)).clicked().then(|| delete = Some(i));
                         });
 
                         row.col(|ui| {
@@ -118,7 +118,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     ui.add_space(8.0);
     grid("").show(ui, |ui| {
-        ui.label("Exposure");
+        ui.label(tr!("Exposure"));
         ui.horizontal(|ui| {
             DragValue::new(tool.exposure_time.raw_mut())
                 .suffix(" s")
@@ -129,20 +129,20 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         });
         ui.end_row();
 
-        ui.label("Alignment");
+        ui.label(tr!("Alignment"));
         alignment(ui, &mut tool.alignment);
         ui.end_row();
 
-        ui.label("Photoresist");
+        ui.label(tr!("Photoresist"));
         ComboBox::from_id_salt("photoresist")
-            .selected_text(if tool.invert { "Positive" } else { "Negative" })
+            .selected_text(if tool.invert { tr!("Positive") } else { tr!("Negative") })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut tool.invert, false, "Negative");
-                ui.selectable_value(&mut tool.invert, true, "Positive");
+                ui.selectable_value(&mut tool.invert, false, tr!("Negative"));
+                ui.selectable_value(&mut tool.invert, true, tr!("Positive"));
             });
         ui.end_row();
 
-        ui.label("Circle Error");
+        ui.label(tr!("Circle Error"));
         tool.max_circle_error.with::<Micrometer, _>(|x| {
             DragValue::new(x)
                 .suffix(" μm")
@@ -154,13 +154,13 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     });
 
     ui.add_space(8.0);
-    ui.collapsing("Offset", |ui| {
-        ui.label("All offset distances are in millimeters.");
+    ui.collapsing(tr!("Offset"), |ui| {
+        ui.label(tr!("All offset distances are in millimeters."));
 
         grid("").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Pre Offset");
-                ui.label(INFO).on_hover_text("Applied before flip");
+                ui.label(tr!("Pre Offset"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(tr!("Applied before flip"));
             });
             ui.horizontal(|ui| {
                 ui.add(DragValue::new(tool.pre_offset.x.raw_mut()).speed(0.1));
@@ -170,8 +170,8 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
             ui.end_row();
 
             ui.horizontal(|ui| {
-                ui.label("Post Offset");
-                ui.label(INFO).on_hover_text("Applied after flip");
+                ui.label(tr!("Post Offset"));
+                ui.label(crate::i18n::tr(INFO)).on_hover_text(tr!("Applied after flip"));
             });
             ui.horizontal(|ui| {
                 ui.add(DragValue::new(tool.post_offset.x.raw_mut()).speed(0.1));
@@ -185,19 +185,19 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         ui.checkbox(&mut tool.flip.enabled, "");
-        ui.collapsing("Flip", |ui| {
+        ui.collapsing(tr!("Flip"), |ui| {
             grid("").show(ui, |ui| {
-                ui.label("Angle");
+                ui.label(tr!("Angle"));
                 DragValue::new(&mut tool.flip.angle).suffix("°").ui(ui);
                 ui.end_row();
 
-                ui.label("Offset");
+                ui.label(tr!("Offset"));
                 DragValue::new(tool.flip.offset.raw_mut())
-                    .suffix(" mm")
+                    .suffix(tr!(" mm"))
                     .ui(ui);
                 ui.end_row();
 
-                ui.label("Alignment");
+                ui.label(tr!("Alignment"));
                 ui.horizontal(|ui| {
                     alignment(ui, &mut tool.flip.alignment);
                     ui.take_available_width();
@@ -209,7 +209,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     ui.add_space(8.0);
     ui.vertical_centered(|ui| {
-        let button = Button::new("Generate").min_size(vec2(ui.available_width(), 0.0));
+        let button = Button::new(tr!("Generate")).min_size(vec2(ui.available_width(), 0.0));
         if ui
             .add_enabled(!slicing && !tool.layers.is_empty(), button)
             .clicked()
@@ -232,5 +232,5 @@ fn alignment(ui: &mut Ui, value: &mut Alignment) {
 }
 
 fn or_unknown(val: &Option<String>) -> &str {
-    val.as_ref().map(|x| x.as_str()).unwrap_or("Unknown")
+    val.as_ref().map(|x| x.as_str()).unwrap_or(tr!("Unknown"))
 }

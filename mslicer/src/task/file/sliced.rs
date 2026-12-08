@@ -48,13 +48,13 @@ impl SaveSliced {
 impl Task for SaveSliced {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Failed to Write Slice Result")
+            .poll(app, tr!("Failed to Write Slice Result"))
             .into_poll_result(|_| PollResult::complete())
     }
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Writing Slice Result".into(),
+            name: tr!("Writing Slice Result").into(),
             details: Some(format!("Saving to {}", self.file_name)),
             progress: self.progress.progress(),
         })
@@ -100,7 +100,7 @@ impl LoadSliced {
 impl Task for LoadSliced {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Failed to Load Sliced File")
+            .poll(app, tr!("Failed to Load Sliced File"))
             .into_poll_result(|(config, layers, image)| {
                 app.config.ui.recents.add_recent(mem::take(&mut self.path));
 
@@ -118,7 +118,7 @@ impl Task for LoadSliced {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Load Sliced".into(),
+            name: tr!("Load Sliced").into(),
             details: (self.path.file_name())
                 .map(|name| format!("Loading {}", name.to_string_lossy())),
             progress: self.progress.progress(),

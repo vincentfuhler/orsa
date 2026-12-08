@@ -43,7 +43,7 @@ impl FlipWinding {
 impl Task for FlipWinding {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Failed to Flip Winding Order")
+            .poll(app, tr!("Failed to Flip Winding Order"))
             .into_poll_result(|mesh| {
                 let platform = app.project.slice_config.platform_size;
                 let Some(model) = app.project.model(self.model) else {
@@ -57,7 +57,7 @@ impl Task for FlipWinding {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Flipping Winding Order".into(),
+            name: tr!("Flipping Winding Order").into(),
             details: None,
             progress: self.progress.progress(),
         })

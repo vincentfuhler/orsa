@@ -8,7 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use const_format::concatcp;
 use egui::{
     Align, Align2, Button, CollapsingHeader, Color32, ComboBox, Context, CursorIcon, DragValue,
     FontId, FontSelection, Frame, Grid, Id, Image, ImageSource, Layout, ProgressBar, Rect,
@@ -96,7 +95,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                         .replace("{layers}", &layers.to_string())
                         .replace("{s}", if layers == 1 { "" } else { "s" });
                     app.popup
-                        .open(Popup::simple("Slicing Defects", PopupIcon::Warning, body));
+                        .open(Popup::simple(tr!("Slicing Defects"), PopupIcon::Warning, body));
                 }
 
                 let layers = result.inner.layers();
@@ -109,7 +108,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(format!(
                         "{} completed in ",
-                        ["Loading", "Slicing"][result.sliced as usize],
+                        [tr!("Loading"), tr!("Slicing")][result.sliced as usize],
                     ));
                     ui.label(RichText::new(result.completion()).underline())
                         .on_hover_cursor(CursorIcon::Default)
@@ -134,11 +133,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                         let enabled =
                             app.remote_print.is_initialized() && format == SliceMode::Raster;
                         ui.add_enabled_ui(enabled, |ui| {
-                            ui.menu_button(concatcp!(PAPER_PLANE_TILT, " Send to Printer"), |ui| {
+                            ui.menu_button(cat!(PAPER_PLANE_TILT, tr!(" Send to Printer")), |ui| {
                                 ui.set_width(150.0);
 
                                 let clients = app.remote_print.clients();
-                                (clients.is_empty()).then(|| ui.label("No printers connected."));
+                                (clients.is_empty()).then(|| ui.label(tr!("No printers connected.")));
 
                                 for client in clients.iter() {
                                     let mut layout_job = LayoutJob::default();
@@ -179,7 +178,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
                         match result.config.mode {
                             SliceMode::Raster => {
-                                ui.menu_button(concatcp!(FLOPPY_DISK_BACK, " Save"), |ui| {
+                                ui.menu_button(cat!(FLOPPY_DISK_BACK, tr!(" Save")), |ui| {
                                     ui.set_width(150.0);
                                     for format in RasterFormat::ALL {
                                         let disabled = result.variable_layer_thickness.is_some()
@@ -203,7 +202,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                                 });
                             }
                             SliceMode::Vector => {
-                                if ui.button(concatcp!(FLOPPY_DISK_BACK, " Save")).clicked() {
+                                if ui.button(cat!(FLOPPY_DISK_BACK, tr!(" Save"))).clicked() {
                                     app.tasks.add(save_file(
                                         result.config.clone(),
                                         slice_operation.preview(),
@@ -214,15 +213,15 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                             }
                         }
 
-                        discard = ui.button(concatcp!(TRASH, " Unload")).clicked();
+                        discard = ui.button(cat!(TRASH, tr!(" Unload"))).clicked();
 
                         if let GenericSliceResult::Raster(raster) = &mut result.inner {
                             ui.separator();
 
                             ui.add_enabled_ui(!raster.detected_islands, |ui| {
                                 if ui
-                                    .button(concatcp!(CROSSHAIR, " Detect Islands"))
-                                    .on_hover_text(DETECT_ISLANDS_DESC)
+                                    .button(cat!(CROSSHAIR, tr!(" Detect Islands")))
+                                    .on_hover_text(crate::i18n::tr(DETECT_ISLANDS_DESC))
                                     .clicked()
                                 {
                                     raster.detected_islands = true;
@@ -237,11 +236,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
                             let widgets = ui.visuals().widgets.clone();
                             ui.menu_button(
-                                concatcp!(CUBE_TRANSPARENT, " Reconstruct Mesh"),
+                                cat!(CUBE_TRANSPARENT, tr!(" Reconstruct Mesh")),
                                 |ui| {
                                     ui.visuals_mut().widgets = widgets;
                                     ui.horizontal(|ui| {
-                                        ui.label("Subsample");
+                                        ui.label(tr!("Subsample"));
                                         DragValue::new(&mut *app.state.reconstruct_subsample)
                                             .suffix("×")
                                             .ui(ui);
@@ -295,11 +294,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                                     format!("{:0>layer_digits$}/{}", n, state.layer_count.0)
                                 })
                                 .ui(ui);
-                            state.preview_layer += ui.button(CARET_UP).clicked() as usize;
-                            state.preview_layer -= ui.button(CARET_DOWN).clicked() as usize;
+                            state.preview_layer += ui.button(crate::i18n::tr(CARET_UP)).clicked() as usize;
+                            state.preview_layer -= ui.button(crate::i18n::tr(CARET_DOWN)).clicked() as usize;
 
                             ui.separator();
-                            if ui.button(concatcp!(CORNERS_IN, " Reset View")).clicked() {
+                            if ui.button(cat!(CORNERS_IN, tr!(" Reset View"))).clicked() {
                                 state.preview_offset = Vector2::zeros();
                                 state.preview_scale = 1.0;
                             }
@@ -344,7 +343,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 }
                 GenericSliceResult::Vector(_) => {
                     ui.add_space(8.0);
-                    ui.label("Vector formats don't yet support previews…");
+                    ui.label(tr!("Vector formats don't yet support previews…"));
                 }
             }
         } else {
@@ -352,14 +351,14 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 .num_columns(2)
                 .striped(true)
                 .show(ui, |ui| {
-                    ui.label("Slicing");
+                    ui.label(tr!("Slicing"));
                     ui.add(ProgressBar::new(progress.progress()).show_percentage());
                     ui.end_row();
 
                     let post_process = &slice_operation.post_processing_progress;
                     for i in 0..post_process.count() {
                         let progress = post_process[i].progress();
-                        let name = ["Variable Layer Heights", "Elephant Foot Fixer"][i];
+                        let name = [tr!("Variable Layer Heights"), tr!("Elephant Foot Fixer")][i];
                         if progress > 0.0 {
                             ui.label(name);
                             ui.add(ProgressBar::new(progress).show_percentage());
@@ -370,11 +369,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         }
     } else {
         ui.horizontal_wrapped(|ui| {
-            ui.label("You can start a slice operation by pressing the");
-            ui.code("Slice");
-            ui.label("button on the top bar, or with the");
-            ui.code("Ctrl+R");
-            ui.label("keyboard shortcut.");
+            ui.label(tr!("You can start a slice operation by pressing the"));
+            ui.code(tr!("Slice"));
+            ui.label(tr!("button on the top bar, or with the"));
+            ui.code(tr!("Ctrl+R"));
+            ui.label(tr!("keyboard shortcut."));
         });
     }
 
@@ -523,14 +522,14 @@ fn layer_slider(state: &mut UiState, ui: &mut egui::Ui, result: &mut RasterSlice
 }
 
 fn name_popup(mainboard_id: String, data: Arc<Vec<u8>>) -> Popup {
-    Popup::new("Remote Send", move |app, ui| {
+    Popup::new(tr!("Remote Send"), move |app, ui| {
         ui.horizontal(|ui| {
-            ui.label("File Name:");
+            ui.label(tr!("File Name:"));
             ui.text_edit_singleline(&mut app.state.working_filename);
         });
 
         ui.add_space(5.0);
-        ui.label(FILENAME_POPUP_TEXT);
+        ui.label(crate::i18n::tr(FILENAME_POPUP_TEXT));
         ui.add_space(5.0);
 
         let spacing = ui.style().spacing.item_spacing.x;
@@ -544,8 +543,8 @@ fn name_popup(mainboard_id: String, data: Arc<Vec<u8>>) -> Popup {
                 .min_col_width(width)
                 .num_columns(2)
                 .show(ui, |ui| {
-                    close = ui.add(Button::new("Close").min_size(min_size)).clicked();
-                    if ui.add(Button::new("Send").min_size(min_size)).clicked() {
+                    close = ui.add(Button::new(tr!("Close")).min_size(min_size)).clicked();
+                    if ui.add(Button::new(tr!("Send")).min_size(min_size)).clicked() {
                         close = true;
                         let name = mem::take(&mut app.state.working_filename)
                             .replace([' ', '/'], "_")
@@ -591,7 +590,7 @@ fn save_file(
 fn sidebar_button(sliced: &mut SlicedConfig, ui: &mut Ui) {
     let y = ui.spacing().interact_size.y;
     let (rect, mut response) = ui.allocate_exact_size(vec2(y, y), egui::Sense::click());
-    response = response.on_hover_text("Toggle sidebar visibility.");
+    response = response.on_hover_text(tr!("Toggle sidebar visibility."));
     sliced.sidebar ^= response.clicked();
 
     let visuals = ui.style().interact_selectable(&response, sliced.sidebar);
@@ -625,7 +624,7 @@ struct SidebarApp<'a> {
 
 // todo: do smth abt these args sob
 fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp, ui: &mut Ui) {
-    CollapsingHeader::new("Preview Image")
+    CollapsingHeader::new(tr!("Preview Image"))
         .default_open(true)
         .show(ui, |ui| {
             let mut previews = operation.previews.lock();
@@ -634,10 +633,10 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
 
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button(concatcp!(SWAP, " Replace")).clicked() {
+                if ui.button(cat!(SWAP, tr!(" Replace"))).clicked() {
                     let preview_size = app.config.render.preview.size;
                     let task = FileDialog::pick_file(
-                        ("Image", &IMAGE_FORMATS),
+                        (tr!("Image"), &IMAGE_FORMATS),
                         move |app, path, _tasks| {
                             let format = ImageFormat::from_path(path).unwrap();
                             let file = BufReader::new(File::open(path).unwrap());
@@ -656,16 +655,16 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                     app.tasks.add(task);
                 }
 
-                if ui.button(concatcp!(TEXT_AA, " Add Text")).clicked() {
+                if ui.button(cat!(TEXT_AA, tr!(" Add Text"))).clicked() {
                     let mut text = String::default();
                     let mut size = 10.0;
-                    Popup::new("Add Text", move |app, ui| {
+                    Popup::new(tr!("Add Text"), move |app, ui| {
                         grid("text").show(ui, |ui| {
-                            ui.label("Text");
+                            ui.label(tr!("Text"));
                             ui.text_edit_singleline(&mut text);
                             ui.end_row();
 
-                            ui.label("Size");
+                            ui.label(tr!("Size"));
                             ui.horizontal(|ui| {
                                 DragValue::new(&mut size).suffix("%").ui(ui);
                                 ui.take_available_width();
@@ -675,7 +674,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
 
                         let mut close = false;
                         ui.centered_and_justified(|ui| {
-                            if ui.button("Composite").clicked() {
+                            if ui.button(tr!("Composite")).clicked() {
                                 if let Some(slice_operation) = app.slice_operation.as_mut()
                                     && let Some(image) = slice_operation.previews.lock().as_mut()
                                 {
@@ -790,12 +789,12 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
             reset_preview.then(|| previews.take());
         });
 
-    CollapsingHeader::new("Slice Preview")
+    CollapsingHeader::new(tr!("Slice Preview"))
         .default_open(true)
         .show(ui, |ui| {
             let sliced = &mut app.config.sliced;
             grid("slice_preview").show(ui, |ui| {
-                ui.label("Coordinate Space");
+                ui.label(tr!("Coordinate Space"));
                 ComboBox::from_id_salt("coordinate_space")
                     .selected_text(sliced.coordinate_space.name())
                     .show_ui(ui, |ui| {
@@ -805,7 +804,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                     });
                 ui.end_row();
 
-                ui.label("View Direction");
+                ui.label(tr!("View Direction"));
                 ComboBox::from_id_salt("view")
                     .selected_text(sliced.view.name())
                     .show_ui(ui, |ui| {
@@ -815,7 +814,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                     });
                 ui.end_row();
 
-                ui.label("Rotation");
+                ui.label(tr!("Rotation"));
                 ui.horizontal(|ui| {
                     DragValue::new(&mut sliced.rotation)
                         .range(-180.0..=180.0)
@@ -825,12 +824,12 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                     let mut rotate_by =
                         |angle: f32| sliced.rotation = (sliced.rotation + angle) % 360.0 - 180.0;
 
-                    (ui.button(ARROW_CLOCKWISE).clicked()).then(|| rotate_by(270.0));
-                    (ui.button(ARROW_COUNTER_CLOCKWISE).clicked()).then(|| rotate_by(450.0));
+                    (ui.button(crate::i18n::tr(ARROW_CLOCKWISE)).clicked()).then(|| rotate_by(270.0));
+                    (ui.button(crate::i18n::tr(ARROW_COUNTER_CLOCKWISE)).clicked()).then(|| rotate_by(450.0));
                 });
                 ui.end_row();
 
-                ui.label("Anti-Aliasing");
+                ui.label(tr!("Anti-Aliasing"));
                 ui.horizontal(|ui| {
                     DragValue::new(&mut sliced.multisample)
                         .range(1..=64)
@@ -843,12 +842,12 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
         });
 
     ui.add_space(8.0);
-    ui.heading("Exposure");
+    ui.heading(tr!("Exposure"));
 
     let mut exposure_changed = false;
-    ui.collapsing("Config", |ui| {
+    ui.collapsing(tr!("Config"), |ui| {
         grid("exposure").show(ui, |ui| {
-            ui.label("First Layers");
+            ui.label(tr!("First Layers"));
             exposure_changed |= dragger::height(
                 ui,
                 result.config.slice_height,
@@ -856,7 +855,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
             );
             ui.end_row();
 
-            ui.label("Transition Layers");
+            ui.label(tr!("Transition Layers"));
             ui.horizontal(|ui| {
                 exposure_changed |= dragger::height(
                     ui,
@@ -869,11 +868,11 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
         });
     });
 
-    ui.collapsing("Normal Layers", |ui| {
+    ui.collapsing(tr!("Normal Layers"), |ui| {
         exposure_changed |= exposure_config(ui, &mut result.config.exposure_config);
     });
 
-    ui.collapsing("First Layers", |ui| {
+    ui.collapsing(tr!("First Layers"), |ui| {
         exposure_changed |= exposure_config(ui, &mut result.config.first_exposure_config);
     });
 
@@ -892,7 +891,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
     // todo: disabling exposure override leaves exposure config as is.
     let layer = &mut raster.layers[app.state.preview_layer - 1];
     layer.unique_exposure = collapsing_toggle(
-        "Current Layer Override",
+        tr!("Current Layer Override"),
         layer.unique_exposure,
         |ui| {
             ui.add_enabled_ui(layer.unique_exposure, |ui| {
@@ -908,9 +907,9 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
     let layer = &mut raster.layers[app.state.preview_layer - 1];
 
     ui.add_space(8.0);
-    ui.heading("Analysis");
+    ui.heading(tr!("Analysis"));
 
-    CollapsingHeader::new("Resin Usage")
+    CollapsingHeader::new(tr!("Resin Usage"))
         .default_open(true)
         .show(ui, |ui| {
             let volume = raster.volume.get::<Centimeter>(); // cm³ = ml
@@ -919,20 +918,20 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                 .num_columns(3)
                 .spacing([30.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label("Volume");
+                    ui.label(tr!("Volume"));
                     ui.label(format!("{volume:.2} mL",));
                     ui.end_row();
 
-                    ui.label("Mass");
+                    ui.label(tr!("Mass"));
                     ui.label(format!("{:.2} g", volume * app.config.sliced.resin_density));
                     DragValue::new(&mut app.config.sliced.resin_density)
                         .range(0.0..=f32::MAX)
                         .speed(0.1)
-                        .suffix(" g/mL")
+                        .suffix(tr!(" g/mL"))
                         .ui(ui);
                     ui.end_row();
 
-                    ui.label("Cost");
+                    ui.label(tr!("Cost"));
                     let symbol = app.config.sliced.currency.symbol();
                     ui.label(format!(
                         "{}{:.2}",
@@ -965,19 +964,19 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                 });
         });
 
-    CollapsingHeader::new("File Properties")
+    CollapsingHeader::new(tr!("File Properties"))
         .default_open(true)
         .show(ui, |ui| {
             grid("file").show(ui, |ui| {
                 let duration = human_duration(raster.print_time.convert());
-                ui.label("Print Time");
+                ui.label(tr!("Print Time"));
                 ui.horizontal(|ui| {
                     ui.label(duration);
                     ui.take_available_width();
                 });
                 ui.end_row();
 
-                ui.label("Layer Height");
+                ui.label(tr!("Layer Height"));
                 if let Some(range) = result.variable_layer_thickness {
                     let [min, max] = range.map(|x| x.get::<Micrometer>());
                     ui.label(format!("Variable ({min:.0} μm to {max:.0} μm)"));
@@ -989,10 +988,10 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
             });
 
             ui.visuals_mut().collapsing_header_frame = false;
-            ui.collapsing("Printer", |ui| {
+            ui.collapsing(tr!("Printer"), |ui| {
                 grid("file_printer").show(ui, |ui| {
                     let size = result.config.platform_size.map(|x| x.get::<Milimeter>());
-                    ui.label("Size (mm)");
+                    ui.label(tr!("Size (mm)"));
                     ui.horizontal(|ui| {
                         ui.label(format!("{} × {} × {}", size.x, size.y, size.z));
                         ui.take_available_width();
@@ -1000,27 +999,27 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                     ui.end_row();
 
                     let resolution = result.config.platform_resolution;
-                    ui.label("Resolution");
+                    ui.label(tr!("Resolution"));
                     ui.label(format!("{} × {}", resolution.x, resolution.y));
                     ui.end_row();
                 });
             })
         });
 
-    ui.collapsing("Layer Properties", |ui| {
+    ui.collapsing(tr!("Layer Properties"), |ui| {
         grid("layer").show(ui, |ui| {
             let layer_height = layer.height.get::<Milimeter>();
-            ui.label("Layer Height");
+            ui.label(tr!("Layer Height"));
             ui.label(format!("{layer_height:.2} mm"))
                 .on_hover_text(format!("{layer_height} mm"));
             ui.end_row();
 
-            ui.label("Runs");
+            ui.label(tr!("Runs"));
             ui.label(separate_thousands(layer.data.len()));
             ui.end_row();
 
             let memory = (layer.data.len() * mem::size_of::<Run>()) as f32 / 1024.0; // in KiB
-            ui.label("Memory Usage");
+            ui.label(tr!("Memory Usage"));
             ui.horizontal(|ui| {
                 if memory > 1024.0 {
                     ui.label(format!("{:.1} MiB", memory / 1024.0));
@@ -1032,8 +1031,8 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
         });
     });
 
-    ui.collapsing("Surface Area", |ui| {
-        ui.label(SURFACE_AREA_DESC);
+    ui.collapsing(tr!("Surface Area"), |ui| {
+        ui.label(crate::i18n::tr(SURFACE_AREA_DESC));
         ui.add_space(8.0);
 
         Plot::new("surface_area")
@@ -1063,7 +1062,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
             });
     });
 
-    ui.collapsing("Defects", |ui| {
+    ui.collapsing(tr!("Defects"), |ui| {
         let layers = &result.inner.as_raster().unwrap().layers;
         let mut has_defects = false;
 
@@ -1074,7 +1073,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
             .collect::<Vec<_>>();
 
         if has_defects {
-            ui.label(DEFECT_EXPL);
+            ui.label(crate::i18n::tr(DEFECT_EXPL));
             ui.add_space(8.0);
 
             Plot::new("defects")
@@ -1093,7 +1092,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                     );
                 });
         } else {
-            ui.label("No defects detected while slicing.");
+            ui.label(tr!("No defects detected while slicing."));
         }
     });
 }

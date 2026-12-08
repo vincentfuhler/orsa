@@ -62,7 +62,7 @@ impl MeshLoad {
 
 impl Task for MeshLoad {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
-        (self.handle.poll(app, "Failed to Load Model")).into_poll_result(|mesh| {
+        (self.handle.poll(app, tr!("Failed to Load Model"))).into_poll_result(|mesh| {
             info!(
                 "Loaded model `{}` with {} faces",
                 self.name,
@@ -87,7 +87,7 @@ impl Task for MeshLoad {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Loading Model".into(),
+            name: tr!("Loading Model").into(),
             details: Some(format!("Loading `{}`", self.name)),
             progress: self.progress.progress(),
         })
@@ -118,13 +118,13 @@ impl MeshSave {
 impl Task for MeshSave {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Failed to Save Mesh")
+            .poll(app, tr!("Failed to Save Mesh"))
             .into_poll_result(|_| PollResult::complete())
     }
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Saving Mesh".into(),
+            name: tr!("Saving Mesh").into(),
             details: None, // todo: use file name?
             progress: self.progress.progress(),
         })

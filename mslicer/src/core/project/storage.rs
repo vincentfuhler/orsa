@@ -202,7 +202,7 @@ impl Project {
         let version = des.read_u16_be();
         ensure!(
             (2..=VERSION).contains(&version),
-            "Save version not supported."
+            tr!("Save version not supported.")
         );
 
         let notes = if version >= 16 {

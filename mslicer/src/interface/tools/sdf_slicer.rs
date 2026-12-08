@@ -10,7 +10,7 @@ pub const NAME: &str = "SDF Slicer";
 pub const DESCRIPTION: &str = "Slice directly from an analytic signed distance function.";
 
 pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
-    ui.label("Slice SDFs");
+    ui.label(tr!("Slice SDFs"));
     ui.add_space(8.0);
 
     let slicing = app.is_slicing();
@@ -18,7 +18,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     ui.add_space(8.0);
     ui.vertical_centered(|ui| {
-        let button = Button::new("Generate").min_size(vec2(ui.available_width(), 0.0));
+        let button = Button::new(tr!("Generate")).min_size(vec2(ui.available_width(), 0.0));
         if ui.add_enabled(!slicing, button).clicked() {
             generator_tool!(app, tool);
         }

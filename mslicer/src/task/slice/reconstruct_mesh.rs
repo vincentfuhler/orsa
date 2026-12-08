@@ -44,16 +44,16 @@ impl ReconstructMesh {
 impl Task for ReconstructMesh {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
         self.handle
-            .poll(app, "Unexpected Error while Reconstructing Mesh")
+            .poll(app, tr!("Unexpected Error while Reconstructing Mesh"))
             .into_poll_result(|mesh| {
                 PollResult::complete()
-                    .with_task(MeshLoad::complete("Reconstructed Model".into(), mesh))
+                    .with_task(MeshLoad::complete(tr!("Reconstructed Model").into(), mesh))
             })
     }
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: "Reconstructing Mesh".into(),
+            name: tr!("Reconstructing Mesh").into(),
             details: None,
             progress: self.progress.progress(),
         })
@@ -65,8 +65,8 @@ impl ReconstructionMode {
 
     pub fn name(&self) -> &str {
         match self {
-            ReconstructionMode::MarchingCubes => "Marching Cubes",
-            ReconstructionMode::GreedyRLE => "Greedy Meshing",
+            ReconstructionMode::MarchingCubes => tr!("Marching Cubes"),
+            ReconstructionMode::GreedyRLE => tr!("Greedy Meshing"),
         }
     }
 }

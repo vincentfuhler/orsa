@@ -56,33 +56,33 @@ macro_rules! keybinds {
 const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 keybinds![
-    (pointer, Pointer, "Pointer") => (Modifiers::NONE, Key::Num1),
-    (support, Support, "Support") => (Modifiers::NONE, Key::Num2),
-    (orient, Orient, "Orient") => (Modifiers::NONE, Key::Num3),
+    (pointer, Pointer, tr!("Pointer")) => (Modifiers::NONE, Key::Num1),
+    (support, Support, tr!("Support")) => (Modifiers::NONE, Key::Num2),
+    (orient, Orient, tr!("Orient")) => (Modifiers::NONE, Key::Num3),
 
-    (delete, Delete, "Delete") => (Modifiers::NONE, Key::D),
-    (collect, Collect, "Collect") => (Modifiers::NONE, Key::G),
-    (duplicate, Duplicate, "Duplicate") => (Modifiers::NONE, Key::C),
-    (rename, Rename, "Rename") => (Modifiers::NONE, Key::R),
-    (hide, Hide, "Hide") => (Modifiers::NONE, Key::H),
-    (select, Select, "Select") => (Modifiers::NONE, Key::S),
-    (align, Align, "Align") => (Modifiers::NONE, Key::A),
-    (split, Split, "Split") => (Modifiers::NONE, Key::F),
+    (delete, Delete, tr!("Delete")) => (Modifiers::NONE, Key::D),
+    (collect, Collect, tr!("Collect")) => (Modifiers::NONE, Key::G),
+    (duplicate, Duplicate, tr!("Duplicate")) => (Modifiers::NONE, Key::C),
+    (rename, Rename, tr!("Rename")) => (Modifiers::NONE, Key::R),
+    (hide, Hide, tr!("Hide")) => (Modifiers::NONE, Key::H),
+    (select, Select, tr!("Select")) => (Modifiers::NONE, Key::S),
+    (align, Align, tr!("Align")) => (Modifiers::NONE, Key::A),
+    (split, Split, tr!("Split")) => (Modifiers::NONE, Key::F),
 
-    (import_model, ImportModel, "Import Model") => (Modifiers::COMMAND, Key::I),
-    (import_sliced, ImportSliced, "Import Sliced") => (COMMAND_SHIFT, Key::I),
-    (load_teapot, LoadTeapot, "Load Teapot") => (Modifiers::COMMAND, Key::T),
-    (save_project, SaveProject, "Save Project") => (Modifiers::COMMAND, Key::S),
-    (save_as_project, SaveAsProject, "Save As Project") => (COMMAND_SHIFT, Key::S),
-    (new_project, NewProject, "New Project") => (Modifiers::COMMAND, Key::N),
-    (load_project, LoadProject, "Load Project") => (Modifiers::COMMAND, Key::O),
-    (quit, Quit, "Quit") => (Modifiers::COMMAND, Key::Q),
-    (slice, Slice, "Slice") => (Modifiers::COMMAND, Key::R),
-    (undo, Undo, "Undo") => (Modifiers::COMMAND, Key::Z),
-    (redo, Redo, "Redo") => (Modifiers::COMMAND, Key::Y),
-    (layout, Layout, "Layout") => (Modifiers::COMMAND, Key::L),
-    (select_all, SelectAll, "Select All") => (Modifiers::COMMAND, Key::A),
-    (select_none, SelectNone, "Select None") => (COMMAND_SHIFT, Key::D)
+    (import_model, ImportModel, tr!("Import Model")) => (Modifiers::COMMAND, Key::I),
+    (import_sliced, ImportSliced, tr!("Import Sliced")) => (COMMAND_SHIFT, Key::I),
+    (load_teapot, LoadTeapot, tr!("Load Teapot")) => (Modifiers::COMMAND, Key::T),
+    (save_project, SaveProject, tr!("Save Project")) => (Modifiers::COMMAND, Key::S),
+    (save_as_project, SaveAsProject, tr!("Save As Project")) => (COMMAND_SHIFT, Key::S),
+    (new_project, NewProject, tr!("New Project")) => (Modifiers::COMMAND, Key::N),
+    (load_project, LoadProject, tr!("Load Project")) => (Modifiers::COMMAND, Key::O),
+    (quit, Quit, tr!("Quit")) => (Modifiers::COMMAND, Key::Q),
+    (slice, Slice, tr!("Slice")) => (Modifiers::COMMAND, Key::R),
+    (undo, Undo, tr!("Undo")) => (Modifiers::COMMAND, Key::Z),
+    (redo, Redo, tr!("Redo")) => (Modifiers::COMMAND, Key::Y),
+    (layout, Layout, tr!("Layout")) => (Modifiers::COMMAND, Key::L),
+    (select_all, SelectAll, tr!("Select All")) => (Modifiers::COMMAND, Key::A),
+    (select_none, SelectNone, tr!("Select None")) => (COMMAND_SHIFT, Key::D)
 ];
 
 impl Keybinds {
@@ -149,11 +149,11 @@ impl Keybinds {
     pub fn ui(&mut self, ui: &mut Ui) {
         use Keybind::*;
 
-        self.shortcut_section(ui, "General", &[ImportModel, ImportSliced,
+        self.shortcut_section(ui, tr!("General"), &[ImportModel, ImportSliced,
             LoadTeapot, SaveProject, SaveAsProject, NewProject, LoadProject,
             Quit, Slice, Undo, Redo, Layout, SelectAll, SelectNone]);
-        self.shortcut_section(ui, "Tools", &[Pointer, Support, Orient]);
-        self.shortcut_section(ui, "Selection", &[Delete, Collect, Duplicate,
+        self.shortcut_section(ui, tr!("Tools"), &[Pointer, Support, Orient]);
+        self.shortcut_section(ui, tr!("Selection"), &[Delete, Collect, Duplicate,
             Rename, Hide, Select, Align, Split]);
     }
 }

@@ -69,7 +69,7 @@ pub fn handle(app: &mut App, ctx: &Context) {
 
 fn import_model(app: &mut App, _ctx: &Context) {
     app.tasks.add(MultiFileDialog::pick_files(
-        ("Mesh", &["stl", "obj"]),
+        (tr!("Mesh"), &["stl", "obj"]),
         |_app, paths, tasks| {
             for path in paths {
                 let name = path.file_name().unwrap().to_str().unwrap().to_string();
@@ -85,7 +85,7 @@ fn import_model(app: &mut App, _ctx: &Context) {
 
 fn load_sliced(app: &mut App, _ctx: &Context) {
     app.tasks.add(FileDialog::pick_file(
-        ("Sliced Model", &["goo", "ctb", "nanodlp"]),
+        (tr!("Sliced Model"), &["goo", "ctb", "nanodlp"]),
         |_app, file, tasks| tasks.push(Box::new(LoadSliced::new(file.to_path_buf()))),
     ));
 }
@@ -98,7 +98,7 @@ fn import_teapot(app: &mut App, _ctx: &Context) {
         )
     };
     app.tasks
-        .add(MeshLoad::complete("Utah Teapot".into(), mesh));
+        .add(MeshLoad::complete(tr!("Utah Teapot").into(), mesh));
 }
 
 fn new(app: &mut App, _ctx: &Context) {
