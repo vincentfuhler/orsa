@@ -366,6 +366,25 @@ fn tools_tab(app: &mut App, ui: &mut Ui) {
         };
     }
 
+    group(ui, tr!("Assistant"), |ui| {
+        let on = app.config.ui.assistant;
+        large(ui, icon!("claude"), if on { tr!("Assistant on") } else { tr!("Assistant off") }, true, on)
+            .on_hover_text(tr!("Switches the AI assistant (Claude with mslicer-ai) on or off. When off, its buttons are hidden everywhere except here and it can no longer change the scene."))
+            .clicked()
+            .then(|| app.config.ui.assistant = !on);
+        ui.vertical(|ui| {
+            let weak = ui.visuals().weak_text_color();
+            let (line1, line2) = match &app.live {
+                None => (tr!("Live channel inactive").to_owned(), tr!("Start mslicer with --live").to_owned()),
+                Some(live) if !on => (tr!("Commands are rejected").to_owned(), format!("{} {}", tr!("Port"), live.port())),
+                Some(live) if live.connected() => (tr!("Connected").to_owned(), format!("{} {}", tr!("Port"), live.port())),
+                Some(live) => (tr!("Waiting for connection").to_owned(), format!("{} {}", tr!("Port"), live.port())),
+            };
+            ui.label(RichText::new(line1).size(12.5));
+            ui.label(RichText::new(line2).size(11.5).color(weak));
+        });
+    });
+
     group(ui, tr!("Calibrate"), |ui| {
         tool_large!(ui, icon!("test"), exposure_test);
         ui.vertical(|ui| {
@@ -604,6 +623,9 @@ fn group(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 fn assistant(ui: &mut Ui, icon: ImageSource<'static>, label: &str) {
+    if !crate::system::live::assistant_enabled() {
+        return; // ausgeschaltet: nur unter Werkzeuge sichtbar
+    }
     group(ui, tr!("Assistant"), |ui| {
         large(ui, icon, label, false, false).on_disabled_hover_text(tr(ASSISTANT_HINT));
     });

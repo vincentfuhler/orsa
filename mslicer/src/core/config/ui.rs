@@ -22,6 +22,9 @@ pub struct UiConfig {
     pub theme: Theme,
     /// mslicer-ai: Oberflächensprache
     pub language: crate::i18n::Language,
+    /// mslicer-ai: Assistent (KI) ein/aus. Aus = überall ausgeblendet außer unter Werkzeuge,
+    /// und der Live-Kanal nimmt keine Befehle an.
+    pub assistant: bool,
     pub history_max_mesh_size: u32, // in MiB
     pub quick_layout_spacing: Milimeters,
     pub hover_overlay: bool,
@@ -177,6 +180,7 @@ impl Default for UiConfig {
 
             theme: Theme::Dark,
             language: crate::i18n::Language::German,
+            assistant: true,
             history_max_mesh_size: 20,
             quick_layout_spacing: Milimeters::new(2.0),
             hover_overlay: true,

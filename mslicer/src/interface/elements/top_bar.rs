@@ -153,6 +153,9 @@ fn history_buttons(app: &mut App, ui: &mut Ui, ctx: &Context) {
 }
 
 fn assistant_status(app: &App, ui: &mut Ui) {
+    if !app.config.ui.assistant {
+        return;
+    }
     let Some(live) = &app.live else { return };
     let (text, color) = if live.connected() {
         (tr!("Assistant connected"), ui.visuals().text_color())

@@ -47,6 +47,13 @@ use crate::{
 };
 
 pub const DEFAULT_PORT: u16 = 47830;
+
+/// Spiegel von `UiConfig::assistant`, damit auch der Listener-Thread ihn sieht.
+static ASSISTANT_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn assistant_enabled() -> bool {
+    ASSISTANT_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
 const LOG_LINES: usize = 12;
 
 #[derive(Deserialize)]
@@ -139,6 +146,10 @@ impl Live {
         self.connected
     }
 
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     fn push_log(&mut self, text: impl Into<String>) {
         self.log.push(format!("{} {}", now(), text.into()));
         let excess = self.log.len().saturating_sub(LOG_LINES);
@@ -176,6 +187,10 @@ fn serve(stream: TcpStream, tx: &Sender<Message>) -> Result<()> {
 }
 
 fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
+    anyhow::ensure!(
+        assistant_enabled(),
+        "assistant is switched off in mslicer (Tools > Assistant)"
+    );
     let cmd: Command = serde_json::from_str(line).context("invalid command")?;
     let msg = match cmd {
         Command::Scene {
@@ -210,6 +225,7 @@ fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
 
 /// Pro Frame aus `App::update` aufrufen.
 pub fn process(app: &mut App, ctx: &Context) {
+    ASSISTANT_ENABLED.store(app.config.ui.assistant, std::sync::atomic::Ordering::Relaxed);
     let Some(live) = app.live.as_mut() else {
         return;
     };
@@ -270,7 +286,9 @@ pub fn process(app: &mut App, ctx: &Context) {
         }
     }
 
-    window(app, ctx);
+    if app.config.ui.assistant {
+        window(app, ctx);
+    }
 }
 
 fn remove_live_models(app: &mut App) {
