@@ -818,11 +818,11 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
     });
 
     ui.collapsing(tr!("Normal Layers"), |ui| {
-        exposure_changed |= exposure_config(ui, &mut result.config.exposure_config);
+        exposure_changed |= exposure_config(ui, &mut result.config.exposure_config, true);
     });
 
     ui.collapsing(tr!("First Layers"), |ui| {
-        exposure_changed |= exposure_config(ui, &mut result.config.first_exposure_config);
+        exposure_changed |= exposure_config(ui, &mut result.config.first_exposure_config, true);
     });
 
     let raster = result.inner.as_raster_mut().unwrap();
@@ -844,7 +844,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
         layer.unique_exposure,
         |ui| {
             ui.add_enabled_ui(layer.unique_exposure, |ui| {
-                exposure_changed |= exposure_config(ui, &mut layer.exposure);
+                exposure_changed |= exposure_config(ui, &mut layer.exposure, true);
             });
         },
         true,

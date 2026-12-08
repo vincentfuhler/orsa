@@ -53,7 +53,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     let slice_config = &mut app.project.slice_config;
     ui.add_space(8.0);
     ui.collapsing(tr!("Layer Exposure"), |ui| {
-        let editing = exposure_config(ui, &mut slice_config.exposure_config);
+        let editing = exposure_config(ui, &mut slice_config.exposure_config, false);
         history_tracked_value(
             (editing, ui, &mut app.history),
             ("normal_exposure", || {
@@ -63,7 +63,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     });
 
     ui.collapsing(tr!("Bottom Exposure"), |ui| {
-        let editing = exposure_config(ui, &mut slice_config.first_exposure_config);
+        let editing = exposure_config(ui, &mut slice_config.first_exposure_config, false);
         history_tracked_value(
             (editing, ui, &mut app.history),
             ("first_exposure", || {
@@ -189,7 +189,9 @@ fn preset_hover(ui: &mut Ui, preset: &Printer) {
 }
 
 // todo: visually merge lift/retract settings (ARROW_LINE_UP / DOWN)
-pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig) -> bool {
+/// `with_time`: Belichtungszeit mit anzeigen (Slice-Ergebnis, Einzelschichten). Im Projekt steht
+/// sie im Menüband (Slicen › Belichtung).
+pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig, with_time: bool) -> bool {
     let mut editing = false;
     TableBuilder::new(ui)
         .striped(true)
@@ -198,12 +200,20 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig) -> bool {
         .column(Column::auto())
         .column(Column::remainder())
         .header(16.0, |mut row| {
-            // mslicer-ai: die Belichtungszeit steht im Menüband (Slicen › Belichtung).
             row.col(|ui| {
-                ui.label(tr!("Power"));
+                ui.label(if with_time { tr!("Exposure") } else { tr!("Power") });
             });
 
-            row.col(|_ui| {});
+            row.col(|ui| {
+                if with_time {
+                    DragValue::new(config.exposure_time.raw_mut())
+                        .suffix(" s")
+                        .speed(0.1)
+                        .range(0.0..=f32::MAX)
+                        .ui(ui)
+                        .being_edited(&mut editing);
+                }
+            });
 
             row.col(|ui| {
                 ui.label("@");
@@ -711,7 +721,6 @@ pub fn transition_tip() -> &'static str {
     crate::i18n::tr(TRANSITION_LAYER_TIP)
 }
 
-/// mslicer-ai: Nachbearbeitungs-Schalter für das Menüband (Parameter im Seitenbereich).
 /// mslicer-ai: Belichtungszeiten für das Menüband (Slicen › Belichtung).
 pub fn exposure_time_field(app: &mut App, ui: &mut Ui, bottom: bool) {
     let cfg = &mut app.project.slice_config;
@@ -748,6 +757,7 @@ pub(crate) fn exposure_curve(app: &mut PopupApp, ui: &mut Ui) -> bool {
     false
 }
 
+/// mslicer-ai: Nachbearbeitungs-Schalter für das Menüband (Parameter im Seitenbereich).
 pub fn post_toggles(app: &mut App, ui: &mut Ui) {
     let post = &mut app.project.post_processing;
 
