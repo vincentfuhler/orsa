@@ -565,7 +565,7 @@ fn name_popup(mainboard_id: String, data: Arc<Vec<u8>>) -> Popup {
     })
 }
 
-fn save_file(
+pub fn save_file(
     config: SliceConfig,
     preview: Arc<RgbaImage>,
     format: Format,

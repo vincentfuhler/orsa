@@ -135,6 +135,10 @@ impl Live {
         })
     }
 
+    pub fn connected(&self) -> bool {
+        self.connected
+    }
+
     fn push_log(&mut self, text: impl Into<String>) {
         self.log.push(format!("{} {}", now(), text.into()));
         let excess = self.log.len().saturating_sub(LOG_LINES);

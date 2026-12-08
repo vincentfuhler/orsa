@@ -8,7 +8,7 @@ mod models;
 mod notes;
 pub mod remote_print;
 mod slice_config;
-mod sliced;
+pub mod sliced;
 pub mod supports;
 mod tabs;
 mod viewport;

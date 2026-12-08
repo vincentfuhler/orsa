@@ -4,20 +4,17 @@ use std::{collections::HashMap, path::PathBuf};
 use chrono::Utc;
 use common::{misc::human_duration, units::Seconds};
 use egui::{
-    Align, Align2, Button, Context, FontId, Frame, Grid, Id, Layout, PopupAnchor, ProgressBar,
-    Stroke, StrokeKind, TopBottomPanel, Ui, vec2,
+    Align, Align2, Button, Context, FontId, Frame, Grid, Id, Image, Layout, PopupAnchor,
+    ProgressBar, RichText, Stroke, StrokeKind, TopBottomPanel, Ui, vec2,
 };
-use egui_phosphor::regular::{
-    ARROW_SQUARE_IN, CARDS, FILE_TEXT, GIT_DIFF, HAMMER, HOURGLASS, LIFEBUOY, PUSH_PIN, STACK, X,
-};
+use egui_phosphor::regular::{ARROW_SQUARE_IN, HOURGLASS, PUSH_PIN, X};
 
 use crate::{
     core::{App, config::ui::RecentFile, project::Collection},
     interface::{
         components::{labeled_separator, link_button},
-        panels::Tab,
+        ribbon,
         shortcuts::{self, Shortcut},
-        tools,
     },
     system::arguments::OpenInto,
 };
@@ -29,233 +26,153 @@ const LINK_ZULIP: &str = "https://mslicer.zulipchat.com";
 const LINK_SOURCE_CODE: &str = "https://github.com/connorslade/mslicer";
 const LINK_REPORT_BUG: &str = "https://github.com/connorslade/mslicer/issues/new";
 
-macro_rules! tool {
-    ($app:expr, $ui:expr, $module:ident) => {
-        if $ui
-            .button(crate::i18n::tr(tools::$module::NAME))
-            .on_hover_text(crate::i18n::tr(tools::$module::DESCRIPTION))
-            .clicked()
-        {
-            $crate::interface::popup::Popup::new_seeded(
-                crate::i18n::tr(tools::$module::NAME),
-                tools::$module::interface,
-            )
-            .close_button(true)
-            .open(&mut $app.popup);
-        }
-    };
-}
-
+/// mslicer-ai: Titelzeile (ersetzt die klassische Menüzeile). Enthält nur, was nicht ins
+/// Menüband gehört: Datei-Menü (Projekt), Rückgängig/Wiederholen, Projektname,
+/// Assistent-Status, Hintergrundaufgaben und Hilfe. Alles andere steht im Menüband.
 pub fn ui(app: &mut App, ctx: &Context) {
     shortcuts::handle(app, ctx);
 
     TopBottomPanel::top("top_panel")
-        .frame(Frame::side_top_panel(&ctx.style()).inner_margin(4))
+        .frame(Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::symmetric(8, 4)))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.style_mut().spacing.item_spacing.x = 4.0;
-
-                ui.add_space(4.0);
-                ui.heading("mslicer");
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add(Image::new(ribbon::logo()).fit_to_exact_size(vec2(20.0, 20.0)));
+                ui.label(RichText::new("mslicer-ai").strong().size(14.0));
                 ui.separator();
-
-                ui.style_mut().spacing.item_spacing.x = 6.0;
-                ui.menu_button(cat!(FILE_TEXT, tr!(" File")), |ui| {
-                    ui.set_width(150.0);
-
-                    labeled_separator(ui, tr!("Import"));
-                    menu_button(
-                        (ui, app, ctx),
-                        &shortcuts::IMPORT_MODEL_SHORTCUT,
-                        tr!("Load Mesh"),
-                    );
-                    menu_button(
-                        (ui, app, ctx),
-                        &shortcuts::LOAD_TEAPOT_SHORTCUT,
-                        tr!("Utah Teapot"),
-                    );
-                    menu_button(
-                        (ui, app, ctx),
-                        &shortcuts::IMPORT_SLICED_SHORTCUT,
-                        tr!("Load Sliced"),
-                    );
-
-                    labeled_separator(ui, tr!("Project"));
-                    menu_button((ui, app, ctx), &shortcuts::NEW_PROJECT_SHORTCUT, tr!("New"));
-                    menu_button((ui, app, ctx), &shortcuts::LOAD_PROJECT_SHORTCUT, tr!("Open"));
-                    ui.add_enabled_ui(!app.config.ui.recents.is_empty(), |ui| {
-                        let mut action = None;
-                        ui.menu_button(tr!("Recent"), |ui| {
-                            ui.set_width(250.0);
-                            let recents = &app.config.ui.recents;
-
-                            if !recents.pinned.is_empty() {
-                                labeled_separator(ui, tr!("Pinned"));
-                                (recents.pinned.iter())
-                                    .for_each(|r| recent_button(ui, &mut action, r));
-                            }
-
-                            if !recents.projects.is_empty() {
-                                labeled_separator(ui, tr!("Projects"));
-                                (recents.projects.iter())
-                                    .for_each(|r| recent_button(ui, &mut action, r));
-                            }
-
-                            if !recents.other.is_empty() {
-                                labeled_separator(ui, tr!("Other"));
-                                (recents.other.iter())
-                                    .for_each(|r| recent_button(ui, &mut action, r));
-                            }
-                        });
-
-                        if let Some((action, path)) = action {
-                            match action {
-                                RecentAction::Open => {
-                                    let mut open = OpenInto::default();
-                                    open.insert(path.to_path_buf());
-                                    open.start(app);
-                                }
-                                RecentAction::Remove => app.config.ui.recents.remove(&path),
-                                RecentAction::Pin => app.config.ui.recents.toggle_pin(path),
-                            }
-                        }
-                    });
-                    menu_button((ui, app, ctx), &shortcuts::SAVE_PROJECT_SHORTCUT, tr!("Save"));
-                    ui.add_enabled_ui(app.project.path.is_some(), |ui| {
-                        menu_button(
-                            (ui, app, ctx),
-                            &shortcuts::SAVE_AS_PROJECT_SHORTCUT,
-                            tr!("Save As"),
-                        )
-                    });
-
-                    labeled_separator(ui, tr!("Misc"));
-
-                    #[cfg(windows)]
-                    if app.config.portable && ui.button(tr!("Install")).clicked() {
-                        confirm_unsaved(app, |app| {
-                            if launch_install().is_ok() {
-                                app.config.portable = false;
-                                let _ = app.config.save(&app.config_dir);
-                                app.state.close_requested = true;
-                            }
-                            Vec::new()
-                        });
-                    }
-
-                    menu_button((ui, app, ctx), &shortcuts::QUIT_SHORTCUT, tr!("Quit"));
-                });
-
-                ui.menu_button(cat!(GIT_DIFF, tr!(" Edit")), |ui| {
-                    ui.set_width(150.0);
-
-                    labeled_separator(ui, tr!("History"));
-                    ui.add_enabled_ui(app.history.can_undo(), |ui| {
-                        menu_button((ui, app, ctx), &shortcuts::UNDO_SHORTCUT, tr!("Undo"))
-                    });
-                    ui.add_enabled_ui(app.history.can_redo(), |ui| {
-                        menu_button((ui, app, ctx), &shortcuts::REDO_SHORTCUT, tr!("Redo"));
-                    });
-
-                    ui.add_enabled_ui(app.history.can_undo() || app.history.can_redo(), |ui| {
-                        ui.button(tr!("Clear")).clicked().then(|| app.history.clear());
-                        ui.menu_button(tr!("Actions"), |ui| actions_menu(app, ui));
-                    });
-
-                    labeled_separator(ui, tr!("Selections"));
-                    menu_button(
-                        (ui, app, ctx),
-                        &shortcuts::SELECT_ALL_SHORTCUT,
-                        tr!("Select Models"),
-                    );
-                    ui.add_enabled_ui(app.state.selected.has_any(), |ui| {
-                        menu_button((ui, app, ctx), &shortcuts::SELECT_NONE_SHORTCUT, tr!("Deselect"));
-                    });
-                });
-
-                ui.menu_button(cat!(HAMMER, tr!(" Tools")), |ui| {
-                    ui.set_width(150.0);
-                    labeled_separator(ui, tr!("Auto Layout"));
-                    menu_button((ui, app, ctx), &shortcuts::LAYOUT_SHORTCUT, tr!("Quick Layout"));
-                    tool!(app, ui, auto_layout);
-
-                    labeled_separator(ui, tr!("Exposure"));
-                    tool!(app, ui, printed_circuit_board);
-                    tool!(app, ui, image);
-
-                    ui.menu_button(tr!("Calibration"), |ui| {
-                        tool!(app, ui, test_pattern);
-                        tool!(app, ui, exposure_test);
-                        tool!(app, ui, internal_exposure_test);
-                    });
-
-                    labeled_separator(ui, tr!("Mesh"));
-                    tool!(app, ui, height_map);
-                    ui.menu_button(tr!("Fun"), |ui| {
-                        tool!(app, ui, phonograph_record);
-                        tool!(app, ui, graphics_3d);
-                    });
-
-                    labeled_separator(ui, tr!("Miscellaneous"));
-                    ui.button(tr!("Collect Instances"))
-                        .clicked()
-                        .then(|| collect_instances(app));
-                    tool!(app, ui, sliced_diff);
-
-                    ui.add_enabled_ui(cfg!(feature = "experimental"), |ui| {
-                        #[allow(unused)]
-                        ui.menu_button(tr!("Experimental"), |ui| {
-                            #[cfg(feature = "experimental")]
-                            {
-                                tool!(app, ui, sdf_slicer);
-                                tool!(app, ui, brep_slicer);
-                            }
-                        })
-                        .response
-                        .on_disabled_hover_text(tr!("Experiential tools are disabled in this build."));
-                    });
-                });
-
-                ui.menu_button(cat!(CARDS, tr!(" View")), |ui| {
-                    ui.set_width(150.0);
-
-                    labeled_separator(ui, tr!("Actions"));
-                    app.state.queue_reset_ui |= ui.button(tr!("Reset Interface")).clicked();
-
-                    labeled_separator(ui, tr!("Windows"));
-                    for tab in Tab::ALL {
-                        app.panels.checkbox(tab, |open| {
-                            ui.checkbox(open, tab.name());
-                        });
-                    }
-                });
-
-                ui.menu_button(cat!(LIFEBUOY, tr!(" Help")), |ui| {
-                    link_button(ui, tr!("Project Homepage"), LINK_WEBSITE);
-                    link_button(ui, tr!("Zulip Chat"), LINK_ZULIP);
-                    link_button(ui, tr!("Source Code"), LINK_SOURCE_CODE);
-                    link_button(ui, tr!("Bug Report"), LINK_REPORT_BUG);
-
-                    ui.separator();
-                    app.config.ui.about |= ui.button(tr!("About mslicer")).clicked();
-                });
-
-                ui.add_enabled_ui(!app.is_slicing(), |ui| {
-                    let shortcut = app.config.keybinds.get(shortcuts::SLICE_SHORTCUT.keybind);
-                    let slice_button = ui.add(
-                        Button::new(cat!(STACK, tr!(" Slice")))
-                            .shortcut_text(ctx.format_shortcut(&shortcut)),
-                    );
-                    slice_button.clicked().then(|| app.slice());
-                });
+                file_menu(app, ui, ctx);
+                ui.separator();
+                history_buttons(app, ui, ctx);
+                ui.separator();
+                let name = (app.project.path.as_ref())
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| tr!("Untitled project").to_owned());
+                ui.label(RichText::new(name).weak());
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(2.0);
+                    help_menu(app, ui);
                     tasks_button(app, ctx, ui);
+                    assistant_status(app, ui);
                     ui.take_available_width();
                 });
             });
         });
+}
+
+fn file_menu(app: &mut App, ui: &mut Ui, ctx: &Context) {
+    ui.menu_button(tr!("File"), |ui| {
+        ui.set_width(190.0);
+
+        labeled_separator(ui, tr!("Project"));
+        menu_button((ui, app, ctx), &shortcuts::NEW_PROJECT_SHORTCUT, tr!("New"));
+        menu_button((ui, app, ctx), &shortcuts::LOAD_PROJECT_SHORTCUT, tr!("Open"));
+        ui.add_enabled_ui(!app.config.ui.recents.is_empty(), |ui| {
+            let mut action = None;
+            ui.menu_button(tr!("Recent"), |ui| {
+                ui.set_width(250.0);
+                let recents = &app.config.ui.recents;
+
+                if !recents.pinned.is_empty() {
+                    labeled_separator(ui, tr!("Pinned"));
+                    (recents.pinned.iter()).for_each(|r| recent_button(ui, &mut action, r));
+                }
+
+                if !recents.projects.is_empty() {
+                    labeled_separator(ui, tr!("Projects"));
+                    (recents.projects.iter()).for_each(|r| recent_button(ui, &mut action, r));
+                }
+
+                if !recents.other.is_empty() {
+                    labeled_separator(ui, tr!("Other"));
+                    (recents.other.iter()).for_each(|r| recent_button(ui, &mut action, r));
+                }
+            });
+
+            if let Some((action, path)) = action {
+                match action {
+                    RecentAction::Open => {
+                        let mut open = OpenInto::default();
+                        open.insert(path.to_path_buf());
+                        open.start(app);
+                    }
+                    RecentAction::Remove => app.config.ui.recents.remove(&path),
+                    RecentAction::Pin => app.config.ui.recents.toggle_pin(path),
+                }
+            }
+        });
+        menu_button((ui, app, ctx), &shortcuts::SAVE_PROJECT_SHORTCUT, tr!("Save"));
+        ui.add_enabled_ui(app.project.path.is_some(), |ui| {
+            menu_button((ui, app, ctx), &shortcuts::SAVE_AS_PROJECT_SHORTCUT, tr!("Save As"))
+        });
+
+        labeled_separator(ui, tr!("Open"));
+        menu_button((ui, app, ctx), &shortcuts::IMPORT_SLICED_SHORTCUT, tr!("Load Sliced"));
+        menu_button((ui, app, ctx), &shortcuts::LOAD_TEAPOT_SHORTCUT, tr!("Utah Teapot"));
+
+        ui.separator();
+        #[cfg(windows)]
+        if app.config.portable && ui.button(tr!("Install")).clicked() {
+            confirm_unsaved(app, |app| {
+                if launch_install().is_ok() {
+                    app.config.portable = false;
+                    let _ = app.config.save(&app.config_dir);
+                    app.state.close_requested = true;
+                }
+                Vec::new()
+            });
+        }
+        menu_button((ui, app, ctx), &shortcuts::QUIT_SHORTCUT, tr!("Quit"));
+    });
+}
+
+fn history_buttons(app: &mut App, ui: &mut Ui, ctx: &Context) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let fmt = |app: &App, s: &Shortcut| ctx.format_shortcut(&app.config.keybinds.get(s.keybind));
+    let undo_tip = format!("{} ({})", tr!("Undo"), fmt(app, &shortcuts::UNDO_SHORTCUT));
+    let redo_tip = format!("{} ({})", tr!("Redo"), fmt(app, &shortcuts::REDO_SHORTCUT));
+
+    let icon = |src| Button::image(Image::new(src).fit_to_exact_size(vec2(16.0, 16.0))).frame_when_inactive(false);
+    if ui.add_enabled(app.history.can_undo(), icon(ribbon::undo())).on_hover_text(undo_tip).clicked() {
+        (shortcuts::UNDO_SHORTCUT.callback)(app, ctx);
+    }
+    if ui.add_enabled(app.history.can_redo(), icon(ribbon::redo())).on_hover_text(redo_tip).clicked() {
+        (shortcuts::REDO_SHORTCUT.callback)(app, ctx);
+    }
+    ui.add_enabled_ui(app.history.can_undo() || app.history.can_redo(), |ui| {
+        ui.menu_button(egui_phosphor::regular::CARET_DOWN, |ui| {
+            labeled_separator(ui, tr!("History"));
+            actions_menu(app, ui);
+            ui.separator();
+            ui.button(tr!("Clear")).clicked().then(|| app.history.clear());
+        })
+        .response
+        .on_hover_text(tr!("History"));
+    });
+    ui.spacing_mut().item_spacing.x = 6.0;
+}
+
+fn assistant_status(app: &App, ui: &mut Ui) {
+    let Some(live) = &app.live else { return };
+    let (text, color) = if live.connected() {
+        (tr!("Assistant connected"), ui.visuals().text_color())
+    } else {
+        (tr!("Assistant disconnected"), ui.visuals().weak_text_color())
+    };
+    ui.label(RichText::new(text).color(color).size(12.5));
+    ui.add(Image::new(ribbon::assistant_icon()).fit_to_exact_size(vec2(14.0, 14.0)));
+}
+
+fn help_menu(app: &mut App, ui: &mut Ui) {
+    ui.menu_button(tr!("Help"), |ui| {
+        link_button(ui, tr!("Project Homepage"), LINK_WEBSITE);
+        link_button(ui, tr!("Zulip Chat"), LINK_ZULIP);
+        link_button(ui, tr!("Source Code"), LINK_SOURCE_CODE);
+        link_button(ui, tr!("Bug Report"), LINK_REPORT_BUG);
+
+        ui.separator();
+        app.config.ui.about |= ui.button(tr!("About mslicer")).clicked();
+    });
 }
 
 fn actions_menu(app: &mut App, ui: &mut Ui) {
@@ -401,7 +318,7 @@ fn menu_button((ui, app, ctx): (&mut Ui, &mut App, &Context), shortcut: &Shortcu
     }
 }
 
-fn collect_instances(app: &mut App) {
+pub fn collect_instances(app: &mut App) {
     let mut instances = HashMap::<_, Vec<_>>::new();
     for model in app.project.models.iter().filter(|x| x.collection.is_none()) {
         instances

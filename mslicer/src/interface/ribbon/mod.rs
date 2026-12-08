@@ -21,6 +21,7 @@ use crate::{
         tools,
     },
     task::{FileDialog, FlipWinding, MeshRepair, MeshSave, SplitBodies},
+    interface::{elements::top_bar::collect_instances, panels::sliced::save_file},
 };
 
 macro_rules! icon {
@@ -123,23 +124,27 @@ pub fn ui(app: &mut App, ctx: &Context) {
 
 fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let single = single_model(app);
-    let any = app.state.selected.has_models();
 
     group(ui, tr!("File"), |ui| {
         if large(ui, icon!("imp"), tr!("Import Model"), true, false).clicked() {
             run(app, ctx, shortcuts::IMPORT_MODEL_SHORTCUT);
         }
         ui.vertical(|ui| {
-            small(ui, icon!("open"), tr!("Open Project"), "⌘O", true)
-                .clicked()
-                .then(|| run(app, ctx, shortcuts::LOAD_PROJECT_SHORTCUT));
-            small(ui, icon!("save"), tr!("Save Project"), "⌘S", true)
-                .clicked()
-                .then(|| run(app, ctx, shortcuts::SAVE_PROJECT_SHORTCUT));
             small(ui, icon!("stl"), tr!("Export Mesh"), "", single.is_some())
                 .on_disabled_hover_text(tr(SELECT_ONE_HINT))
                 .clicked()
                 .then(|| export_mesh(app, single.unwrap()));
+        });
+    });
+
+    group(ui, tr!("Selection"), |ui| {
+        ui.vertical(|ui| {
+            small(ui, icon!("iso"), tr!("Select Models"), "", !app.project.models.is_empty())
+                .clicked()
+                .then(|| run(app, ctx, shortcuts::SELECT_ALL_SHORTCUT));
+            small(ui, icon!("reset"), tr!("Deselect"), "", app.state.selected.has_any())
+                .clicked()
+                .then(|| run(app, ctx, shortcuts::SELECT_NONE_SHORTCUT));
         });
     });
 
@@ -161,18 +166,17 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
     });
 
     group(ui, tr!("Arrange"), |ui| {
-        large(ui, icon!("plate"), tr!("Drop to Plate"), any, false)
-            .on_disabled_hover_text(tr!("Select one or more models first."))
+        large(ui, icon!("arrange"), tr!("Quick Layout"), !app.project.models.is_empty(), false)
             .clicked()
-            .then(|| align_selected_to_bed(app));
+            .then(|| run(app, ctx, shortcuts::LAYOUT_SHORTCUT));
         ui.vertical(|ui| {
-            small(ui, icon!("arrange"), tr!("Quick Layout"), "", !app.project.models.is_empty())
-                .clicked()
-                .then(|| run(app, ctx, shortcuts::LAYOUT_SHORTCUT));
             small(ui, icon!("dup"), tr!("Duplicate"), "", single.is_some())
                 .on_disabled_hover_text(tr(SELECT_ONE_HINT))
                 .clicked()
                 .then(|| duplicate(app, single.unwrap()));
+            small(ui, icon!("split"), tr!("Collect Instances"), "", app.project.models.len() > 1)
+                .clicked()
+                .then(|| collect_instances(app));
         });
     });
 
@@ -276,29 +280,21 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
 }
 
 fn slice_tab(app: &mut App, ui: &mut Ui) {
-    group(ui, tr!("Printer"), |ui| {
-        large(ui, icon!("printer"), tr!("Printer Profile"), true, false)
+    group(ui, tr!("Profile"), |ui| {
+        large(ui, icon!("printer"), tr!("Printer & Exposure"), true, false)
+            .on_hover_text(tr!("Printer, layer height, exposure, anti-aliasing and post-processing."))
             .clicked()
             .then(|| app.panels.focus_tab(Tab::SliceConfig));
-        ui.vertical(|ui| {
-            small(ui, icon!("resin"), tr!("Resin & Exposure…"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::SliceConfig));
-            small(ui, icon!("aa"), tr!("Anti-Aliasing…"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::SliceConfig));
-            small(ui, icon!("remap"), tr!("Exposure Curve…"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::SliceConfig));
-        });
     });
 
     group(ui, tr!("Slice"), |ui| {
         let can = !app.is_slicing() && !app.project.models.is_empty();
-        large(ui, icon!("slice"), tr!("Slice"), can, false)
+        primary(ui, icon!("slice"), tr!("Slice"), can)
+            .on_hover_text("⌘R")
             .clicked()
             .then(|| app.slice());
-        large(ui, icon!("layers"), tr!("Layer Preview"), true, false)
+        large(ui, icon!("layers"), tr!("Layer Preview"), app.slice_operation.is_some(), false)
+            .on_disabled_hover_text(tr!("Slice first."))
             .clicked()
             .then(|| app.panels.focus_tab(Tab::Sliced));
     });
@@ -307,92 +303,99 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
 }
 
 fn print_tab(app: &mut App, ui: &mut Ui) {
+    use common::slice::{SliceMode, format::{Format, RasterFormat, VectorFormat}};
+
+    // Slice-Ergebnis für den Export einsammeln (falls vorhanden)
+    let export = app.slice_operation.as_ref().and_then(|op| {
+        let guard = op.result();
+        guard.as_ref().map(|r| {
+            (r.config.clone(), op.preview(), r.slice_data(), r.variable_layer_thickness.is_some())
+        })
+    });
+
     group(ui, tr!("File"), |ui| {
-        large(ui, icon!("goo"), tr!("Save Sliced File"), true, false)
-            .on_hover_text(tr!("Export .goo, .ctb or .nanodlp from the sliced result."))
-            .clicked()
-            .then(|| app.panels.focus_tab(Tab::Sliced));
+        let resp = large(ui, icon!("goo"), tr!("Save Sliced File"), export.is_some(), false)
+            .on_disabled_hover_text(tr!("Slice first."));
+        if let Some((config, preview, data, variable)) = export {
+            egui::Popup::menu(&resp).show(|ui| {
+                ui.set_width(170.0);
+                match config.mode {
+                    SliceMode::Raster => {
+                        for format in RasterFormat::ALL {
+                            let disabled = variable && matches!(format, RasterFormat::NanoDLP);
+                            if ui.add_enabled(!disabled, Button::new(format.name())).clicked() {
+                                app.tasks.add(save_file(config.clone(), preview.clone(), Format::Raster(format), data.clone()));
+                            }
+                        }
+                    }
+                    SliceMode::Vector => {
+                        if ui.button(Format::Vector(VectorFormat::Svg).name()).clicked() {
+                            app.tasks.add(save_file(config.clone(), preview.clone(), Format::Vector(VectorFormat::Svg), data.clone()));
+                        }
+                    }
+                }
+            });
+        }
     });
+
     group(ui, tr!("Network Printer"), |ui| {
-        large(ui, icon!("scan"), tr!("Find Printers"), true, false)
+        large(ui, icon!("printerNet"), tr!("Remote Print"), true, false)
+            .on_hover_text(tr!("Find printers, upload, start, pause and stop prints, notifications."))
             .clicked()
             .then(|| app.panels.focus_tab(Tab::RemotePrint));
-        large(ui, icon!("printerNet"), tr!("Upload & Print"), true, false)
-            .clicked()
-            .then(|| app.panels.focus_tab(Tab::RemotePrint));
-        ui.vertical(|ui| {
-            small(ui, icon!("pause"), tr!("Pause"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::RemotePrint));
-            small(ui, icon!("play"), tr!("Resume"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::RemotePrint));
-            small(ui, icon!("stop"), tr!("Stop"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::RemotePrint));
-        });
     });
-    group(ui, tr!("Notification"), |ui| {
-        ui.vertical(|ui| {
-            small(ui, icon!("note"), tr!("Notify When Done"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::RemotePrint));
-            small(ui, icon!("hook"), tr!("Webhook"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::RemotePrint));
-        });
-    });
+
     assistant(ui, icon!("claude"), tr!("Release Check"));
 }
 
 fn tools_tab(app: &mut App, ui: &mut Ui) {
+    macro_rules! tool_small {
+        ($ui:expr, $icon:expr, $m:ident) => {
+            small($ui, $icon, tr(tools::$m::NAME), "", true)
+                .on_hover_text(tr(tools::$m::DESCRIPTION))
+                .clicked()
+                .then(|| open_tool(app, tools::$m::NAME, tools::$m::interface));
+        };
+    }
+    macro_rules! tool_large {
+        ($ui:expr, $icon:expr, $m:ident) => {
+            large($ui, $icon, tr(tools::$m::NAME), true, false)
+                .on_hover_text(tr(tools::$m::DESCRIPTION))
+                .clicked()
+                .then(|| open_tool(app, tools::$m::NAME, tools::$m::interface));
+        };
+    }
+
     group(ui, tr!("Calibrate"), |ui| {
-        large(ui, icon!("test"), tr(tools::exposure_test::NAME), true, false)
-            .on_hover_text(tr(tools::exposure_test::DESCRIPTION))
-            .clicked()
-            .then(|| open_tool(app, tools::exposure_test::NAME, tools::exposure_test::interface));
+        tool_large!(ui, icon!("test"), exposure_test);
         ui.vertical(|ui| {
-            small(ui, icon!("test"), tr(tools::internal_exposure_test::NAME), "", true)
-                .on_hover_text(tr(tools::internal_exposure_test::DESCRIPTION))
-                .clicked()
-                .then(|| open_tool(app, tools::internal_exposure_test::NAME, tools::internal_exposure_test::interface));
-            small(ui, icon!("pattern"), tr(tools::test_pattern::NAME), "", true)
-                .on_hover_text(tr(tools::test_pattern::DESCRIPTION))
-                .clicked()
-                .then(|| open_tool(app, tools::test_pattern::NAME, tools::test_pattern::interface));
+            tool_small!(ui, icon!("test"), internal_exposure_test);
+            tool_small!(ui, icon!("pattern"), test_pattern);
         });
     });
     group(ui, tr!("Compare"), |ui| {
-        large(ui, icon!("diff"), tr(tools::sliced_diff::NAME), true, false)
-            .on_hover_text(tr(tools::sliced_diff::DESCRIPTION))
-            .clicked()
-            .then(|| open_tool(app, tools::sliced_diff::NAME, tools::sliced_diff::interface));
-    });
-    group(ui, tr!("Create"), |ui| {
-        large(ui, icon!("image"), tr(tools::image::NAME), true, false)
-            .on_hover_text(tr(tools::image::DESCRIPTION))
-            .clicked()
-            .then(|| open_tool(app, tools::image::NAME, tools::image::interface));
-        ui.vertical(|ui| {
-            small(ui, icon!("image"), tr(tools::height_map::NAME), "", true)
-                .on_hover_text(tr(tools::height_map::DESCRIPTION))
-                .clicked()
-                .then(|| open_tool(app, tools::height_map::NAME, tools::height_map::interface));
-            small(ui, icon!("pcb"), tr(tools::printed_circuit_board::NAME), "", true)
-                .on_hover_text(tr(tools::printed_circuit_board::DESCRIPTION))
-                .clicked()
-                .then(|| open_tool(app, tools::printed_circuit_board::NAME, tools::printed_circuit_board::interface));
-            small(ui, icon!("cavity"), tr(tools::phonograph_record::NAME), "", true)
-                .on_hover_text(tr(tools::phonograph_record::DESCRIPTION))
-                .clicked()
-                .then(|| open_tool(app, tools::phonograph_record::NAME, tools::phonograph_record::interface));
-        });
+        tool_large!(ui, icon!("diff"), sliced_diff);
     });
     group(ui, tr!("Layout"), |ui| {
-        large(ui, icon!("arrange"), tr(tools::auto_layout::NAME), true, false)
-            .on_hover_text(tr(tools::auto_layout::DESCRIPTION))
-            .clicked()
-            .then(|| open_tool(app, tools::auto_layout::NAME, tools::auto_layout::interface));
+        tool_large!(ui, icon!("arrange"), auto_layout);
+    });
+    group(ui, tr!("Create"), |ui| {
+        tool_large!(ui, icon!("image"), image);
+        ui.vertical(|ui| {
+            tool_small!(ui, icon!("image"), height_map);
+            tool_small!(ui, icon!("pcb"), printed_circuit_board);
+        });
+        ui.vertical(|ui| {
+            tool_small!(ui, icon!("cavity"), phonograph_record);
+            tool_small!(ui, icon!("iso"), graphics_3d);
+        });
+    });
+    #[cfg(feature = "experimental")]
+    group(ui, tr!("Experimental"), |ui| {
+        ui.vertical(|ui| {
+            tool_small!(ui, icon!("slice"), sdf_slicer);
+            tool_small!(ui, icon!("slice"), brep_slicer);
+        });
     });
 }
 
@@ -425,9 +428,6 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
             large(ui, icon, label, true, on).clicked().then(|| *style = s);
         }
         ui.vertical(|ui| {
-            let on = app.config.render.overhangs.0;
-            toggle_small(ui, icon!("overhang"), tr!("Color Overhangs"), on)
-                .then(|| app.config.render.overhangs.0 = !on);
             let on = app.config.render.bounding_box.enabled;
             toggle_small(ui, icon!("fit"), tr!("Bounding Boxes"), on)
                 .then(|| app.config.render.bounding_box.enabled = !on);
@@ -435,16 +435,34 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
     });
     group(ui, tr!("Window"), |ui| {
         ui.vertical(|ui| {
-            small(ui, icon!("panels"), tr!("Reset Interface"), "", true)
+            let resp = small(ui, icon!("panels"), tr!("Panels"), egui_phosphor::regular::CARET_DOWN, true);
+            egui::Popup::menu(&resp).show(|ui| {
+                for tab in Tab::ALL {
+                    app.panels.checkbox(tab, |open| {
+                        ui.checkbox(open, tab.name());
+                    });
+                }
+            });
+            small(ui, icon!("reset"), tr!("Reset Interface"), "", true)
                 .clicked()
                 .then(|| app.state.queue_reset_ui = true);
             let dark = app.config.ui.theme == egui::Theme::Dark;
             small(ui, icon!("theme"), if dark { tr!("Light Theme") } else { tr!("Dark Theme") }, "", true)
                 .clicked()
                 .then(|| app.config.ui.theme = if dark { egui::Theme::Light } else { egui::Theme::Dark });
-            small(ui, icon!("lang"), tr!("Language…"), "", true)
-                .clicked()
-                .then(|| app.panels.focus_tab(Tab::Workspace));
+        });
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.add(Image::new(icon!("lang")).fit_to_exact_size(Vec2::splat(16.0)));
+                ComboBox::from_id_salt("ribbon_language")
+                    .width(90.0)
+                    .selected_text(app.config.ui.language.native_name())
+                    .show_ui(ui, |ui| {
+                        for lang in crate::i18n::Language::ALL {
+                            ui.selectable_value(&mut app.config.ui.language, lang, lang.native_name());
+                        }
+                    });
+            });
         });
     });
 }
@@ -510,6 +528,42 @@ fn open_tool(app: &mut App, name: &'static str, interface: fn(&mut PopupApp, &mu
 
 // ---------------------------------------------------------------- Bausteine
 
+pub fn logo() -> ImageSource<'static> {
+    icon!("logo")
+}
+pub fn undo() -> ImageSource<'static> {
+    icon!("undo")
+}
+pub fn redo() -> ImageSource<'static> {
+    icon!("redo")
+}
+pub fn assistant_icon() -> ImageSource<'static> {
+    icon!("claude")
+}
+
+/// Hauptaktion (blau gefüllt), z. B. Slicen.
+fn primary(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool) -> Response {
+    let size = vec2(button_width(ui, label), 72.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let fill = if !enabled {
+        ACCENT.gamma_multiply(0.25)
+    } else if resp.hovered() {
+        ACCENT.gamma_multiply(1.15)
+    } else {
+        ACCENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
+    let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 22.0), Vec2::splat(30.0));
+    Image::new(icon).fit_to_exact_size(Vec2::splat(30.0)).paint_at(ui, icon_rect);
+    let color = if enabled { Color32::WHITE } else { Color32::from_white_alpha(140) };
+    let mut job = LayoutJob::simple(label.to_owned(), FontId::proportional(12.0), color, size.x - 6.0);
+    job.halign = Align::Center;
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(rect.center().x, rect.top() + 41.0), galley, color);
+    resp
+}
+
 fn tab_button(ui: &mut Ui, current: &mut RibbonTab, tab: RibbonTab, accent: Color32, active_bg: Color32) {
     let active = *current == tab;
     let font = FontId::proportional(13.5);
@@ -557,7 +611,7 @@ fn assistant(ui: &mut Ui, icon: ImageSource<'static>, label: &str) {
 
 /// Große Schaltfläche: Symbol 30 px, Beschriftung darunter (bis zwei Zeilen).
 fn large(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool, selected: bool) -> Response {
-    let size = vec2(80.0, 72.0);
+    let size = vec2(button_width(ui, label), 72.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let visuals = ui.visuals().clone();
@@ -581,6 +635,16 @@ fn large(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool, se
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(pos2(rect.center().x, rect.top() + 41.0), galley, color);
     resp
+}
+
+/// Breite einer großen Schaltfläche: mindestens 80 px, sonst so breit, dass kein Wort bricht.
+fn button_width(ui: &Ui, label: &str) -> f32 {
+    let font = FontId::proportional(12.0);
+    let widest = label
+        .split_whitespace()
+        .map(|w| ui.painter().layout_no_wrap(w.to_owned(), font.clone(), Color32::WHITE).size().x)
+        .fold(0.0, f32::max);
+    (widest + 14.0).max(80.0)
 }
 
 /// Kleine Zeile: Symbol 16 px, Text, optional Tastenkürzel.
