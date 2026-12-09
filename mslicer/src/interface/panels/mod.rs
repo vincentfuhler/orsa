@@ -53,7 +53,8 @@ impl Panels {
         let default = UiConfig::default();
         ui.objects_card = default.objects_card;
         ui.result_card = default.result_card;
-        ui.assistant_card = default.assistant_card;
+        ui.assistant_collapsed = default.assistant_collapsed;
+        ui.chat_width = default.chat_width;
         ui.logs = default.logs;
     }
 }

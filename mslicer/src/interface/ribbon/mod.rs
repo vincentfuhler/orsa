@@ -300,7 +300,7 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
         });
     });
 
-    assistant(app, ui, Prompt::new(icon!("claude"), tr!("Assess Mesh"), tr!("Assess the mesh of {model}")), &[]);
+    assistant(app, ui, RibbonTab::Model);
 }
 
 /// Graue Platzhalter-Felder, solange kein einzelnes Modell gewählt ist.
@@ -368,15 +368,7 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    assistant(
-        app,
-        ui,
-        Prompt::new(icon!("suggest"), tr!("Suggest Orientation"), tr!("Suggest an orientation for {model}")),
-        &[
-            Prompt::new(icon!("face"), tr!("Set Visible Faces"), tr!("Set the visible faces of {model}")),
-            Prompt::new(icon!("suction"), tr!("Suction Cups & Resin Traps"), tr!("Check {model} for suction cups and resin traps")),
-        ],
-    );
+    assistant(app, ui, RibbonTab::Orient);
 }
 
 fn supports_tab(app: &mut App, ui: &mut Ui) {
@@ -499,17 +491,7 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    assistant(
-        app,
-        ui,
-        Prompt::new(icon!("claude"), tr!("Review Supports"), tr!("Review the support layout of {model}")),
-        &[
-            Prompt::new(icon!("islands"), tr!("Support Islands"), tr!("Support the islands of {model}")),
-            Prompt::new(icon!("check"), tr!("Check Hold"), tr!("Check the hold of the supports of {model}")),
-            Prompt::new(icon!("move"), tr!("Move Supports"), tr!("Move the supports of {model} to better positions")),
-            Prompt::new(icon!("cavity"), tr!("Suction Cups & Cavities"), tr!("Check {model} for suction cups and cavities")),
-        ],
-    );
+    assistant(app, ui, RibbonTab::Supports);
 }
 
 fn slice_tab(app: &mut App, ui: &mut Ui) {
@@ -584,7 +566,7 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    assistant(app, ui, Prompt::new(icon!("claude"), tr!("Review Profile"), tr!("Review the slice profile for {model}")), &[]);
+    assistant(app, ui, RibbonTab::Slice);
 }
 
 /// Schalter „Variable Schichthöhe“ (mit Verlauf, wie in `slice_config::post_toggles`).
@@ -778,7 +760,7 @@ fn print_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    assistant(app, ui, Prompt::new(icon!("claude"), tr!("Release Check"), tr!("Check whether {model} is ready to print")), &[]);
+    assistant(app, ui, RibbonTab::Print);
 }
 
 fn tools_tab(app: &mut App, ui: &mut Ui) {
@@ -905,7 +887,12 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
             egui::Popup::menu(&resp).show(|ui| {
                 ui.checkbox(&mut app.config.ui.objects_card, tr!("Objects"));
                 ui.checkbox(&mut app.config.ui.result_card, tr!("Result Card"));
-                ui.checkbox(&mut app.config.ui.assistant_card, tr!("Assistant Panel"));
+                if app.config.ui.assistant {
+                    let mut chat = !app.config.ui.assistant_collapsed;
+                    ui.checkbox(&mut chat, tr!("Chat Bar"))
+                        .changed()
+                        .then(|| app.config.ui.assistant_collapsed = !chat);
+                }
                 ui.separator();
                 ui.checkbox(&mut app.config.ui.logs, tr!("Log"));
             });
@@ -1115,64 +1102,165 @@ const ASSIST_ROWS: usize = 3;
 const COPIED_ID: &str = "mslicer_ai_prompt_copied";
 const COPIED_SECS: f64 = 2.0;
 
+/// Was ein Klick auf einen Assistenten-Knopf auslöst.
+#[derive(Clone, Copy)]
+enum PromptMode {
+    /// sofort über den eingebauten Chat senden (⌥-Klick: nur ins Eingabefeld)
+    Chat,
+    /// Chat läuft gerade: Knöpfe gesperrt
+    Busy,
+    /// ohne Claude-CLI bzw. Anmeldung: Satz in die Zwischenablage kopieren (wie bisher)
+    Copy,
+}
+
 /// Gruppe „Assistent“: großer Knopf plus kleine Zeilen (Rest unter „Weitere …“). Ein Klick
-/// kopiert den Beispielsatz in die Zwischenablage, ausgelöst wird im Chat mit Claude.
-fn assistant(app: &App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
+/// schickt den Beispielsatz über die Chat-Leiste an Claude (⌥-Klick setzt ihn nur ins
+/// Eingabefeld); ohne Claude-CLI/Anmeldung wird er wie bisher in die Zwischenablage kopiert.
+fn assistant(app: &mut App, ui: &mut Ui, tab: RibbonTab) {
+    if let Some((main, more)) = prompts(tab) {
+        assistant_group(app, ui, main, &more);
+    }
+}
+
+/// Assistenten-Knöpfe eines Reiters: Haupteintrag und weitere (keine unter Werkzeuge/Ansicht).
+fn prompts(tab: RibbonTab) -> Option<(Prompt, Vec<Prompt>)> {
+    let p = Prompt::new;
+    Some(match tab {
+        RibbonTab::Model => (p(icon!("claude"), tr!("Assess Mesh"), tr!("Assess the mesh of {model}")), vec![]),
+        RibbonTab::Orient => (
+            p(icon!("suggest"), tr!("Suggest Orientation"), tr!("Suggest an orientation for {model}")),
+            vec![
+                p(icon!("face"), tr!("Set Visible Faces"), tr!("Set the visible faces of {model}")),
+                p(icon!("suction"), tr!("Suction Cups & Resin Traps"), tr!("Check {model} for suction cups and resin traps")),
+            ],
+        ),
+        RibbonTab::Supports => (
+            p(icon!("claude"), tr!("Review Supports"), tr!("Review the support layout of {model}")),
+            vec![
+                p(icon!("islands"), tr!("Support Islands"), tr!("Support the islands of {model}")),
+                p(icon!("check"), tr!("Check Hold"), tr!("Check the hold of the supports of {model}")),
+                p(icon!("move"), tr!("Move Supports"), tr!("Move the supports of {model} to better positions")),
+                p(icon!("cavity"), tr!("Suction Cups & Cavities"), tr!("Check {model} for suction cups and cavities")),
+            ],
+        ),
+        RibbonTab::Slice => (p(icon!("claude"), tr!("Review Profile"), tr!("Review the slice profile for {model}")), vec![]),
+        RibbonTab::Print => (p(icon!("claude"), tr!("Release Check"), tr!("Check whether {model} is ready to print")), vec![]),
+        RibbonTab::Tools | RibbonTab::View => return None,
+    })
+}
+
+/// Beispielsätze für die Vorschlags-Chips der leeren Chat-Leiste (übersetzt, mit `{model}`):
+/// dieselben wie die Assistenten-Knöpfe des Reiters, unter Werkzeuge/Ansicht die Hauptsätze aller
+/// Ablauf-Reiter.
+pub(crate) fn suggestions(tab: RibbonTab) -> Vec<&'static str> {
+    match prompts(tab) {
+        Some((main, more)) => std::iter::once(main).chain(more).map(|p| p.sentence).collect(),
+        None => (RibbonTab::WORKFLOW.iter())
+            .filter_map(|t| prompts(*t))
+            .map(|(main, _)| main.sentence)
+            .collect(),
+    }
+}
+
+fn assistant_group(app: &mut App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
     if !crate::system::live::assistant_enabled() {
         return; // ausgeschaltet: nur unter Werkzeuge sichtbar
     }
-    use crate::interface::cards;
+    use crate::interface::{cards, chat};
     let model = cards::focus_model(app).map(|i| app.project.models[i].name.clone());
     let model = model.as_deref();
+    let mode = if !chat::usable(&app.assistant_chat) {
+        PromptMode::Copy
+    } else if app.assistant_chat.is_busy() {
+        PromptMode::Busy
+    } else {
+        PromptMode::Chat
+    };
+    let enabled = model.is_some() && !matches!(mode, PromptMode::Busy);
+    let mut chosen: Option<(String, bool)> = None;
     group(ui, tr!("Assistant"), |ui| {
-        let r = large(ui, main.icon, main.label, model.is_some(), false);
-        prompt_response(ui, r, &main, model);
+        let r = large(ui, main.icon, main.label, enabled, false);
+        prompt_response(app, ui, r, &main, model, mode, &mut chosen);
         if more.is_empty() {
             return;
         }
         ui.vertical(|ui| {
             let shown = if more.len() > ASSIST_ROWS { ASSIST_ROWS - 1 } else { more.len() };
             for p in &more[..shown] {
-                let r = small(ui, p.icon, p.label, "", model.is_some());
-                prompt_response(ui, r, p, model);
+                let r = small(ui, p.icon, p.label, "", enabled);
+                prompt_response(app, ui, r, p, model, mode, &mut chosen);
             }
             let rest = &more[shown..];
             if rest.is_empty() {
                 return;
             }
-            let resp = small(ui, icon!("claude"), tr!("More…"), egui_phosphor::regular::CARET_DOWN, model.is_some())
-                .on_disabled_hover_text(tr!("Add a model first."));
+            let resp = small(ui, icon!("claude"), tr!("More…"), egui_phosphor::regular::CARET_DOWN, enabled);
+            let resp = match (model, mode) {
+                (None, _) => resp.on_disabled_hover_text(tr!("Add a model first.")),
+                (_, PromptMode::Busy) => resp.on_disabled_hover_text(busy_hint(app)),
+                _ => resp,
+            };
             let Some(model) = model else { return };
-            let mut copied = None;
+            let mut picked = None;
             egui::Popup::menu(&resp).show(|ui| {
                 for p in rest {
                     let image = Image::new(p.icon.for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0));
                     let text = p.text(model);
                     if ui.add(Button::image_and_text(image, RichText::new(p.label).size(12.5))).on_hover_text(&text).clicked() {
-                        copied = Some(text);
+                        picked = Some((text, ui.input(|i| i.modifiers.alt)));
                     }
                 }
             });
-            if let Some(text) = copied {
-                copy_prompt(ui.ctx(), text, resp.id);
+            if let Some((text, alt)) = picked {
+                match mode {
+                    PromptMode::Copy => copy_prompt(ui.ctx(), text, resp.id),
+                    _ => chosen = Some((text, alt)),
+                }
             }
             copied_feedback(ui.ctx(), &resp);
         });
     });
+    if let Some((text, alt)) = chosen {
+        if alt {
+            chat::put_in_field(app, &text);
+        } else {
+            let ctx = ui.ctx().clone();
+            chat::send(app, &ctx, &text, true);
+        }
+    }
 }
 
-/// Klick kopiert den Satz; Tooltip zeigt ihn, nach dem Kopieren kurz die Rückmeldung.
-fn prompt_response(ui: &Ui, resp: Response, prompt: &Prompt, model: Option<&str>) {
+/// Tooltip gesperrter Knöpfe während eines Laufs: „Claude arbeitet: <Auftrag>“.
+fn busy_hint(app: &App) -> String {
+    match app.assistant_chat.status() {
+        crate::system::assistant_chat::ChatStatus::Working { task, .. } => format!("{} {task}", tr!("Claude is working:")),
+        _ => tr!("Claude is working …").to_owned(),
+    }
+}
+
+/// Klick sendet den Satz über den Chat (bzw. kopiert ihn ohne Claude-CLI); Tooltip zeigt ihn,
+/// nach dem Kopieren kurz die Rückmeldung.
+fn prompt_response(app: &App, ui: &Ui, resp: Response, prompt: &Prompt, model: Option<&str>, mode: PromptMode, chosen: &mut Option<(String, bool)>) {
     let Some(model) = model else {
         resp.on_disabled_hover_text(tr!("Add a model first."));
         return;
     };
+    if let PromptMode::Busy = mode {
+        resp.on_disabled_hover_text(busy_hint(app));
+        return;
+    }
     let text = prompt.text(model);
     if resp.clicked() {
-        copy_prompt(ui.ctx(), text.clone(), resp.id);
+        match mode {
+            PromptMode::Copy => copy_prompt(ui.ctx(), text.clone(), resp.id),
+            _ => *chosen = Some((text.clone(), ui.input(|i| i.modifiers.alt))),
+        }
     }
     if !copied_feedback(ui.ctx(), &resp) {
-        resp.on_hover_text(text);
+        match mode {
+            PromptMode::Chat => resp.on_hover_text(format!("{text}\n\n{}", tr!("Click sends it to Claude, ⌥-click puts it in the chat field."))),
+            _ => resp.on_hover_text(text),
+        };
     }
 }
 

@@ -32,12 +32,12 @@ pub struct UiConfig {
     /// mslicer-ai: Karten über der 3D-Ansicht (links „Objekte“, rechts Ergebnis des Reiters)
     pub objects_card: bool,
     pub result_card: bool,
-    /// mslicer-ai: Assistent-Bereich unten links über der 3D-Ansicht (nur mit Live-Kanal)
-    pub assistant_card: bool,
     /// mslicer-ai: Protokoll-Fenster (Ansicht › Fenster › Bereiche)
     pub logs: bool,
-    /// mslicer-ai: Assistent-Bereich auf die Kopfzeile eingeklappt
+    /// mslicer-ai: Chat-Leiste rechts auf den schmalen Streifen eingeklappt (⌘J)
     pub assistant_collapsed: bool,
+    /// mslicer-ai: Breite der Chat-Leiste in Punkten (300 bis 50 % des Fensters)
+    pub chat_width: f32,
     /// mslicer-ai: Pfad zur Claude-Code-CLI für den eingebauten Chat (`None` = PATH, dann
     /// `~/.local/bin/claude`)
     pub assistant_cli: Option<PathBuf>,
@@ -202,9 +202,9 @@ impl Default for UiConfig {
             hover_overlay_detail: false,
             objects_card: true,
             result_card: true,
-            assistant_card: true,
             logs: false,
             assistant_collapsed: false,
+            chat_width: 380.0,
             assistant_cli: None,
             assistant_cwd: None,
 

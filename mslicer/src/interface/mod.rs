@@ -5,6 +5,7 @@ use egui::{CentralPanel, Context, Frame};
 use crate::core::App;
 
 pub mod cards;
+pub mod chat;
 pub mod components;
 pub mod elements;
 pub mod flyouts;
@@ -27,6 +28,8 @@ pub fn ui(app: &mut App, ctx: &Context) {
     if mem::take(&mut app.state.queue_reset_ui) {
         app.panels.reset_ui(&mut app.config.ui);
     }
+    // mslicer-ai: Chat-Leiste rechts (vor der Szene, damit diese schmaler wird)
+    chat::ui(app, ctx);
     // mslicer-ai: keine Andock-Reiter mehr – eine Szene (3D oder Schichten)
     CentralPanel::default()
         .frame(Frame::NONE)

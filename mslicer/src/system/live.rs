@@ -9,7 +9,8 @@
 //!  "models":[{"name":"Modell","path":"/tmp/x.stl","color":[0.7,0.7,0.75],"role":"model"},
 //!            {"name":"Stützen + Raft (44)","path":"/tmp/y.stl","role":"supports"}]}
 //! {"cmd":"status","text":"Stützen generiert: 44","level":"ok"}
-//! {"cmd":"tip","tab":"supports","title":"Spitze verstärken","kind":"Vorschlag","text":"…"}
+//! {"cmd":"tip","tab":"supports","title":"Spitze verstärken","kind":"Vorschlag","text":"…",
+//!  "options":["Verstärken","So lassen"]}
 //! {"cmd":"sliced","path":"/tmp/x.goo"}
 //! {"cmd":"clear"}
 //! {"cmd":"card","tab":"supports","title":"Halt","blocks":[{"head":"…","tag":"…","rows":[["Inseln ohne Halt","0","ok"]]}]}
@@ -19,15 +20,29 @@
 //! vom Nutzer selbst geladene Modelle bleiben unberührt. `role`, `rotation_deg` und `supports`
 //! sind optional: die Meshes sind bereits gedreht, die Drehung bzw. Stützenzahl des Assistenten
 //! wird nur angezeigt. `level` einer Statusmeldung (`ok` | `warn`) färbt nur den Punkt im
-//! Protokoll. Ein `tip` erscheint im Assistent-Bereich unten links, solange sein Reiter aktiv ist;
-//! leerer Titel und Text entfernen ihn. Die App bietet dazu keine Knöpfe an – bestätigt wird im Chat.
+//! Protokoll. Ein `tip` erscheint als Vorschlag im Verlauf der Chat-Leiste, mit Antwortknöpfen aus
+//! `options` (sonst „Übernehmen“/„Verwerfen“); ein Klick schickt die Antwort als Nachricht. Leerer
+//! Titel und Text werden ignoriert. Eine `card` steht in der Ergebnis-Karte ihres Reiters, im
+//! Chat als Verweis. Szene, Slice-Ergebnis, Leeren und Statuszeilen erscheinen als Systemzeilen
+//! im Chat. Die vorige Szene samt Karten bleibt im Speicher („Vorige Szene“ in der Chat-Leiste).
+//!
+//! Absender und Schreibsperre: Clients senden zuerst `{"cmd":"hello","client":"<kennung>","pid":N}`
+//! (ohne hello heißt der Client „unbekannt“). Mehrere Verbindungen sind möglich, aber nur der
+//! Besitzer darf schreiben (`scene`, `sliced`, `clear`, `card`, `tip`); die erste Verbindung wird
+//! Besitzer, nach seiner Trennung ist der Platz frei. Alle anderen erhalten auf schreibende
+//! Befehle (und auf ihr hello) `err mslicer ist mit einer anderen Sitzung verbunden: <Besitzer>`;
+//! `status` geht durch und erscheint mit Absender im Protokoll. Ein Client, dessen Kennung mit
+//! `mslicer-chat` beginnt (der eingebaute Chat), übernimmt beim hello automatisch.
 
 use std::{
     fs::File,
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::SystemTime,
 };
@@ -67,6 +82,12 @@ const LOG_LINES: usize = 12;
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum Command {
+    /// Erste Nachricht eines Clients: Kennung (für Protokoll und Schreibsperre) und Prozess-ID.
+    Hello {
+        client: String,
+        #[serde(default)]
+        pid: Option<u32>,
+    },
     Scene {
         title: Option<String>,
         platform: Option<Platform>,
@@ -92,6 +113,9 @@ enum Command {
         kind: String,
         #[serde(default)]
         text: String,
+        /// Antwortknöpfe (leer: „Übernehmen“ / „Verwerfen“)
+        #[serde(default)]
+        options: Vec<String>,
     },
     Sliced {
         path: PathBuf,
@@ -127,12 +151,13 @@ pub struct CardBlock {
     pub rows: Vec<Vec<String>>,
 }
 
-/// Vorschlag des Assistenten (nur Anzeige; bestätigt wird im Chat).
+/// Vorschlag bzw. Rückfrage des Assistenten (im Chat-Verlauf mit Antwortknöpfen).
 #[derive(Clone, Default)]
 pub struct Tip {
     pub title: String,
     pub kind: String,
     pub text: String,
+    pub options: Vec<String>,
 }
 
 /// Einstufung eines Protokolleintrags (Farbe des Punkts).
@@ -210,26 +235,132 @@ pub struct LiveModelInfo {
     pub owner: Option<ModelId>,
 }
 
+/// Nachricht vom Listener an die UI. `from` ist die Kennung des sendenden Clients.
 enum Message {
-    Connected(bool),
     Scene {
         title: Option<String>,
         platform: Option<Platform>,
         models: Vec<(String, Mesh, Option<[f32; 3]>, LiveRole)>,
         rotation_deg: Option<[f32; 3]>,
         supports: Option<usize>,
+        from: String,
     },
+    /// Protokolleintrag (Statuszeile eines Clients oder Ereignis des Live-Kanals)
     Status(String, LogLevel),
-    Sliced(PathBuf),
-    Clear,
+    Sliced { path: PathBuf, from: String },
+    Clear { from: String },
     Card(String, Card),
     Tip(String, Tip),
+}
+
+/// Kennung eines Clients ohne `hello`.
+fn unknown_client() -> String {
+    tr!("unknown").to_owned()
+}
+
+/// Antwort an abgelehnte Clients (fester Text, der MCP-Server erkennt „anderen Sitzung“).
+const BUSY_PREFIX: &str = "mslicer ist mit einer anderen Sitzung verbunden: ";
+
+/// Kennungs-Präfix des eingebauten Chats: übernimmt beim `hello` automatisch.
+pub const CHAT_CLIENT_PREFIX: &str = "mslicer-chat";
+
+/// Verbundene Clients und Schreibsperre: nur der Besitzer darf schreiben.
+#[derive(Default)]
+struct Clients {
+    next_id: u64,
+    /// (Verbindungs-ID, Kennung), älteste zuerst
+    conns: Vec<(u64, String)>,
+    owner: Option<u64>,
+    /// Kennung des zuletzt abgelehnten Clients (solange er verbunden ist)
+    pending: Option<String>,
+}
+
+impl Clients {
+    fn name(&self, id: u64) -> Option<&str> {
+        self.conns.iter().find(|(i, _)| *i == id).map(|(_, n)| n.as_str())
+    }
+
+    /// Neue Verbindung; die erste (bzw. bei freiem Platz jede) wird Besitzer.
+    fn connect(&mut self) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.conns.push((id, unknown_client()));
+        if self.owner.is_none() {
+            self.owner = Some(id);
+        }
+        id
+    }
+
+    fn disconnect(&mut self, id: u64) {
+        self.conns.retain(|(i, _)| *i != id);
+        if self.owner == Some(id) {
+            self.owner = None;
+        }
+        self.clear_stale_pending();
+    }
+
+    fn clear_stale_pending(&mut self) {
+        if let Some(p) = &self.pending
+            && !self.conns.iter().any(|(i, n)| n == p && Some(*i) != self.owner)
+        {
+            self.pending = None;
+        }
+    }
+
+    /// `hello`: Kennung setzen; der eingebaute Chat übernimmt sofort. Danach wie ein
+    /// schreibender Befehl geprüft, damit der Client gleich erfährt, ob er schreiben darf.
+    fn hello(&mut self, id: u64, client: &str) -> Result<(), String> {
+        if let Some((_, name)) = self.conns.iter_mut().find(|(i, _)| *i == id) {
+            *name = client.to_owned();
+        }
+        if client.starts_with(CHAT_CLIENT_PREFIX) {
+            self.owner = Some(id);
+            self.clear_stale_pending();
+        }
+        self.check_write(id)
+    }
+
+    /// Darf `id` schreiben? Bei freiem Platz wird `id` Besitzer. Sonst `Err(Besitzer)`, und `id`
+    /// wird als wartender Client vermerkt.
+    fn check_write(&mut self, id: u64) -> Result<(), String> {
+        match self.owner {
+            None => {
+                self.owner = Some(id);
+                self.clear_stale_pending();
+                Ok(())
+            }
+            Some(o) if o == id => Ok(()),
+            Some(o) => {
+                self.pending = self.name(id).map(str::to_owned);
+                Err(self.name(o).map(str::to_owned).unwrap_or_else(unknown_client))
+            }
+        }
+    }
+
+    /// Macht die (jüngste) Verbindung mit dieser Kennung zum Besitzer.
+    fn take_over(&mut self, client: &str) -> bool {
+        let Some(&(id, _)) = self.conns.iter().rev().find(|(_, n)| n == client) else {
+            return false;
+        };
+        self.owner = Some(id);
+        self.clear_stale_pending();
+        true
+    }
+
+    fn owner_name(&self) -> Option<String> {
+        self.owner.and_then(|o| self.name(o)).map(str::to_owned)
+    }
+}
+
+fn lock(clients: &Mutex<Clients>) -> MutexGuard<'_, Clients> {
+    clients.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub struct Live {
     rx: Receiver<Message>,
     port: u16,
-    connected: bool,
+    /// verbundene Clients und Besitzer (geteilt mit den Verbindungs-Threads)
+    clients: Arc<Mutex<Clients>>,
     title: Option<String>,
     log: Vec<LogEntry>,
     models: Vec<ModelId>,
@@ -238,11 +369,8 @@ pub struct Live {
     rotation_deg: Option<[f32; 3]>,
     supports: Option<usize>,
     cards: std::collections::HashMap<String, Card>,
-    tips: std::collections::HashMap<String, Tip>,
-    /// Zähler neuer Vorschläge (Schichtansicht klappt den Assistent-Bereich dann auf)
-    tip_serial: u64,
-    /// Reiter des letzten neuen Vorschlags
-    tip_tab: String,
+    /// aktuelle und vorige Szene des Assistenten („Vorige Szene“)
+    memory: SceneMemory,
 }
 
 impl Live {
@@ -261,19 +389,25 @@ impl Live {
         };
         info!("Live link listening on 127.0.0.1:{port}");
         let (tx, rx) = mpsc::channel();
+        let clients = Arc::new(Mutex::new(Clients::default()));
+        let shared = clients.clone();
         thread::spawn(move || {
+            // je Verbindung ein Thread, damit weitere Clients sofort eine Antwort bekommen
             for stream in listener.incoming().flatten() {
-                let _ = tx.send(Message::Connected(true));
-                if let Err(err) = serve(stream, &tx) {
-                    warn!("Live link client error: {err}");
-                }
-                let _ = tx.send(Message::Connected(false));
+                let (tx, clients) = (tx.clone(), shared.clone());
+                thread::spawn(move || {
+                    let id = lock(&clients).connect();
+                    if let Err(err) = serve(stream, &tx, &clients, id) {
+                        warn!("Live link client error: {err}");
+                    }
+                    lock(&clients).disconnect(id);
+                });
             }
         });
         Some(Self {
             rx,
             port,
-            connected: false,
+            clients,
             title: None,
             log: vec![entry(tr!("Waiting for mslicer-ai …"), LogLevel::Info)],
             models: Vec::new(),
@@ -281,14 +415,33 @@ impl Live {
             rotation_deg: None,
             supports: None,
             cards: Default::default(),
-            tips: Default::default(),
-            tip_serial: 0,
-            tip_tab: String::new(),
+            memory: Default::default(),
         })
     }
 
+    /// Mindestens ein Client verbunden.
     pub fn connected(&self) -> bool {
-        self.connected
+        !lock(&self.clients).conns.is_empty()
+    }
+
+    /// Kennung des Clients, der schreiben darf („verbunden mit <Kennung>“).
+    pub fn owner(&self) -> Option<String> {
+        lock(&self.clients).owner_name()
+    }
+
+    /// Kennung des zuletzt abgelehnten, noch verbundenen Clients („<X> möchte übernehmen“).
+    pub fn pending_client(&self) -> Option<String> {
+        lock(&self.clients).pending.clone()
+    }
+
+    /// Gibt dem verbundenen Client `client` die Schreibrechte (Knopf „Übernehmen“).
+    /// `false`, wenn kein solcher Client verbunden ist.
+    pub fn take_over(&mut self, client: &str) -> bool {
+        let ok = lock(&self.clients).take_over(client);
+        if ok {
+            self.push_log_level(format!("{} {client}", tr!("Taken over by")), LogLevel::Ok);
+        }
+        ok
     }
 
     pub fn port(&self) -> u16 {
@@ -305,14 +458,9 @@ impl Live {
         &self.log
     }
 
-    /// Vorschlag des Assistenten für einen Reiter, falls vorhanden.
-    pub fn tip(&self, tab: &str) -> Option<&Tip> {
-        self.tips.get(tab)
-    }
-
-    /// Zähler, der mit jedem neuen Vorschlag steigt, und der Reiter dieses Vorschlags.
-    pub fn last_tip(&self) -> (u64, &str) {
-        (self.tip_serial, &self.tip_tab)
+    /// Gibt es eine vorige Szene, die [`restore_previous_scene`] wiederherstellen kann?
+    pub fn has_previous_scene(&self) -> bool {
+        self.memory.previous.is_some()
     }
 
     /// Ergebnis-Karte des Assistenten für einen Reiter – nur solange dessen Modelle noch in der
@@ -373,31 +521,88 @@ fn now() -> String {
     local
 }
 
-fn serve(stream: TcpStream, tx: &Sender<Message>) -> Result<()> {
+fn serve(stream: TcpStream, tx: &Sender<Message>, clients: &Mutex<Clients>, id: u64) -> Result<()> {
     let mut writer = stream.try_clone()?;
     let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    let mut conn = Conn { id, announced: false, rejected: false };
+    let result = (|| -> Result<()> {
+        for line in reader.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let reply = match handle(&line, tx, clients, &mut conn) {
+                Ok(()) => "ok".to_string(),
+                Err(err) => format!("err {err:#}"),
+            };
+            writeln!(writer, "{reply}")?;
+            writer.flush()?;
         }
-        let reply = match handle(&line, tx) {
-            Ok(()) => "ok".to_string(),
-            Err(err) => format!("err {err:#}"),
-        };
-        writeln!(writer, "{reply}")?;
-        writer.flush()?;
+        Ok(())
+    })();
+    if conn.announced {
+        let name = lock(clients).name(id).map(str::to_owned).unwrap_or_else(unknown_client);
+        let _ = tx.send(Message::Status(format!("{} {name}", tr!("Disconnected:")), LogLevel::Info));
     }
-    Ok(())
+    result
 }
 
-fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
+/// Zustand einer Verbindung im Listener-Thread.
+struct Conn {
+    id: u64,
+    /// „Verbunden: …“ schon protokolliert (beim hello bzw. ersten Befehl älterer Clients)
+    announced: bool,
+    /// Ablehnung schon protokolliert (nur einmal je Verbindung)
+    rejected: bool,
+}
+
+fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut Conn) -> Result<()> {
+    let cmd: Result<Command> = serde_json::from_str(line).context("invalid command");
+    if !conn.announced {
+        conn.announced = true;
+        let name = match &cmd {
+            Ok(Command::Hello { client, pid }) => {
+                info!("Live link: client {client:?} (pid {pid:?})");
+                client.clone()
+            }
+            _ => unknown_client(),
+        };
+        let _ = tx.send(Message::Status(format!("{} {name}", tr!("Connected:")), LogLevel::Ok));
+    }
+    let cmd = cmd?;
+    // Schreibsperre: nur der Besitzer darf die Szene ändern
+    let check = {
+        let mut c = lock(clients);
+        match &cmd {
+            Command::Hello { client, .. } => Some(c.hello(conn.id, client)),
+            Command::Status { .. } => None,
+            _ => Some(c.check_write(conn.id)),
+        }
+    };
+    let from = lock(clients).name(conn.id).map(str::to_owned).unwrap_or_else(unknown_client);
+    match check {
+        Some(Ok(())) => conn.rejected = false,
+        Some(Err(_)) | None => {}
+    }
+    if let Some(Err(owner)) = check {
+        if !conn.rejected {
+            conn.rejected = true;
+            let _ = tx.send(Message::Status(
+                format!("{} {from} – {} {owner}", tr!("Rejected:"), tr!("mslicer is connected to")),
+                LogLevel::Warn,
+            ));
+        }
+        anyhow::bail!("{BUSY_PREFIX}{owner}");
+    }
+    if let Command::Hello { .. } = cmd {
+        return Ok(());
+    }
     anyhow::ensure!(
         assistant_enabled(),
         "assistant is switched off in mslicer (Tools > Assistant)"
     );
-    let cmd: Command = serde_json::from_str(line).context("invalid command")?;
     let msg = match cmd {
+        Command::Hello { .. } => unreachable!("oben beantwortet"),
         Command::Scene {
             title,
             platform,
@@ -421,18 +626,41 @@ fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
                 models: loaded,
                 rotation_deg,
                 supports,
+                from,
             }
         }
-        Command::Status { text, level } => Message::Status(text, LogLevel::parse(level.as_deref())),
-        Command::Tip { tab, title, kind, text } => Message::Tip(tab, Tip { title, kind, text }),
+        Command::Status { text, level } => {
+            // Statuszeilen anderer Sitzungen mit Absender
+            let owner = matches!(lock(clients).owner, Some(o) if o == conn.id);
+            let text = if owner { text } else { format!("{from}: {text}") };
+            Message::Status(text, LogLevel::parse(level.as_deref()))
+        }
+        Command::Tip { tab, title, kind, text, options } => Message::Tip(tab, Tip { title, kind, text, options }),
         Command::Sliced { path } => {
             anyhow::ensure!(path.exists(), "{} does not exist", path.display());
-            Message::Sliced(path)
+            Message::Sliced { path, from }
         }
-        Command::Clear => Message::Clear,
+        Command::Clear => Message::Clear { from },
         Command::Card { tab, title, blocks } => Message::Card(tab, Card { title, blocks }),
     };
     tx.send(msg).ok().context("ui closed")
+}
+
+/// Szene des Assistenten, wie sie zuletzt geschickt wurde (Meshes teilen sich die Daten).
+#[derive(Clone)]
+struct SceneData {
+    title: Option<String>,
+    platform: Option<Platform>,
+    models: Vec<(String, Mesh, Option<[f32; 3]>, LiveRole)>,
+    rotation_deg: Option<[f32; 3]>,
+    supports: Option<usize>,
+}
+
+/// Aktuelle Szene und die vorige samt ihren Karten (ein Schritt zurück).
+#[derive(Default)]
+struct SceneMemory {
+    current: Option<SceneData>,
+    previous: Option<(Option<SceneData>, std::collections::HashMap<String, Card>)>,
 }
 
 /// Pro Frame aus `App::update` aufrufen.
@@ -445,43 +673,38 @@ pub fn process(app: &mut App, _ctx: &Context) {
 
     for msg in messages {
         match msg {
-            Message::Connected(c) => {
-                let live = app.live.as_mut().unwrap();
-                live.connected = c;
-                if c {
-                    live.push_log_level(tr!("mslicer-ai connected"), LogLevel::Ok);
-                } else {
-                    live.push_log(tr!("mslicer-ai disconnected"));
-                }
+            Message::Status(text, level) => {
+                app.assistant_chat.push_system(text.clone());
+                app.live.as_mut().unwrap().push_log_level(text, level);
             }
-            Message::Status(text, level) => app.live.as_mut().unwrap().push_log_level(text, level),
             Message::Tip(tab, tip) => {
-                let live = app.live.as_mut().unwrap();
-                if tip.title.is_empty() && tip.text.is_empty() {
-                    live.tips.remove(&tab);
-                } else {
-                    live.tip_serial += 1;
-                    live.tip_tab = tab.clone();
-                    live.tips.insert(tab, tip);
+                if !(tip.title.is_empty() && tip.text.is_empty()) {
+                    let Tip { title, kind, text, options } = tip;
+                    app.assistant_chat.push_tip(&tab, &title, &kind, &text, options);
+                    // eine Rückfrage braucht eine Antwort: eingeklappte Leiste aufklappen
+                    app.config.ui.assistant_collapsed = false;
                 }
             }
             Message::Card(tab, card) => {
+                if !card.blocks.is_empty() {
+                    app.assistant_chat.push_card(&tab, &card.title);
+                }
                 app.live.as_mut().unwrap().cards.insert(tab, card);
             }
-            Message::Clear => {
-                let live = app.live.as_mut().unwrap();
-                live.cards.clear();
-                live.tips.clear();
+            Message::Clear { from } => {
+                remember_current(app.live.as_mut().unwrap());
+                app.live.as_mut().unwrap().cards.clear();
                 remove_live_models(app);
-                app.live.as_mut().unwrap().push_log(tr!("Scene cleared"));
+                let text = format!("{} {from}", tr!("Scene cleared by"));
+                app.assistant_chat.push_system(text.clone());
+                app.live.as_mut().unwrap().push_log(text);
             }
-            Message::Sliced(path) => {
+            Message::Sliced { path, from } => {
                 let name = path.file_name().map(|x| x.to_string_lossy().into_owned());
                 app.tasks.add(LoadSliced::new(path));
-                app.live
-                    .as_mut()
-                    .unwrap()
-                    .push_log(format!("{} {}", tr!("Slice result loaded:"), name.unwrap_or_default()));
+                let text = format!("{} {} ({} {from})", tr!("Slice result loaded:"), name.unwrap_or_default(), tr!("sent by"));
+                app.assistant_chat.push_system(text.clone());
+                app.live.as_mut().unwrap().push_log(text);
             }
             Message::Scene {
                 title,
@@ -489,53 +712,94 @@ pub fn process(app: &mut App, _ctx: &Context) {
                 models,
                 rotation_deg,
                 supports,
+                from,
             } => {
-                if let Some(p) = platform {
-                    let cfg = &mut app.project.slice_config;
-                    cfg.platform_resolution = Vector2::new(p.resolution_px[0], p.resolution_px[1]);
-                    cfg.platform_size = Vector3::from(p.size_mm).map(Milimeters::new);
-                }
-                // Kennung des bisherigen Live-Modells (Name, Flächen, Bounds), um bei bloßem
-                // Stützen-Update die Kamera nicht zu verstellen
-                let before = live_model_key(app);
-                remove_live_models(app);
-                let platform_size = app.project.slice_config.platform_size;
-                let mut ids = Vec::new();
-                let mut roles = Vec::new();
                 let count = models.len();
-                for (name, mesh, color, role) in models {
-                    let mut model = Model::from_mesh(mesh).with_name(name);
-                    model = match color {
-                        Some([r, g, b]) => model.with_color(LinearRgb::new(r, g, b)),
-                        None => model.with_random_color(),
-                    };
-                    model.update_oob(&platform_size);
-                    app.tasks.add(MeshAnalysis::new(&model));
-                    ids.push(model.id);
-                    roles.push(role);
-                    app.project.models.push(model);
-                }
-                // neues Modell gleich auswählen: das mit Rolle „model“, sonst das erste
-                let pick = roles.iter().position(|r| *r == LiveRole::Model).unwrap_or(0);
-                if let Some(&id) = ids.get(pick) {
-                    app.state.selected.clear();
-                    app.state.selected.model_clicked(id, false);
-                }
-                let live = app.live.as_mut().unwrap();
-                live.models = ids;
-                live.roles = roles;
-                if live_model_key(app).is_some_and(|key| before.as_ref() != Some(&key)) {
-                    app.state.pending_view_all = true;
-                }
-                let live = app.live.as_mut().unwrap();
-                live.rotation_deg = rotation_deg;
-                live.supports = supports;
-                if title.is_some() {
-                    live.title = title;
-                }
-                live.push_log(format!("{} ({count} {})", tr!("Scene updated"), tr!("objects")));
+                let scene = SceneData { title, platform, models, rotation_deg, supports };
+                remember_current(app.live.as_mut().unwrap());
+                apply_scene(app, scene);
+                let text = format!("{} {from} ({count} {})", tr!("Scene updated by"), tr!("objects"));
+                app.assistant_chat.push_system(text.clone());
+                app.live.as_mut().unwrap().push_log(text);
             }
         }
+    }
+}
+
+/// Merkt die aktuelle Szene samt Karten als vorige (vor einer neuen Szene oder dem Leeren).
+fn remember_current(live: &mut Live) {
+    if let Some(current) = live.memory.current.take() {
+        live.memory.previous = Some((Some(current), live.cards.clone()));
+    }
+}
+
+/// „Vorige Szene“: stellt die Szene vor der letzten Änderung des Assistenten samt ihren Karten
+/// wieder her (ein Schritt); die ersetzte Szene wird zur vorigen, ein zweiter Aufruf geht also
+/// wieder vor.
+pub fn restore_previous_scene(app: &mut App) {
+    let Some(live) = app.live.as_mut() else {
+        return;
+    };
+    let Some((scene, cards)) = live.memory.previous.take() else {
+        return;
+    };
+    let current = live.memory.current.take();
+    let current_cards = std::mem::replace(&mut live.cards, cards);
+    live.memory.previous = Some((current, current_cards));
+    match scene {
+        Some(scene) => apply_scene(app, scene),
+        None => remove_live_models(app),
+    }
+    let text = tr!("Previous scene restored");
+    app.assistant_chat.push_system(text);
+    app.live.as_mut().unwrap().push_log(text);
+}
+
+/// Ersetzt die Live-Modelle durch `scene` und merkt sie als aktuelle Szene.
+fn apply_scene(app: &mut App, scene: SceneData) {
+    app.live.as_mut().unwrap().memory.current = Some(scene.clone());
+    let SceneData { title, platform, models, rotation_deg, supports } = scene;
+    if let Some(p) = platform {
+        let cfg = &mut app.project.slice_config;
+        cfg.platform_resolution = Vector2::new(p.resolution_px[0], p.resolution_px[1]);
+        cfg.platform_size = Vector3::from(p.size_mm).map(Milimeters::new);
+    }
+    // Kennung des bisherigen Live-Modells (Name, Flächen, Bounds), um bei bloßem
+    // Stützen-Update die Kamera nicht zu verstellen
+    let before = live_model_key(app);
+    remove_live_models(app);
+    let platform_size = app.project.slice_config.platform_size;
+    let mut ids = Vec::new();
+    let mut roles = Vec::new();
+    for (name, mesh, color, role) in models {
+        let mut model = Model::from_mesh(mesh).with_name(name);
+        model = match color {
+            Some([r, g, b]) => model.with_color(LinearRgb::new(r, g, b)),
+            None => model.with_random_color(),
+        };
+        model.update_oob(&platform_size);
+        app.tasks.add(MeshAnalysis::new(&model));
+        ids.push(model.id);
+        roles.push(role);
+        app.project.models.push(model);
+    }
+    // neues Modell gleich auswählen: das mit Rolle „model“, sonst das erste
+    let pick = roles.iter().position(|r| *r == LiveRole::Model).unwrap_or(0);
+    if let Some(&id) = ids.get(pick) {
+        app.state.selected.clear();
+        app.state.selected.model_clicked(id, false);
+    }
+    let live = app.live.as_mut().unwrap();
+    live.models = ids;
+    live.roles = roles;
+    if live_model_key(app).is_some_and(|key| before.as_ref() != Some(&key)) {
+        app.state.pending_view_all = true;
+    }
+    let live = app.live.as_mut().unwrap();
+    live.rotation_deg = rotation_deg;
+    live.supports = supports;
+    if title.is_some() {
+        live.title = title;
     }
 }
 
@@ -558,4 +822,79 @@ fn remove_live_models(app: &mut App) {
     live.rotation_deg = None;
     live.supports = None;
     app.project.models.retain(|m| !ids.contains(&m.id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_lock() {
+        let mut c = Clients::default();
+        let a = c.connect();
+        let b = c.connect();
+        assert_eq!(c.hello(a, "mslicer-ai (PID 1)"), Ok(()));
+        // zweiter Client: hello und schreibende Befehle abgelehnt, Besitzer genannt
+        assert_eq!(c.hello(b, "mslicer-ai (PID 2)"), Err("mslicer-ai (PID 1)".into()));
+        assert_eq!(c.check_write(b), Err("mslicer-ai (PID 1)".into()));
+        assert_eq!(c.owner_name().as_deref(), Some("mslicer-ai (PID 1)"));
+        assert_eq!(c.pending.as_deref(), Some("mslicer-ai (PID 2)"));
+        assert_eq!(c.check_write(a), Ok(()));
+
+        // Besitzer getrennt: Platz frei, der nächste Schreibende übernimmt
+        c.disconnect(a);
+        assert_eq!(c.owner_name(), None);
+        assert_eq!(c.check_write(b), Ok(()));
+        assert_eq!(c.owner_name().as_deref(), Some("mslicer-ai (PID 2)"));
+        assert_eq!(c.pending, None);
+
+        // eingebauter Chat übernimmt beim hello sofort
+        let chat = c.connect();
+        assert_eq!(c.hello(chat, "mslicer-chat"), Ok(()));
+        assert_eq!(c.owner_name().as_deref(), Some("mslicer-chat"));
+        assert_eq!(c.check_write(b), Err("mslicer-chat".into()));
+        assert_eq!(c.pending.as_deref(), Some("mslicer-ai (PID 2)"));
+
+        // „Übernehmen“-Knopf
+        assert!(c.take_over("mslicer-ai (PID 2)"));
+        assert_eq!(c.owner_name().as_deref(), Some("mslicer-ai (PID 2)"));
+        assert_eq!(c.pending, None);
+        assert!(!c.take_over("gibt es nicht"));
+
+        // wartender Client getrennt: kein „möchte übernehmen“ mehr
+        assert!(c.check_write(chat).is_err());
+        assert_eq!(c.pending.as_deref(), Some("mslicer-chat"));
+        c.disconnect(chat);
+        assert_eq!(c.pending, None);
+    }
+
+    #[test]
+    fn handle_rejects_second_client() {
+        let clients = Mutex::new(Clients::default());
+        let (tx, rx) = mpsc::channel();
+        let mut a = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
+        let mut b = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
+        handle(r#"{"cmd":"hello","client":"A","pid":1}"#, &tx, &clients, &mut a).unwrap();
+        let err = handle(r#"{"cmd":"hello","client":"B","pid":2}"#, &tx, &clients, &mut b).unwrap_err();
+        assert_eq!(err.to_string(), format!("{BUSY_PREFIX}A"));
+        let card = r#"{"cmd":"card","tab":"model","title":"x","blocks":[]}"#;
+        assert!(handle(card, &tx, &clients, &mut b).is_err());
+        handle(r#"{"cmd":"status","text":"hallo"}"#, &tx, &clients, &mut b).unwrap();
+        // ältere Clients ohne hello heißen „unbekannt“
+        let mut c = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
+        assert!(handle(r#"{"cmd":"clear"}"#, &tx, &clients, &mut c).is_err());
+        // (Sprache kann ein paralleler i18n-Test umschalten)
+        assert!(matches!(lock(&clients).name(c.id), Some("unknown" | "unbekannt")));
+
+        let logs: Vec<String> = rx
+            .try_iter()
+            .filter_map(|m| match m {
+                Message::Status(t, _) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert!(logs.iter().any(|t| t.ends_with(": hallo") && t.starts_with('B')), "{logs:?}");
+        // Ablehnung nur einmal je Verbindung protokolliert
+        assert_eq!(logs.iter().filter(|t| t.contains(" B ")).count(), 1, "{logs:?}");
+    }
 }

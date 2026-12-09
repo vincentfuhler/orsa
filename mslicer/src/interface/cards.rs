@@ -29,15 +29,14 @@ use crate::{
         panels::{models::duplicate_selected, resin, slice_config, sliced},
         ribbon::{self, RibbonTab},
     },
-    system::live::{Card, LiveModelInfo, LiveRole, LogLevel},
+    system::live::{Card, LiveModelInfo, LiveRole},
     task::{FileDialog, ReloadModel, SplitBodies},
 };
 
 const LEFT_WIDTH: f32 = 260.0;
 const RIGHT_WIDTH: f32 = 290.0;
 pub(crate) const MARGIN: f32 = 16.0;
-const ASSIST_WIDTH: f32 = 380.0;
-/// Abstand zwischen Objekte-Karte und Assistent-Bereich
+/// Abstand zwischen den Karten
 const GAP: f32 = 12.0;
 /// Kopfzeile einer Karte samt Rahmen (zu `max_height` der Scroll-Fläche hinzu)
 const CARD_HEAD: f32 = 40.0;
@@ -45,10 +44,10 @@ const CARD_HEAD: f32 = 40.0;
 pub(crate) const SLICED_BAR: f32 = 34.0;
 /// Platz rechts für die Ergebnis-Karte samt Abständen (Fenster „Schicht-Details“ steht links daneben)
 pub(crate) const RIGHT_CARD_SPACE: f32 = MARGIN + RIGHT_WIDTH + 2.0 + GAP;
-const LOG_SHOWN: usize = 5;
-/// Zeilen je Protokolleintrag im Assistent-Bereich (danach „…“)
+/// Zeilen je Protokolleintrag (Live-Protokoll in der Chat-Leiste, danach „…“)
 const LOG_ROWS: usize = 2;
-const ASSIST_YELLOW: Color32 = Color32::from_rgb(0xe7, 0xaf, 0x00);
+/// Gelb des Assistenten (Stern, Kante von Vorschlägen)
+pub(crate) const ASSIST_YELLOW: Color32 = Color32::from_rgb(0xe7, 0xaf, 0x00);
 const PRINT_TARGET: &str = "mslicer_ai_print_target";
 
 #[derive(Clone, Copy)]
@@ -63,8 +62,6 @@ struct Style {
     warn: Color32,
     ok: Color32,
     active_bg: Color32,
-    /// eingelassene Fläche (Vorschlag im Assistent-Bereich)
-    inset: Color32,
 }
 
 fn style(theme: Theme) -> Style {
@@ -80,7 +77,6 @@ fn style(theme: Theme) -> Style {
             warn: super::theme::warn_text(Theme::Dark),
             ok: Color32::from_rgb(108, 186, 72),
             active_bg: Color32::from_rgb(47, 56, 67),
-            inset: Color32::from_rgb(35, 42, 49),
         },
         Theme::Light => Style {
             fill: Color32::from_rgb(250, 251, 253),
@@ -89,11 +85,10 @@ fn style(theme: Theme) -> Style {
             title: Color32::from_rgb(60, 66, 76),
             label: Color32::from_rgb(80, 88, 100),
             value: Color32::from_rgb(15, 18, 24),
-            weak: Color32::from_rgb(92, 100, 112), // wie theme LIGHT.text_weak: ≥ 4,5 : 1 gegen fill/head_bg/inset
+            weak: Color32::from_rgb(92, 100, 112), // wie theme LIGHT.text_weak: ≥ 4,5 : 1 gegen fill/head_bg
             warn: super::theme::warn_text(Theme::Light),
             ok: Color32::from_rgb(46, 125, 50),
             active_bg: Color32::from_rgb(236, 241, 248),
-            inset: Color32::from_rgb(240, 243, 247),
         },
     }
 }
@@ -126,70 +121,29 @@ pub(crate) fn deg3(r: [f32; 3]) -> String {
     r.map(|x| format!("{:.0}°", x.round() + 0.0).replace('-', "−")).join(" / ")
 }
 
-/// Pro Frame aus der Szene: Tastenkürzel für Modelle, die Karten und der Assistent-Bereich.
-/// `gizmo` ist nur in der 3D-Ansicht gesetzt; ohne ist es die Schichtansicht (Leiste am unteren
-/// Rand, Schichtregler rechts): dort keine Objekte-Karte, Ergebnis kompakt und der
-/// Assistent-Bereich vorübergehend eingeklappt.
+/// Pro Frame aus der Szene: Tastenkürzel für Modelle und die Karten. `viewport` ist die Szene
+/// (ohne Chat-Leiste). `gizmo` ist nur in der 3D-Ansicht gesetzt; ohne ist es die Schichtansicht
+/// (Leiste am unteren Rand, Schichtregler rechts): dort keine Objekte-Karte und Ergebnis kompakt.
 pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
     keybinds(app, ctx);
     let tab = ribbon::active_tab(ctx);
     let st = style(app.config.ui.theme);
     let layers = !gizmo;
     let bottom = MARGIN + if layers { SLICED_BAR } else { 0.0 };
-    let collapsed = assistant_collapsed(app, tab, layers);
-    // zuerst der Assistent-Bereich: seine Höhe begrenzt die Objekte-Karte darüber
-    let ui_cfg = &app.config.ui;
-    let assist_h = if ui_cfg.assistant && ui_cfg.assistant_card && app.live.is_some() {
-        let (height, toggle) = assistant(app, ctx, viewport, tab, &st, bottom, collapsed);
-        if toggle {
-            match &mut app.state.layers_assistant_collapsed {
-                Some(c) if layers => *c ^= true,
-                _ => app.config.ui.assistant_collapsed ^= true,
-            }
-        }
-        height + GAP
-    } else {
-        0.0
-    };
-    if app.config.ui.objects_card && !layers {
-        objects(app, ctx, viewport, tab, &st, bottom + assist_h);
+    // schmale Szene (breite Chat-Leiste): die Objekte-Karte weicht der Ergebnis-Karte
+    let room = viewport.width() >= LEFT_WIDTH + RIGHT_WIDTH + 2.0 + 2.0 * MARGIN + GAP;
+    if app.config.ui.objects_card && !layers && (room || !app.config.ui.result_card) {
+        objects(app, ctx, viewport, tab, &st, bottom);
     }
     if app.config.ui.result_card {
         result(app, ctx, viewport, tab, &st, gizmo, bottom);
     }
 }
 
-/// Eingeklappt? In 3D die gespeicherte Einstellung. In der Schichtansicht ein vorübergehender
-/// Zustand: anfangs eingeklappt, auf bei einem neuen Vorschlag zum aktiven Reiter, manuell
-/// umschaltbar bis zum Verlassen der Schichtansicht.
-fn assistant_collapsed(app: &mut App, tab: RibbonTab, layers: bool) -> bool {
-    let state = &mut app.state;
-    if !layers {
-        state.layers_assistant_collapsed = None;
-        return app.config.ui.assistant_collapsed;
-    }
-    let (serial, tip_tab) = app.live.as_ref().map(|l| l.last_tip()).unwrap_or((0, ""));
-    let collapsed = match state.layers_assistant_collapsed {
-        Some(c) => c,
-        None => {
-            state.layers_tip_serial = serial;
-            true
-        }
-    };
-    let collapsed = if serial != state.layers_tip_serial {
-        state.layers_tip_serial = serial;
-        collapsed && tip_tab != tab_key(tab)
-    } else {
-        collapsed
-    };
-    state.layers_assistant_collapsed = Some(collapsed);
-    collapsed
-}
-
-// ---------------------------------------------------------------- unten links: Assistent
+// ---------------------------------------------------------------- Bausteine für die Chat-Leiste
 
 /// Name des Reiters wie im Menüband.
-fn tab_name(tab: RibbonTab) -> &'static str {
+pub(crate) fn tab_name(tab: RibbonTab) -> &'static str {
     match tab {
         RibbonTab::Model => tr!("Model"),
         RibbonTab::Orient => tr!("Orient"),
@@ -201,21 +155,8 @@ fn tab_name(tab: RibbonTab) -> &'static str {
     }
 }
 
-/// Schlüssel des Reiters im Live-Protokoll (`card`, `tip`).
-fn tab_key(tab: RibbonTab) -> &'static str {
-    match tab {
-        RibbonTab::Model => "model",
-        RibbonTab::Orient => "orient",
-        RibbonTab::Supports => "supports",
-        RibbonTab::Slice => "slice",
-        RibbonTab::Print => "print",
-        RibbonTab::Tools => "tools",
-        RibbonTab::View => "view",
-    }
-}
-
 /// Vierzackiger Stern des Assistenten (aus konvexen Vierecken, egui füllt nur konvex).
-fn star(ui: &Ui, center: Pos2, r: f32, color: Color32) {
+pub(crate) fn star(ui: &Ui, center: Pos2, r: f32, color: Color32) {
     let k = r * 0.22;
     for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
         let tip = center + vec2(dx, dy) * r;
@@ -226,143 +167,23 @@ fn star(ui: &Ui, center: Pos2, r: f32, color: Color32) {
     }
 }
 
-/// Assistent-Bereich: Kopf (einklappbar), Verbindung, Protokoll, ggf. Vorschlag.
-/// Liefert die gezeichnete Höhe und ob der Kopf angeklickt wurde (Ein-/Ausklappen).
-#[allow(clippy::too_many_arguments)]
-fn assistant(app: &App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Style, bottom: f32, collapsed: bool) -> (f32, bool) {
-    let Some(live) = app.live.as_ref() else {
-        return (0.0, false);
-    };
-    let st = *st;
-    let mut toggle = false;
-    let pos = pos2(viewport.left() + MARGIN, viewport.bottom() - bottom);
-    let area = Area::new(Id::new("mslicer_ai_assistant"))
-        .fixed_pos(pos)
-        .pivot(Align2::LEFT_BOTTOM)
-        .order(Order::Middle)
-        .constrain(false)
-        .show(ctx, |ui| {
-            let frame = Frame::new()
-                .fill(st.fill)
-                .stroke(Stroke::new(1.0_f32, st.line))
-                .corner_radius(CornerRadius::same(2))
-                .show(ui, |ui| {
-                    ui.set_width(ASSIST_WIDTH);
-                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-
-                    // Kopf: Stern, „ASSISTENT“, rechts der aktive Reiter und Pfeil
-                    let (rect, head) = ui.allocate_exact_size(vec2(ASSIST_WIDTH, 34.0), Sense::click());
-                    if head.hovered() {
-                        ui.painter().rect_filled(rect, 0.0, st.head_bg.gamma_multiply(0.6));
-                    }
-                    star(ui, rect.left_center() + vec2(19.0, 0.0), 7.0, ASSIST_YELLOW);
-                    let p = ui.painter();
-                    p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, tr!("Assistant").to_uppercase(), FontId::proportional(11.0), st.title);
-                    let arrow = if collapsed { egui_phosphor::regular::CARET_RIGHT } else { egui_phosphor::regular::CARET_DOWN };
-                    p.text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, format!("{}  {arrow}", tab_name(tab)), FontId::proportional(11.0), st.weak);
-                    toggle = head.on_hover_cursor(CursorIcon::PointingHand).clicked();
-                    if collapsed {
-                        return;
-                    }
-                    hline(ui, &st);
-
-                    // Verbindung, rechts der Titel der Szene
-                    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 2 }).show(ui, |ui| {
-                        ui.set_width(ASSIST_WIDTH - 24.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let (dot, text) = if live.connected() {
-                                (st.ok, format!("{} · {} {}", tr!("connected"), tr!("Port"), live.port()))
-                            } else {
-                                (st.weak, tr!("waiting for connection").to_owned())
-                            };
-                            let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 4.0, dot);
-                            ui.label(RichText::new(text).size(12.0).color(st.label));
-                            if let Some(title) = live.title() {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.add(Label::new(RichText::new(title).size(12.0).color(st.weak)).truncate());
-                                });
-                            }
-                        });
-                    });
-
-                    // Protokoll: die letzten Einträge
-                    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 10 }).show(ui, |ui| {
-                        ui.set_width(ASSIST_WIDTH - 24.0);
-                        ui.spacing_mut().item_spacing = vec2(0.0, 5.0);
-                        ui.label(RichText::new(tr!("Log").to_uppercase()).size(10.0).strong().color(st.weak));
-                        let log = live.log();
-                        for e in &log[log.len().saturating_sub(LOG_SHOWN)..] {
-                            let color = match e.level {
-                                LogLevel::Info => Color32::from_rgb(0x8b, 0x95, 0xa3),
-                                LogLevel::Ok => st.ok,
-                                LogLevel::Warn => st.warn,
-                            };
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let (r, _) = ui.allocate_exact_size(vec2(34.0, 16.0), Sense::hover());
-                                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, &e.time, FontId::proportional(12.0), st.weak);
-                                let (r, _) = ui.allocate_exact_size(vec2(6.0, 16.0), Sense::hover());
-                                ui.painter().circle_filled(r.center(), 3.0, color);
-                                log_text(ui, &st, &e.text);
-                            });
-                        }
-                    });
-
-                    // Vorschlag zum aktiven Reiter – nur Anzeige, bestätigt wird im Chat
-                    if let Some(tip) = live.tip(tab_key(tab)) {
-                        Frame::new().inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 12 }).show(ui, |ui| {
-                            let inner = Frame::new()
-                                .fill(st.inset)
-                                .stroke(Stroke::new(1.0_f32, st.line))
-                                .corner_radius(CornerRadius::same(2))
-                                .inner_margin(Margin::same(12))
-                                .show(ui, |ui| {
-                                    ui.set_width(ASSIST_WIDTH - 48.0);
-                                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add(Label::new(RichText::new(&tip.title).size(13.0).strong().color(st.value)).wrap());
-                                        if !tip.kind.is_empty() {
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                ui.label(RichText::new(&tip.kind).size(11.0).color(st.weak));
-                                            });
-                                        }
-                                    });
-                                    if !tip.text.is_empty() {
-                                        ui.add(Label::new(RichText::new(&tip.text).size(12.0).color(st.label)).wrap());
-                                    }
-                                    note(ui, &st, tr!("Confirm in the chat"));
-                                });
-                            let r = inner.response.rect;
-                            ui.painter().vline(r.left() + 1.0, r.y_range(), Stroke::new(2.0_f32, ASSIST_YELLOW));
-                        });
-                    }
-                });
-            // gelbe Oberkante
-            let r = frame.response.rect;
-            ui.painter().hline(r.x_range(), r.top() + 1.0, Stroke::new(2.0_f32, ASSIST_YELLOW));
-        });
-    (area.response.rect.height(), toggle)
-}
-
 /// Protokolleintrag: Dateipfade auf den Dateinamen gekürzt, höchstens [`LOG_ROWS`] Zeilen
 /// (dann „…“); der volle Text steht im Tooltip.
-fn log_text(ui: &mut Ui, st: &Style, text: &str) {
+pub(crate) fn log_text(ui: &mut Ui, color: Color32, text: &str) {
     let short = short_paths(text);
-    let mut job = LayoutJob::simple(short.to_string(), FontId::proportional(12.0), st.value, ui.available_width());
+    let mut job = LayoutJob::simple(short.to_string(), FontId::proportional(12.0), color, ui.available_width());
     job.wrap.max_rows = LOG_ROWS;
     job.wrap.overflow_character = Some('…');
     let (pos, galley, response) = Label::new(job).wrap().selectable(false).layout_in_ui(ui);
     let cut = galley.elided || short != text;
-    ui.painter().galley(pos, galley, st.value);
+    ui.painter().galley(pos, galley, color);
     if cut {
         response.on_hover_text(text);
     }
 }
 
 /// Ersetzt Dateipfade („/Users/…/teil.stl“, „C:\…\teil.stl“, „~/…“) durch den Dateinamen.
-fn short_paths(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn short_paths(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains(['/', '\\']) {
         return text.into();
     }
@@ -1380,7 +1201,7 @@ mod tests {
     fn weak_text_contrast() {
         for theme in [Theme::Dark, Theme::Light] {
             let st = style(theme);
-            for bg in [st.fill, st.head_bg, st.inset, st.active_bg] {
+            for bg in [st.fill, st.head_bg, st.active_bg] {
                 let c = contrast(st.weak, bg);
                 assert!(c >= 4.5, "{theme:?}: weak {c:.2} < 4.5 gegen {bg:?}");
             }

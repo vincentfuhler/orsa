@@ -68,7 +68,11 @@ const STDERR_MAX: usize = 4000;
 /// Ein Eintrag im Chatverlauf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatEntry {
-    User(String),
+    /// Nachricht des Nutzers; `via_button` = über einen Assistenten-Knopf im Menüband gesendet.
+    User {
+        text: String,
+        via_button: bool,
+    },
     /// Antworttext von Claude; wird beim Streamen fortlaufend verlängert.
     Assistant(String),
     /// Werkzeugaufruf (voller Name, z. B. `mcp__mslicer-ai__render`, und gekürzte Eingabe).
@@ -88,9 +92,22 @@ pub enum ChatEntry {
         duration: Duration,
         is_error: bool,
     },
-    /// Systemereignis (Live-Ereignisse der App, „fortgesetzt“, „abgebrochen“ …).
+    /// Systemereignis (Live-Ereignisse der App, „fortgesetzt“, „abgebrochen“ …), mit
+    /// vorangestellter Uhrzeit „HH:MM · …“.
     System(String),
     Error(ChatError),
+    /// Ergebnis-Karte des Assistenten (Live-Kanal `card`); im Chat nur als Verweis auf den Reiter.
+    Card { tab: String, title: String },
+    /// Vorschlag oder Rückfrage des Assistenten (Live-Kanal `tip`) mit Antwortknöpfen;
+    /// `answer` = gewählte Antwort, danach nur noch Anzeige.
+    Tip {
+        tab: String,
+        title: String,
+        kind: String,
+        text: String,
+        options: Vec<String>,
+        answer: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -577,6 +594,7 @@ fn build_command(cli: &Path, cwd: &Path, resume: Option<&str>) -> Command {
         cmd.env_remove(var);
     }
     cmd.env("PATH", child_path(cli))
+        .env("MSLICER_LIVE_CLIENT", "mslicer-chat")
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -739,6 +757,12 @@ impl AssistantChat {
     /// Schickt eine Nutzernachricht. Startet beim ersten Mal (bzw. nach Abbruch/Ende) den
     /// Kindprozess, mit `--resume`, falls eine Session-ID bekannt ist.
     pub fn send(&mut self, text: &str) -> Result<(), SendError> {
+        self.send_with(text, false)
+    }
+
+    /// Wie [`Self::send`]; `via_button` markiert die Nachricht als über einen Assistenten-Knopf
+    /// gesendet (nur Anzeige).
+    pub fn send_with(&mut self, text: &str, via_button: bool) -> Result<(), SendError> {
         let text = text.trim();
         if text.is_empty() {
             return Err(SendError::Empty);
@@ -768,7 +792,10 @@ impl AssistantChat {
             }
         };
 
-        self.entries.push(ChatEntry::User(text.to_string()));
+        self.entries.push(ChatEntry::User {
+            text: text.to_string(),
+            via_button,
+        });
         self.begin_turn();
         if started {
             self.pending = Some(text.to_string());
@@ -803,6 +830,19 @@ impl AssistantChat {
         self.finish_cancel();
     }
 
+    /// Beendet den Kindprozess (z. B. Assistent ausgeschaltet); Verlauf und Session-ID bleiben,
+    /// der nächste `send` setzt mit `--resume` fort.
+    pub fn shutdown(&mut self) {
+        if self.proc.is_none() {
+            return;
+        }
+        let busy = self.is_busy();
+        self.stop_process();
+        if busy {
+            self.finish_cancel();
+        }
+    }
+
     /// Neue Unterhaltung: Prozess beenden, Verlauf und Session-ID verwerfen.
     pub fn reset(&mut self) {
         self.switch_session(None);
@@ -820,7 +860,42 @@ impl AssistantChat {
     /// Systemereignis in den Verlauf (Live-Ereignisse der App).
     pub fn push_system(&mut self, text: impl Into<String>) {
         self.text_open = false;
-        self.entries.push(ChatEntry::System(text.into()));
+        let time = chrono::Local::now().format("%H:%M");
+        self.entries
+            .push(ChatEntry::System(format!("{time} · {}", text.into())));
+    }
+
+    /// Verweis auf eine Ergebnis-Karte des Assistenten (gleicher Verweis direkt hintereinander
+    /// nur einmal).
+    pub fn push_card(&mut self, tab: &str, title: &str) {
+        let entry = ChatEntry::Card {
+            tab: tab.to_string(),
+            title: title.to_string(),
+        };
+        if self.entries.last() != Some(&entry) {
+            self.text_open = false;
+            self.entries.push(entry);
+        }
+    }
+
+    /// Vorschlag bzw. Rückfrage des Assistenten in den Verlauf.
+    pub fn push_tip(&mut self, tab: &str, title: &str, kind: &str, text: &str, options: Vec<String>) {
+        self.text_open = false;
+        self.entries.push(ChatEntry::Tip {
+            tab: tab.to_string(),
+            title: title.to_string(),
+            kind: kind.to_string(),
+            text: text.to_string(),
+            options,
+            answer: None,
+        });
+    }
+
+    /// Merkt die gewählte Antwort am Vorschlag `index` (der Block wird dann grau).
+    pub fn answer_tip(&mut self, index: usize, choice: &str) {
+        if let Some(ChatEntry::Tip { answer, .. }) = self.entries.get_mut(index) {
+            *answer = Some(choice.to_string());
+        }
     }
 
     /// Pfade ändern (Einstellungen). Ein laufender Prozess bleibt bis zum nächsten Start.
@@ -1548,7 +1623,10 @@ done
         assert_eq!(
             &chat.entries()[..2],
             &[
-                ChatEntry::User("Hallo".into()),
+                ChatEntry::User {
+                    text: "Hallo".into(),
+                    via_button: false
+                },
                 ChatEntry::Assistant("Hallo key=unset turn=1".into()),
             ]
         );
