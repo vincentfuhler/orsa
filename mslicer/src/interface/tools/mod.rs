@@ -60,6 +60,7 @@ macro_rules! generator_tool {
             operation.add_raster_result(config, layers, None);
         }));
         $app.slice_operation.replace(operation);
+        $app.state.print_exported = false;
         $app.panels.show_layers();
     }};
 }

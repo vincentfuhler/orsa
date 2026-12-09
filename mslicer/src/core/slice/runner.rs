@@ -121,6 +121,8 @@ impl App {
         let slice_operation =
             SliceOperation::new(slicer.progress(), post_process.clone(), Some(previews));
         self.slice_operation.replace(slice_operation);
+        // mslicer-ai: neues Ergebnis ist noch nicht gespeichert/gesendet
+        self.state.print_exported = false;
         self.panels.show_layers();
 
         let triangles = Some(triangles);

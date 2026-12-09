@@ -1344,6 +1344,8 @@ mod tests {
         assert_eq!(mark(sliced, RibbonTab::Slice), Done);
         assert_eq!(mark(StepFacts { slice_errors: 3, ..sliced }, RibbonTab::Slice), Problem);
         assert_eq!(mark(sliced, RibbonTab::Print), Open);
+        // neues Slice-Ergebnis setzt print_exported zurück → Drucken wieder offen
+        assert_eq!(mark(StepFacts { exported: false, ..sliced }, RibbonTab::Print), Open);
         assert_eq!(mark(StepFacts { exported: true, ..sliced }, RibbonTab::Print), Done);
     }
 

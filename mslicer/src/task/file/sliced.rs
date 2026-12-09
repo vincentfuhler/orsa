@@ -112,6 +112,7 @@ impl Task for LoadSliced {
                 operation.set_loaded();
 
                 app.slice_operation.replace(operation);
+                app.state.print_exported = false;
                 app.panels.show_layers();
 
                 PollResult::complete()

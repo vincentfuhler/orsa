@@ -289,7 +289,10 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
         });
     }
 
-    discard.then(|| app.slice_operation = None);
+    if discard {
+        app.slice_operation = None;
+        app.state.print_exported = false;
+    }
     // mslicer-ai: Karten wie im Entwurf auch über der Schichtansicht
     crate::interface::cards::ui(app, ctx, view_rect, false);
 }
