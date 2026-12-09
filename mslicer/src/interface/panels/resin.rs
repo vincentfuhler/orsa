@@ -83,12 +83,15 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
 
 /// „…“-Menü neben der Profilwahl: Abweichung übernehmen/verwerfen und Profile verwalten.
 fn menu(app: &mut App, ui: &mut Ui, current: Option<&(String, Resin)>, modified: bool) {
-    let resp = ui
-        .add(egui::Button::new(RichText::new(egui_phosphor::regular::DOTS_THREE).size(13.0)).min_size(egui::vec2(24.0, 24.0)))
-        .on_hover_text(tr!("Manage resin profiles"));
+    // mslicer-ai: weicht das Harz vom Profil ab, bekommt der Knopf einen gelben Rand
+    let differs = modified && current.is_some();
+    let mut button = egui::Button::new(RichText::new(egui_phosphor::regular::DOTS_THREE).size(13.0)).min_size(egui::vec2(24.0, 24.0));
+    if differs {
+        button = button.stroke(egui::Stroke::new(1.5_f32, AMBER));
+    }
+    let resp = ui.add(button).on_hover_text(tr!("Manage resin profiles"));
     egui::Popup::menu(&resp).show(|ui| {
         ui.set_width(190.0);
-        let differs = modified && current.is_some();
         if ui.add_enabled(differs, egui::Button::new(tr!("Reset to Profile"))).clicked()
             && let Some((_, resin)) = current
         {

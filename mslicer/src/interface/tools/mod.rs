@@ -47,10 +47,7 @@ macro_rules! generator_tool {
         use image::RgbaImage;
 
         use common::progress::{CombinedProgress, Progress};
-        use $crate::{
-            core::slice::SliceOperation,
-            interface::panels::Tab,
-        };
+        use $crate::core::slice::SliceOperation;
 
         let mut config = $app.project.slice_config.clone();
         let operation = SliceOperation::new(Progress::new(), CombinedProgress::new(), None);
@@ -63,7 +60,7 @@ macro_rules! generator_tool {
             operation.add_raster_result(config, layers, None);
         }));
         $app.slice_operation.replace(operation);
-        $app.panels.focus_tab(Tab::Sliced);
+        $app.panels.show_layers();
     }};
 }
 

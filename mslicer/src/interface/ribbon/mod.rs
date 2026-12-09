@@ -15,7 +15,7 @@ use crate::{
     core::{App, state::Tool},
     interface::{
         flyouts::{self, Flyout},
-        panels::{Tab, supports::generate_support},
+        panels::supports::generate_support,
         popup::{Popup, PopupApp},
         shortcuts::{self, Shortcut},
         theme::ACCENT,
@@ -246,7 +246,7 @@ fn placeholder_vec3(ui: &mut Ui) {
 }
 
 fn orient_tab(app: &mut App, ui: &mut Ui) {
-    use crate::interface::panels::{models::model, sliced};
+    use crate::interface::{cards, panels::{models::model, sliced}};
     let any = app.state.selected.has_models();
     let single = single_model(app);
     group(ui, tr!("Orient"), |ui| {
@@ -263,14 +263,21 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
     });
 
     group(ui, tr!("Rotation"), |ui| {
+        // mslicer-ai: Drehung des Assistenten ist im Modell schon eingerechnet; das Feld dreht zusätzlich
+        let assisted = single.and_then(|i| cards::assistant_model(app, i)?.rotation_deg);
         ui.vertical(|ui| {
-            ui.label(RichText::new(tr!("X / Y / Z in degrees")).size(12.0).weak());
+            let label = if assisted.is_some() { tr!("Additional X / Y / Z") } else { tr!("X / Y / Z in degrees") };
+            ui.label(RichText::new(label).size(12.0).weak());
             ui.add_enabled_ui(single.is_some(), |ui| match single {
                 Some(i) => model::rotation_field(app, ui, i),
                 None => placeholder_vec3(ui),
             })
             .response
             .on_disabled_hover_text(tr(SELECT_ONE_HINT));
+            if let Some(r) = assisted {
+                let text = format!("{} {} ({})", tr!("Assistant:"), cards::deg3(r), tr!("applied"));
+                ui.label(RichText::new(text).size(11.0).weak());
+            }
         });
     });
 
@@ -289,8 +296,9 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
             .on_disabled_hover_text(tr!("Island detection runs on the sliced result. Slice first."))
             .clicked()
             .then(|| {
+                // mslicer-ai: Ergebnis in der Schichtansicht (Reiter Slicen)
                 sliced::detect_islands(app);
-                app.panels.focus_tab(Tab::Sliced);
+                app.panels.show_layers();
             });
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
@@ -841,12 +849,9 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
             egui::Popup::menu(&resp).show(|ui| {
                 ui.checkbox(&mut app.config.ui.objects_card, tr!("Objects"));
                 ui.checkbox(&mut app.config.ui.result_card, tr!("Result Card"));
+                ui.checkbox(&mut app.config.ui.assistant_card, tr!("Assistant Panel"));
                 ui.separator();
-                for tab in [Tab::Sliced, Tab::Logs] {
-                    app.panels.checkbox(tab, |open| {
-                        ui.checkbox(open, tab.name());
-                    });
-                }
+                ui.checkbox(&mut app.config.ui.logs, tr!("Log"));
             });
             small(ui, icon!("reset"), tr!("Reset Interface"), "", true)
                 .clicked()

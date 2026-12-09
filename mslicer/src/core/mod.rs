@@ -66,7 +66,7 @@ impl App {
     pub fn init(
         render_state: RenderState,
         config_dir: PathBuf,
-        mut config: Config,
+        config: Config,
         event_collector: EventCollector,
     ) -> Self {
         let mut spacenav = SpaceNav::unconnected();
@@ -75,7 +75,7 @@ impl App {
         let slice_config = config.default_slice_config.clone();
         let mut this = Self {
             render_state,
-            panels: Panels::new(&mut config),
+            panels: Panels::new(),
             fps: FpsTracker::new(),
             config_dir,
             popup: PopupManager::default(),
@@ -155,7 +155,6 @@ impl eframe::App for App {
 
         self.config.keybinds.update(ctx);
         self.project.update();
-        self.panels.update(ctx.viewport_rect().width());
         self.fps.update();
         self.history
             .set_max_mesh_size(self.config.ui.history_max_mesh_size);
@@ -174,8 +173,6 @@ impl eframe::App for App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        // todo: save all surfaces (except slice operation?)
-        self.config.ui.panels = Some(self.panels.main_surface().clone());
         if let Err(err) = self.config.save(&self.config_dir) {
             warn!("Failed to save config: {}", err);
         } else {

@@ -13,7 +13,6 @@ use image::RgbaImage;
 
 use crate::{
     core::slice::{SliceOperation, result::GenericSliceData},
-    interface::panels::Tab,
     task::{PollResult, Task, TaskApp, TaskStatus, thread::TaskThread},
 };
 
@@ -110,7 +109,7 @@ impl Task for LoadSliced {
                 operation.set_loaded();
 
                 app.slice_operation.replace(operation);
-                app.panels.focus_tab(Tab::Sliced);
+                app.panels.show_layers();
 
                 PollResult::complete()
             })

@@ -3,10 +3,7 @@ use std::{borrow::Cow, path::PathBuf};
 use chrono::{DateTime, Duration, Utc};
 use common::units::Milimeters;
 use egui::Theme;
-use egui_dock::Tree;
 use serde::{Deserialize, Serialize};
-
-use crate::interface::panels::Tab;
 
 pub const B_PER_MIB: usize = 0x100000;
 
@@ -14,7 +11,8 @@ pub const B_PER_MIB: usize = 0x100000;
 #[serde(default)]
 pub struct UiConfig {
     // Panels
-    pub panels: Option<Tree<Tab>>,
+    // mslicer-ai: früher `panels` (gespeichertes Andock-Layout); alte Einträge werden beim
+    // Laden ignoriert und beim Speichern nicht mehr geschrieben.
     pub about: bool,
     pub tasks: bool,
 
@@ -36,6 +34,8 @@ pub struct UiConfig {
     pub result_card: bool,
     /// mslicer-ai: Assistent-Bereich unten links über der 3D-Ansicht (nur mit Live-Kanal)
     pub assistant_card: bool,
+    /// mslicer-ai: Protokoll-Fenster (Ansicht › Fenster › Bereiche)
+    pub logs: bool,
     /// mslicer-ai: Assistent-Bereich auf die Kopfzeile eingeklappt
     pub assistant_collapsed: bool,
 
@@ -183,7 +183,6 @@ impl Default for Recents {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            panels: None,
             about: true,
             tasks: true,
 
@@ -198,6 +197,7 @@ impl Default for UiConfig {
             objects_card: true,
             result_card: true,
             assistant_card: true,
+            logs: false,
             assistant_collapsed: false,
 
             update_check: UpdateCheckFrequency::EveryLaunch,

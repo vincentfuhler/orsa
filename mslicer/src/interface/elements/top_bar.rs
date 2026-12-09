@@ -4,7 +4,7 @@ use std::{collections::HashMap, path::PathBuf};
 use chrono::Utc;
 use common::{misc::human_duration, units::Seconds};
 use egui::{
-    Align, Align2, Button, Color32, ComboBox, Context, FontId, Frame, Grid, Id, Image, Layout, PopupAnchor,
+    Align, Align2, Button, Color32, Context, FontId, Frame, Grid, Id, Image, Layout, PopupAnchor,
     ProgressBar, RichText, Stroke, StrokeKind, TopBottomPanel, Ui, vec2,
 };
 use egui_phosphor::regular::{ARROW_SQUARE_IN, HOURGLASS, PUSH_PIN, X};
@@ -13,7 +13,6 @@ use crate::{
     core::{App, config::ui::RecentFile, project::Collection},
     interface::{
         components::{labeled_separator, link_button},
-        panels::slice_config,
         ribbon,
         shortcuts::{self, Shortcut},
         theme::ACCENT,
@@ -30,8 +29,9 @@ const LINK_REPORT_BUG: &str = "https://github.com/connorslade/mslicer/issues/new
 
 /// mslicer-ai: Titelzeile (ersetzt die klassische Menüzeile). Enthält nur, was nicht ins
 /// Menüband gehört: Datei-Menü (Projekt), Rückgängig/Wiederholen, Projektname,
-/// Assistent-Status, Hintergrundaufgaben, Hilfe sowie rechts Druckerwahl und „Slicen“ (aus
-/// jedem Reiter erreichbar). Alles andere steht im Menüband.
+/// Assistent-Status, Hintergrundaufgaben, Hilfe, Einstellungen sowie rechts „Slicen“ (aus
+/// jedem Reiter erreichbar). Alles andere, auch die Druckerwahl (Slicen › Drucker), steht im
+/// Menüband.
 pub fn ui(app: &mut App, ctx: &Context) {
     shortcuts::handle(app, ctx);
 
@@ -55,7 +55,6 @@ pub fn ui(app: &mut App, ctx: &Context) {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     slice_button(app, ui, ctx);
-                    printer_combo(app, ui);
                     ui.separator();
                     let tip = format!("{} ({})", tr!("Settings"), ctx.format_shortcut(&crate::interface::settings::SHORTCUT));
                     ui.button(egui_phosphor::regular::GEAR_SIX)
@@ -69,18 +68,6 @@ pub fn ui(app: &mut App, ctx: &Context) {
                 });
             });
         });
-}
-
-/// Kompakte Druckerwahl (dieselbe Liste wie im Menüband › Slicen › Drucker).
-fn printer_combo(app: &mut App, ui: &mut Ui) {
-    let name = slice_config::printer_name(app);
-    ComboBox::from_id_salt("top_bar_printer")
-        .width(180.0)
-        .truncate()
-        .selected_text(RichText::new(name.as_str()).size(12.5))
-        .show_ui(ui, |ui| slice_config::printer_presets(ui, &mut app.config, &mut app.state))
-        .response
-        .on_hover_text(format!("{}: {name}", tr!("Printer")));
 }
 
 /// Blauer Knopf „Slicen ⌘R“; ohne Modell oder während des Slicens grau und gesperrt.

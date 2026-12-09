@@ -1,8 +1,3 @@
-use std::{
-    mem,
-    ops::{Deref, DerefMut},
-};
-
 mod logs;
 pub mod models;
 pub mod notes;
@@ -15,124 +10,123 @@ mod tabs;
 mod viewport;
 pub mod workspace;
 
-use egui_dock::{DockState, Node, NodeIndex, Tree};
+use egui::{Align2, Area, Context, Frame, Id, Order, Rect, Ui, Window, vec2};
 
-use crate::core::config::Config;
-pub use tabs::{Tab, Tabs};
+use crate::{
+    core::{App, config::ui::UiConfig},
+    interface::ribbon::{self, RibbonTab},
+};
 
+/// mslicer-ai: Inhalt der einzigen Szene unter dem Menüband.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Scene {
+    /// 3D-Ansicht
+    #[default]
+    Model,
+    /// Schichtansicht (nur in Slicen/Drucken und mit Slice-Ergebnis)
+    Layers,
+}
+
+/// mslicer-ai: früher die Andock-Bereiche (egui_dock). Jetzt nur noch eine Szene, deren Inhalt
+/// in den Reitern Slicen/Drucken zwischen 3D und Schichten umgeschaltet wird.
+#[derive(Default)]
 pub struct Panels {
-    pub dock_state: Option<DockState<Tab>>,
+    /// gewählte Szene in Slicen/Drucken (sonst immer 3D)
+    pub scene: Scene,
+    /// im nächsten Frame auf den Reiter Slicen wechseln
+    goto_slice_tab: bool,
 }
 
 impl Panels {
-    pub fn new(config: &mut Config) -> Self {
-        let mut dock_state = DockState::new(vec![Tab::Viewport]);
-        let surface = dock_state.main_surface_mut();
-
-        if let Some(past_state) = &mut config.ui.panels {
-            *surface = mem::take(past_state);
-        } else {
-            default_dock_layout(surface);
-        }
-
-        // mslicer-ai: diese Bereiche leben jetzt im Menüband, in den Karten über der 3D-Ansicht,
-        // in Fenstern aus dem Menüband bzw. im Einstellungsfenster
-        for tab in [Tab::Models, Tab::SliceConfig, Tab::Supports, Tab::Workspace, Tab::RemotePrint, Tab::Notes] {
-            while let Some(found) = surface.find_tab(&tab) {
-                surface.remove_tab(found);
-            }
-        }
-
-        match surface.find_tab(&Tab::Viewport) {
-            Some((ni, ti)) => surface.set_active_tab(ni, ti),
-            None => *surface = Tree::new(vec![Tab::Viewport]),
-        }
-
-        Self {
-            dock_state: Some(dock_state),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub fn take_inner(&mut self) -> DockState<Tab> {
-        self.dock_state.take().unwrap()
+    /// Schichtansicht zeigen: Reiter Slicen (falls nicht schon Slicen/Drucken) und Schichten,
+    /// sobald ein Slice-Ergebnis vorliegt (vorher 3D).
+    pub fn show_layers(&mut self) {
+        self.scene = Scene::Layers;
+        self.goto_slice_tab = true;
     }
 
-    pub fn replace_inner(&mut self, state: DockState<Tab>) {
-        (self.dock_state.is_none()).then(|| self.dock_state = Some(state));
-    }
-
-    /// Focuses a tab, adding it as a sibling to the viewport if it doesn't
-    /// already exist
-    pub fn focus_tab(&mut self, tab: Tab) {
-        if let Some(panel) = self.find_tab(&tab) {
-            self.set_active_tab(panel);
-        } else {
-            let node = self.find_tab(&Tab::Viewport).unwrap().1;
-            let surface = self.main_surface_mut();
-            surface.set_focused_node(node);
-            surface.push_to_focused_leaf(tab);
-        }
-    }
-
-    pub fn reset_ui(&mut self) {
-        self.dock_state = Some(DockState::new(vec![Tab::Viewport, Tab::Sliced]));
-        let surface = self.main_surface_mut();
-        default_dock_layout(surface);
-    }
-
-    pub fn checkbox(&mut self, tab: Tab, callback: impl FnOnce(&mut bool)) {
-        let existing = self.find_tab(&tab);
-        let mut open = existing.is_some();
-        callback(&mut open);
-
-        if !open && let Some(tab) = existing {
-            self.remove_tab(tab);
-        } else if open && existing.is_none() {
-            self.add_window(vec![tab]);
-        }
-    }
-
-    pub fn update(&mut self, window_width: f32) {
-        let surface = self.main_surface_mut();
-        let (mut node, _) = surface.find_tab(&Tab::Viewport).unwrap();
-
-        while let Some(parent) = node.parent()
-            && parent != NodeIndex::root()
-        {
-            node = parent;
-        }
-
-        let Node::Horizontal(split) = &mut surface[NodeIndex::root()] else {
-            return;
-        };
-
-        let previous_width = split.rect.width();
-        let min_size = 325.0 / window_width;
-        let change = previous_width / window_width;
-        split.fraction = if node.is_left() {
-            1.0 - (1.0 - split.fraction) * change
-        } else {
-            split.fraction * change
-        }
-        .clamp(min_size, 1.0);
+    pub fn reset_ui(&mut self, ui: &mut UiConfig) {
+        *self = Self::default();
+        let default = UiConfig::default();
+        ui.objects_card = default.objects_card;
+        ui.result_card = default.result_card;
+        ui.assistant_card = default.assistant_card;
+        ui.logs = default.logs;
     }
 }
 
-fn default_dock_layout(_surface: &mut Tree<Tab>) {
-    // mslicer-ai: keine Seitenbereiche – Objekte und Ergebnisse stehen als Karten über der
-    // 3D-Ansicht, Einstellungen im Menüband.
+fn has_result(app: &App) -> bool {
+    app.slice_operation
+        .as_ref()
+        .is_some_and(|op| op.result().is_some())
 }
 
-impl Deref for Panels {
-    type Target = DockState<Tab>;
-
-    fn deref(&self) -> &Self::Target {
-        self.dock_state.as_ref().unwrap()
+/// Szene im CentralPanel: 3D oder Schichten, dazu das Protokoll-Fenster.
+pub fn scene(app: &mut App, ui: &mut Ui, ctx: &Context) {
+    if std::mem::take(&mut app.panels.goto_slice_tab)
+        && !matches!(ribbon::active_tab(ctx), RibbonTab::Slice | RibbonTab::Print)
+    {
+        ribbon::set_active_tab(ctx, RibbonTab::Slice);
     }
+
+    let switchable = matches!(ribbon::active_tab(ctx), RibbonTab::Slice | RibbonTab::Print);
+    let result = has_result(app);
+    let layers = switchable && result && app.panels.scene == Scene::Layers;
+    let rect = ui.max_rect();
+
+    if layers {
+        sliced::ui(app, ui, ctx);
+    } else {
+        viewport::ui(app, ui, ctx);
+    }
+
+    if switchable {
+        scene_switch(app, ctx, rect, result);
+    }
+
+    logs_window(app, ctx);
 }
 
-impl DerefMut for Panels {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.dock_state.as_mut().unwrap()
+/// Segment-Umschalter „3D | Schichten“ oben mittig über der Szene.
+fn scene_switch(app: &mut App, ctx: &Context, rect: Rect, result: bool) {
+    let current = if result { app.panels.scene } else { Scene::Model };
+    Area::new(Id::new("mslicer_ai_scene_switch"))
+        .order(Order::Foreground)
+        .fixed_pos(rect.center_top() + vec2(0.0, 8.0))
+        .pivot(Align2::CENTER_TOP)
+        .show(ctx, |ui| {
+            Frame::popup(ui.style()).inner_margin(2.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.selectable_label(current == Scene::Model, "3D")
+                        .clicked()
+                        .then(|| app.panels.scene = Scene::Model);
+                    ui.add_enabled_ui(result, |ui| {
+                        ui.selectable_label(current == Scene::Layers, tr!("Layers"))
+                            .on_disabled_hover_text(tr!("Slice first to see the layers."))
+                            .clicked()
+                            .then(|| app.panels.scene = Scene::Layers);
+                    });
+                });
+            });
+        });
+}
+
+/// Protokoll als Fenster (Ansicht › Fenster › Bereiche).
+fn logs_window(app: &mut App, ctx: &Context) {
+    if !app.config.ui.logs {
+        return;
     }
+    let mut open = true;
+    Window::new(tr!("Log"))
+        .open(&mut open)
+        .collapsible(true)
+        .resizable(true)
+        .default_size(vec2(560.0, 320.0))
+        .show(ctx, |ui| logs::ui(app, ui, ctx));
+    (!open).then(|| app.config.ui.logs = false);
 }

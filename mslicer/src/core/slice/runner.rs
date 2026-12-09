@@ -14,7 +14,6 @@ use crate::{
         state::PreviewModel,
     },
     interface::{
-        panels::Tab,
         popup::{Popup, PopupIcon},
     },
     render::camera::Camera,
@@ -122,7 +121,7 @@ impl App {
         let slice_operation =
             SliceOperation::new(slicer.progress(), post_process.clone(), Some(previews));
         self.slice_operation.replace(slice_operation);
-        self.panels.focus_tab(Tab::Sliced);
+        self.panels.show_layers();
 
         let triangles = Some(triangles);
         thread::spawn(clone!(

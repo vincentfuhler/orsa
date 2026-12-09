@@ -126,7 +126,7 @@ pub fn post_processing(app: &mut App, ui: &mut Ui) {
 
     if !enabled.iter().any(|x| *x) {
         ui.label(
-            egui::RichText::new(tr!("Switch on a post processor in the ribbon (Slice › Post-Processing) to set its parameters here."))
+            egui::RichText::new(tr!("Switch on a post processor above to set its parameters."))
                 .weak(),
         );
     }

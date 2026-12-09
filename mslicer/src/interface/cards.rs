@@ -118,7 +118,7 @@ fn de(x: f32, decimals: usize) -> String {
 }
 
 /// Drehung „138° / −33° / −76°“ (ganze Grad, echtes Minuszeichen, keine „−0°“).
-fn deg3(r: [f32; 3]) -> String {
+pub(crate) fn deg3(r: [f32; 3]) -> String {
     r.map(|x| format!("{:.0}°", x.round() + 0.0).replace('-', "−")).join(" / ")
 }
 
@@ -450,7 +450,7 @@ fn live_info(app: &App, i: usize) -> Option<LiveModelInfo> {
 }
 
 /// Live-Modell (Rolle „model“) – dessen Drehung und Stützenzahl kommen vom Assistenten.
-fn assistant_model(app: &App, i: usize) -> Option<LiveModelInfo> {
+pub(crate) fn assistant_model(app: &App, i: usize) -> Option<LiveModelInfo> {
     live_info(app, i).filter(|x| x.role == LiveRole::Model)
 }
 

@@ -5,11 +5,16 @@ use serde::{Deserialize, Serialize};
 use crate::core::App;
 use crate::interface::panels::*;
 
+// mslicer-ai: Überbleibsel der früheren Andock-Bereiche (egui_dock). Die Oberfläche nutzt sie
+// nicht mehr (eine Szene, siehe `panels::scene`); bleibt nur, damit die alten Bereichsfunktionen
+// erreichbar bleiben.
+#[allow(dead_code)]
 pub struct Tabs<'a> {
     pub app: &'a mut App,
     pub ctx: &'a Context,
 }
 
+#[allow(dead_code)]
 #[derive(Copy, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tab {
     Logs,
@@ -23,8 +28,8 @@ pub enum Tab {
     Notes,
 }
 
+#[allow(dead_code)]
 impl Tab {
-    #[allow(dead_code)]
     pub const ALL: [Tab; 8] = [
         Self::Logs,
         Self::Models,
@@ -51,6 +56,7 @@ impl Tab {
     }
 }
 
+#[allow(dead_code)]
 impl TabViewer for Tabs<'_> {
     type Tab = Tab;
 
