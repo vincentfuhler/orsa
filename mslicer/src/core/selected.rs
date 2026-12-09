@@ -3,7 +3,7 @@ use std::{collections::HashSet, iter};
 use itertools::Either;
 use tools::supports::SupportId;
 
-use crate::core::project::{CollectionId, model::ModelId};
+use crate::core::project::model::ModelId;
 
 pub enum SelectedPrinter {
     Project,
@@ -16,7 +16,6 @@ pub enum SelectedModel {
     #[default]
     None,
     Models(HashSet<ModelId>),
-    Collection(CollectionId),
 }
 
 #[derive(Default)]
@@ -35,18 +34,9 @@ impl SelectedModel {
         *self = SelectedModel::None;
     }
 
-    #[allow(dead_code)]
-    pub fn has_any(&self) -> bool {
-        match self {
-            SelectedModel::None => false,
-            SelectedModel::Models(set) => !set.is_empty(),
-            SelectedModel::Collection(..) => true,
-        }
-    }
-
     pub fn model_clicked(&mut self, id: ModelId, shift: bool) {
         match self {
-            SelectedModel::None | SelectedModel::Collection(_) => {
+            SelectedModel::None => {
                 let mut set = HashSet::new();
                 set.insert(id);
                 *self = SelectedModel::Models(set);
@@ -68,7 +58,7 @@ impl SelectedModel {
 
     pub fn select_model(&mut self, id: ModelId) {
         match self {
-            SelectedModel::None | SelectedModel::Collection(_) => {
+            SelectedModel::None => {
                 let mut set = HashSet::new();
                 set.insert(id);
                 *self = SelectedModel::Models(set);
@@ -81,7 +71,7 @@ impl SelectedModel {
 
     pub fn selected_models(&self) -> impl Iterator<Item = ModelId> {
         match self {
-            SelectedModel::None | SelectedModel::Collection(_) => Either::Left(iter::empty()),
+            SelectedModel::None => Either::Left(iter::empty()),
             SelectedModel::Models(set) => Either::Right(set.iter().copied()),
         }
     }
@@ -104,29 +94,6 @@ impl SelectedModel {
         match self {
             SelectedModel::Models(set) => !set.is_empty(),
             _ => false,
-        }
-    }
-
-    pub fn contains_collection(&self, id: CollectionId) -> bool {
-        match self {
-            SelectedModel::Collection(collection) => *collection == id,
-            _ => false,
-        }
-    }
-
-    pub fn collection_clicked(&mut self, id: CollectionId, shift: bool) {
-        match self {
-            SelectedModel::Models(set) if !shift || set.is_empty() => *self = Self::Collection(id),
-            SelectedModel::Collection(group) if id == *group => self.clear(),
-            SelectedModel::Collection(_) | SelectedModel::None => *self = Self::Collection(id),
-            _ => {}
-        }
-    }
-
-    pub fn single_collection(&self) -> Option<CollectionId> {
-        match self {
-            SelectedModel::Collection(id) => Some(*id),
-            _ => None,
         }
     }
 }

@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use asset_data::DEFAULT_PRINTERS;
 use const_format::concatcp;
-use egui::{Color32, ComboBox, Context, DragValue, Grid, RichText, Ui, Widget, emath::OrderedFloat};
+use egui::{Color32, ComboBox, DragValue, Grid, RichText, Ui, Widget, emath::OrderedFloat};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular::{
     ARROW_LINE_DOWN, ARROW_LINE_UP, CHECK_CIRCLE, INFO, LINK_BREAK,
@@ -40,18 +40,6 @@ use common::{
 const VALIDATED_TIP: &str = "This printer has been tested and verified to work with with mslicer.";
 const ANTI_ALIAS_TIP: &str = "Uses supersample anti-aliasing (SSAA) to pick grayscale values that more accurately represent the actual model geometry. The value of this setting is the number of effective samples per voxel.";
 const TRANSITION_LAYER_TIP: &str = "Transition layers interpolate between the bottom exposure settings and the normal exposure settings.";
-
-/// mslicer-ai: früherer Dock-Bereich – alle Detailformulare untereinander.
-pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
-    if matches!(app.state.selected_printer, SelectedPrinter::Project) {
-        ui.heading(tr!("Custom Printer"));
-        custom_platform(app, ui);
-        ui.add_space(8.0);
-    }
-    exposure_tables(app, ui);
-    ui.add_space(8.0);
-    post_processing(app, ui);
-}
 
 /// mslicer-ai: Fenster „Eigener Drucker“ (Menüband › Slicen › Drucker).
 pub fn custom_printer(app: &mut App, ui: &mut Ui) {

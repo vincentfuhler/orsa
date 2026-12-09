@@ -6,7 +6,6 @@ pub mod remote_print;
 pub mod slice_config;
 pub mod sliced;
 pub mod supports;
-mod tabs;
 mod viewport;
 pub mod workspace;
 

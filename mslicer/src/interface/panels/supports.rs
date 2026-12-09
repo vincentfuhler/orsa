@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use common::units::Milimeter;
-use egui::{Button, Context, DragValue, Ui, Widget};
+use egui::{Button, DragValue, Ui, Widget};
 use egui_phosphor::regular::LINE_SEGMENT;
 use slicer::geometry::mesh::MeshBuilder;
 use tools::supports::auto::route_support;
@@ -13,11 +13,6 @@ use crate::{
 };
 
 const IN_DEV_WARNING: &str = "Support generation and placement is still in development. For the time being consider using RuneBrace for support placement.\n\nAt the moment supports are not saved into the project file!";
-
-/// mslicer-ai: früherer Dock-Bereich.
-pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
-    advanced(app, ui);
-}
 
 /// mslicer-ai: Fenster „Stützen – Erweitert“ (Menüband › Stützen › Voreinstellung).
 /// Stärke, Spitzen-Ø, Abstand, Raft-Höhe, Anhebung und Löschen stehen direkt im Menüband.

@@ -100,18 +100,6 @@ impl TaskManager {
     pub fn any_with_status(&self) -> bool {
         self.iter().any(|x| x.status().is_some())
     }
-
-    pub fn progress(&self) -> f32 {
-        let (mut t, mut n) = (0.0, 0);
-        for task in self.tasks.iter() {
-            if let Some(status) = task.status() {
-                t += status.progress;
-                n += 1;
-            }
-        }
-
-        if n == 0 { 0.0 } else { t / n as f32 }
-    }
 }
 
 impl<'a> TaskManagerRef<'a> {

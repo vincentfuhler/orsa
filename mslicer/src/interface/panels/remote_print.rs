@@ -1,24 +1,13 @@
 use std::{fs, net::Ipv4Addr, str::FromStr, sync::Arc, time::Duration};
 
-use chrono::{DateTime, Utc};
 use clone_macro::clone;
-use common::{misc::human_duration, slice::format::RasterFormat, units::Miliseconds};
-use const_format::concatcp;
-use egui::{
-    Align, CollapsingHeader, ComboBox, Context, DragValue, FontSelection, Label, Layout,
-    OutputCommand, ProgressBar, RichText, Spinner, Style, TextStyle, Ui,
-    Widget, WidgetText, text::LayoutJob, vec2,
-};
-use egui_phosphor::regular::{
-    COPY, PLUGS, TRASH_SIMPLE,
-};
+use common::slice::format::RasterFormat;
+use egui::{ComboBox, Context, DragValue, OutputCommand, Ui};
+use egui_phosphor::regular::COPY;
 use notify_rust::Notification;
-use remote_print::{
-    TIMEOUT_S,
-    client::{Client, PrintState, TransferState},
-};
+use remote_print::client::Client;
 use rfd::FileDialog;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::{
     core::{App, config::peripherals::ContentType, state::RemotePrintConnectStatus},
@@ -29,7 +18,6 @@ use crate::{
     task::{PrinterConnect, PrinterScan, Webhook},
 };
 
-const PRINTER_READY_TIP: &str = "Upload a file in the ribbon (Print › Upload).";
 const PORTS_DESCRIPTION: &str = "The default service ports can be changed while remote print is disabled. Zero means a random port will be picked.";
 const WEBHOOK_DESCRIPTION: &str =
     "Once a print is finished, a webhook (HTTP POST) can be sent to a service of your choice.";
@@ -93,55 +81,6 @@ pub(crate) fn connect(app: &mut App) -> bool {
         app.state.working_address.clear();
         false
     }
-}
-
-pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
-    if !app.remote_print.is_initialized() {
-        ui.label(tr!("Remote print is switched off. Switch it on in the ribbon (Print › Printers on the Network). Only Chitu mainboard printers are supported."));
-    } else {
-        let mut remove = None;
-        let clients = app.remote_print.clients();
-        (clients.is_empty()).then(|| ui.label(tr!("No printers have been added yet.")));
-
-        if app.state.remote_print_connecting != RemotePrintConnectStatus::None {
-            ui.horizontal(|ui| {
-                ui.add(Spinner::new());
-                ui.label(match app.state.remote_print_connecting {
-                    RemotePrintConnectStatus::Connecting => tr!("Connecting to printer…"),
-                    _ => tr!("Scanning for printers…"),
-                });
-            });
-        }
-
-        for client in clients.iter() {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                let width = ui
-                    .horizontal(|ui| {
-                        (ui.button(crate::i18n::tr(TRASH_SIMPLE)).on_hover_text(tr!("Remove Printer")).clicked())
-                            .then(|| remove = Some(client.mainboard.clone()));
-                    })
-                    .response
-                    .rect
-                    .width();
-
-                CollapsingHeader::new(printer_section_name(client))
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width() + width);
-                        client_status(ui, client);
-                    });
-            });
-        }
-
-        if let Some(mb) = remove
-            && let Err(e) = app.remote_print.remove_printer(&mb)
-        {
-            warn!("Failed to remove printer: {e:?}");
-        }
-    }
-
-    ui.add_space(8.0);
-    network_settings(app, ui, ctx);
 }
 
 /// mslicer-ai: Dienste, Webhook und Konfiguration des Netzwerkdrucks (Einstellungsfenster).
@@ -275,123 +214,4 @@ pub(crate) fn upload_file(app: &mut App, mainboard_id: String) {
             .unwrap();
         app.state.print_exported = true;
     }
-}
-
-/// Zustand eines Druckers (nur Anzeige; Aktionen im Menüband).
-pub(crate) fn client_status(ui: &mut Ui, client: &Client) {
-    let mut separator_needed = true;
-    match &client.print {
-        PrintState::None => match &client.transfer {
-            TransferState::None => {
-                ui.label(tr!("Ready."));
-                ui.weak(crate::i18n::tr(PRINTER_READY_TIP));
-            }
-            TransferState::Complete { file } => {
-                status_line(ui, tr!("Upload of "), file, tr!(" successful."));
-            }
-            _ => separator_needed = false,
-        },
-        PrintState::Printing { base } => {
-            if base.duration_estimate != 0 {
-                let eta = human_duration(Miliseconds::new(
-                    base.duration_estimate.saturating_sub(base.elapsed) as f32,
-                ));
-                let suffix = format!(", {eta} remaining.");
-                status_line(ui, tr!("Printing "), &base.file, &suffix);
-            } else {
-                status_line(ui, tr!("Printing "), &base.file, "");
-            }
-            ProgressBar::new(base.layer as f32 / base.total_layers as f32)
-                .text(format!("{} / {}", base.layer, base.total_layers))
-                .desired_width(ui.available_width())
-                .ui(ui);
-        }
-        PrintState::Stopped { base, pause: true, .. } => {
-            status_line(ui, tr!("Paused printing of "), &base.file, ".");
-        }
-        PrintState::Stopped { base, pause: false, .. } | PrintState::Error { base } => {
-            status_line(ui, tr!("Printing of "), &base.file, tr!(" interrupted."));
-        }
-        PrintState::Complete { file, duration, .. } => {
-            let print_time = human_duration(Miliseconds::new(*duration as f32));
-            let suffix = format!(" in {print_time}.");
-            status_line(ui, tr!("Finished printing "), file, &suffix);
-        }
-    }
-
-    match &client.transfer {
-        TransferState::Transferring { file, size, downloaded } => {
-            separator_needed.then(|| ui.separator());
-            status_line(ui, tr!("Transferring "), file, ".");
-            ProgressBar::new(*downloaded as f32 / *size as f32)
-                .desired_width(ui.available_width())
-                .show_percentage()
-                .animate(true)
-                .ui(ui);
-        }
-        TransferState::Checking { file, size, checked } => {
-            separator_needed.then(|| ui.separator());
-            status_line(ui, tr!("Verifying "), file, ".");
-            ProgressBar::new(*checked as f32 / *size as f32)
-                .desired_width(ui.available_width())
-                .show_percentage()
-                .animate(true)
-                .ui(ui);
-        }
-        TransferState::Failed { file } => {
-            separator_needed.then(|| ui.separator());
-            status_line(ui, tr!("Failed to upload "), file, ".");
-        }
-        _ => {}
-    }
-}
-
-fn status_line(ui: &mut Ui, pre: &str, file: &str, post: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.label(pre);
-
-        let size = WidgetText::from(post)
-            .into_galley(ui, None, f32::INFINITY, TextStyle::Body)
-            .size();
-
-        let remaining = vec2(ui.available_width() - size.x, size.y);
-        ui.allocate_ui(remaining, |ui| {
-            Label::new(RichText::new(file).monospace())
-                .truncate()
-                .ui(ui)
-        });
-
-        ui.label(post);
-    });
-}
-
-fn printer_section_name(client: &Client) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    RichText::new(&client.name).strong().append_to(
-        &mut job,
-        &Style::default(),
-        FontSelection::Default,
-        Align::Min,
-    );
-    RichText::new(format!(" ({})", client.mainboard))
-        .monospace()
-        .append_to(
-            &mut job,
-            &Style::default(),
-            FontSelection::Default,
-            Align::Min,
-        );
-
-    let last_update = DateTime::from_timestamp(client.last_update, 0).unwrap();
-    if (Utc::now() - last_update).num_seconds() > TIMEOUT_S {
-        RichText::new(concatcp!("  ", PLUGS)).strong().append_to(
-            &mut job,
-            &Style::default(),
-            FontSelection::Default,
-            Align::Min,
-        );
-    }
-
-    job
 }

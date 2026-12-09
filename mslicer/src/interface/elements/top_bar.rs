@@ -254,7 +254,17 @@ fn actions_menu(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Knopf für Hintergrundaufgaben (Sanduhr bzw. Fortschrittskreis). mslicer-ai: nur sichtbar,
+/// solange Aufgaben mit Fortschritt laufen oder gesliced wird; das Aufgabenfenster öffnet nur
+/// dann (`config.ui.tasks` merkt sich, ob es aufgeklappt sein soll).
 fn tasks_button(app: &mut App, ctx: &Context, ui: &mut Ui) {
+    let slicing = (app.slice_operation.as_ref())
+        .filter(|_| app.is_slicing())
+        .map(|op| op.progress.progress());
+    if slicing.is_none() && !app.tasks.any_with_status() {
+        return;
+    }
+
     let y = ui.spacing().interact_size.y;
     let (rect, mut response) = ui.allocate_exact_size(vec2(y, y), egui::Sense::click());
     response = response.on_hover_text(tr!("Monitor the progress of async background tasks."));
@@ -271,7 +281,12 @@ fn tasks_button(app: &mut App, ctx: &Context, ui: &mut Ui) {
         StrokeKind::Outside,
     );
 
-    let f = app.tasks.progress();
+    let (mut sum, mut n) = (slicing.unwrap_or_default(), slicing.is_some() as u32);
+    for status in app.tasks.iter().filter_map(|t| t.status()) {
+        sum += status.progress;
+        n += 1;
+    }
+    let f = sum / n as f32;
     let f_ease = ctx.animate_value_with_time(ui.id().with("progress"), f, 0.2);
     if f == 0.0 {
         ui.painter().text(
@@ -292,7 +307,7 @@ fn tasks_button(app: &mut App, ctx: &Context, ui: &mut Ui) {
 
     let anchor = PopupAnchor::Position(response.rect.max + vec2(0.0, 4.0));
     egui::Popup::new(Id::new("tasks"), ctx.clone(), anchor, ui.layer_id())
-        .open(app.config.ui.tasks && app.tasks.any_with_status())
+        .open(app.config.ui.tasks)
         .show(|ui| {
             ui.set_width(300.0);
             Grid::new("slice_config")
@@ -300,6 +315,12 @@ fn tasks_button(app: &mut App, ctx: &Context, ui: &mut Ui) {
                 .spacing([40.0, 4.0])
                 .striped(true)
                 .show(ui, |ui| {
+                    if let Some(progress) = slicing {
+                        ui.label(tr!("Slicing…"));
+                        ui.add(ProgressBar::new(progress).show_percentage());
+                        ui.end_row();
+                    }
+
                     for task in app.tasks.iter() {
                         let Some(status) = task.status() else {
                             continue;
