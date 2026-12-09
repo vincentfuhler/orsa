@@ -14,7 +14,7 @@ use egui::{
     Frame, Id, Label, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
     Stroke, TextEdit, Theme, Ui, Widget, pos2, text::CCursorRange, vec2,
 };
-use egui_phosphor::regular::{EYE_SLASH, TRASH_SIMPLE};
+use egui_phosphor::regular::{CUBE_TRANSPARENT, EYE_SLASH, TRASH_SIMPLE};
 
 use crate::{
     core::{
@@ -35,14 +35,16 @@ use crate::{
 
 const LEFT_WIDTH: f32 = 260.0;
 const RIGHT_WIDTH: f32 = 290.0;
-const MARGIN: f32 = 16.0;
+pub(crate) const MARGIN: f32 = 16.0;
 const ASSIST_WIDTH: f32 = 380.0;
 /// Abstand zwischen Objekte-Karte und Assistent-Bereich
 const GAP: f32 = 12.0;
 /// Kopfzeile einer Karte samt Rahmen (zu `max_height` der Scroll-Fläche hinzu)
 const CARD_HEAD: f32 = 40.0;
 /// Schichtansicht: Leiste mit Schichtzähler und Druckzeit am unteren Rand freilassen
-const SLICED_BAR: f32 = 34.0;
+pub(crate) const SLICED_BAR: f32 = 34.0;
+/// Platz rechts für die Ergebnis-Karte samt Abständen (Fenster „Schicht-Details“ steht links daneben)
+pub(crate) const RIGHT_CARD_SPACE: f32 = MARGIN + RIGHT_WIDTH + 2.0 + GAP;
 const LOG_SHOWN: usize = 5;
 const ASSIST_YELLOW: Color32 = Color32::from_rgb(0xe7, 0xaf, 0x00);
 const PRINT_TARGET: &str = "mslicer_ai_print_target";
@@ -310,6 +312,31 @@ fn assistant(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &
 // ---------------------------------------------------------------- Rahmen und Bausteine
 
 fn card(ctx: &Context, id: &str, pos: Pos2, width: f32, max_height: f32, st: &Style, title: &str, add: impl FnOnce(&mut Ui)) {
+    card_with_footer(ctx, id, pos, width, max_height, st, title, &mut (), |ui, _| add(ui), None::<fn(&mut Ui, &mut ())>);
+}
+
+/// Karte mit Kopf, scrollbarem Inhalt und optionalem festem Fuß (immer sichtbar, z. B.
+/// „Weiter zu …“). Inhalt und Fuß teilen sich `max_height`; die Fußhöhe stammt aus dem
+/// vorigen Frame. `data` wird an beide Teile durchgereicht (beide brauchen oft `&mut App`).
+#[allow(clippy::too_many_arguments)]
+fn card_with_footer<T>(
+    ctx: &Context,
+    id: &str,
+    pos: Pos2,
+    width: f32,
+    max_height: f32,
+    st: &Style,
+    title: &str,
+    data: &mut T,
+    add: impl FnOnce(&mut Ui, &mut T),
+    footer: Option<impl FnOnce(&mut Ui, &mut T)>,
+) {
+    let footer_id = Id::new(id).with("footer_height");
+    let footer_h = match footer {
+        Some(_) => ctx.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(0.0),
+        None => 0.0,
+    };
+    let scroll_h = (max_height - footer_h).max(80.0);
     Area::new(Id::new(id))
         .fixed_pos(pos)
         .order(Order::Middle)
@@ -317,7 +344,7 @@ fn card(ctx: &Context, id: &str, pos: Pos2, width: f32, max_height: f32, st: &St
         .show(ctx, |ui| {
             // Eine Area begrenzt ihren Inhalt sonst auf die Größe des vorigen Frames – die Karte
             // könnte dann nie wachsen (z. B. beim Reiterwechsel).
-            ui.set_max_size(vec2(width + 2.0, max_height.max(80.0) + 48.0));
+            ui.set_max_size(vec2(width + 2.0, scroll_h + footer_h + 48.0));
             Frame::new()
                 .fill(st.fill)
                 .stroke(Stroke::new(1.0_f32, st.line))
@@ -330,14 +357,31 @@ fn card(ctx: &Context, id: &str, pos: Pos2, width: f32, max_height: f32, st: &St
                         ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(st.title));
                     });
                     hline(ui, st);
-                    ScrollArea::vertical()
+                    let scroll = ScrollArea::vertical()
                         .id_salt((id, "scroll"))
-                        .max_height(max_height.max(80.0))
+                        .max_height(scroll_h)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.set_width(width);
-                            add(ui)
+                            add(ui, data)
                         });
+                    let Some(footer) = footer else { return };
+                    // Trennlinie nur, wenn der Inhalt abgeschnitten ist (sonst endet er mit einer)
+                    let clipped = scroll.content_size.y > scroll.inner_rect.height() + 1.0;
+                    clipped.then(|| hline(ui, st));
+                    let height = ui
+                        .scope(|ui| {
+                            ui.set_width(width);
+                            footer(ui, data)
+                        })
+                        .response
+                        .rect
+                        .height()
+                        + 1.0;
+                    if (height - footer_h).abs() > 0.5 {
+                        ui.ctx().data_mut(|d| d.insert_temp(footer_id, height));
+                        ui.ctx().request_repaint();
+                    }
                 });
         });
 }
@@ -823,7 +867,17 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
         (_, RibbonTab::View) => tr!("Display").to_owned(),
     };
     let st = *st;
-    card(ctx, "mslicer_ai_result", pos, RIGHT_WIDTH, max_h, &st, &title, |ui| {
+    // fester Fuß: nächster Schritt im Ablauf, beim Slicen dazu die Aktionen zum Ergebnis
+    let footer = (tab == RibbonTab::Slice || continue_to(tab).is_some()).then_some(|ui: &mut Ui, app: &mut App| {
+        if tab == RibbonTab::Slice {
+            slice_footer(app, ui);
+        } else if let Some((label, next)) = continue_to(tab)
+            && action(ui, label, !app.project.models.is_empty())
+        {
+            ribbon::set_active_tab(ui.ctx(), next);
+        }
+    });
+    card_with_footer(ctx, "mslicer_ai_result", pos, RIGHT_WIDTH, max_h, &st, &title, app, |ui, app| {
         if let Some(c) = &assist {
             show_assistant_card(ui, &st, c);
         } else {
@@ -837,13 +891,7 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
                 RibbonTab::View => view_result(app, ui, &st),
             }
         }
-        // nächster Schritt im Ablauf (Slicen hat seinen eigenen Knopf in `slice_result`)
-        if let Some((label, next)) = continue_to(tab)
-            && action(ui, label, !app.project.models.is_empty())
-        {
-            ribbon::set_active_tab(ui.ctx(), next);
-        }
-    });
+    }, footer);
 }
 
 /// „Weiter zu …“ unter der Ergebnis-Karte von Modell, Ausrichten und Stützen.
@@ -980,6 +1028,7 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style) {
         Some(s) if !s.vector => {
             let volume = s.volume_ml;
             let sliced = &app.config.sliced;
+            ui.scope(|ui| row(ui, st, tr!("Duration"), &duration_text(s), Tone::Normal)).response.on_hover_text(&s.speed);
             row(ui, st, tr!("Layers"), &s.layers.to_string(), Tone::Normal);
             row(ui, st, tr!("Print Time"), &s.print_time, Tone::Normal);
             row(ui, st, tr!("Resin Usage"), &format!("{} ml · {} g", de(volume, 1), de(volume * sliced.resin_density, 1)), Tone::Normal);
@@ -987,9 +1036,42 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style) {
             let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (format!("{} {}", s.defect_layers, tr!("layers")), Tone::Warn) };
             row(ui, st, tr!("Slicing Errors"), &text, tone);
         }
-        Some(_) => row(ui, st, tr!("Vector result"), tr!("see layer preview"), Tone::Weak),
+        Some(s) => {
+            row(ui, st, tr!("Duration"), &duration_text(s), Tone::Normal);
+            row(ui, st, tr!("Vector result"), tr!("see layer preview"), Tone::Weak);
+        }
         None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
     });
+}
+
+/// „Gesliced in 32 ms“ bzw. „Geladen in …“ (ehemals Kopfzeile der Schichtansicht).
+fn duration_text(s: &sliced::Summary) -> String {
+    let what = if s.sliced { tr!("Sliced in") } else { tr!("Loaded in") };
+    format!("{what} {}", s.duration)
+}
+
+/// Fuß der Slice-Ergebnis-Karte: kleine Aktionen zum Ergebnis, darunter „Weiter zu Drucken“.
+fn slice_footer(app: &mut App, ui: &mut Ui) {
+    let summary = sliced::summary(app);
+    if let Some(s) = &summary {
+        let mut unload = false;
+        Frame::new().inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 0 }).show(ui, |ui| {
+            ui.set_width(RIGHT_WIDTH - 24.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                if !s.vector {
+                    let text = RichText::new(format!("{CUBE_TRANSPARENT} {}", tr!("Reconstruct Mesh"))).size(12.0);
+                    ui.menu_button(text, |ui| sliced::reconstruct_menu(app, ui));
+                }
+                let red = Color32::from_rgb(226, 76, 76);
+                let text = RichText::new(format!("{TRASH_SIMPLE} {}", tr!("Unload Slice Result"))).size(12.0).color(red);
+                unload = ui.add(Button::new(text).frame(false)).clicked();
+            });
+        });
+        if unload {
+            sliced::unload(app);
+        }
+    }
     if action(ui, tr!("Continue to “Print”"), summary.is_some()) {
         ribbon::set_active_tab(ui.ctx(), RibbonTab::Print);
     }

@@ -42,8 +42,8 @@ impl SlicePreviewCoordinateSpace {
 
     pub fn name(&self) -> &str {
         match self {
-            Self::ScreenSpace => "Screen",
-            Self::WorldSpace => "World",
+            Self::ScreenSpace => tr!("Screen"),
+            Self::WorldSpace => tr!("World"),
         }
     }
 }
@@ -53,8 +53,8 @@ impl SlicePreviewView {
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Screen => "Screen",
-            Self::BuildPlate => "Build Plate",
+            Self::Screen => tr!("Screen"),
+            Self::BuildPlate => tr!("Build Plate"),
         }
     }
 }
@@ -88,7 +88,7 @@ impl Default for SlicedConfig {
             view: Default::default(),
             rotation: 0.0,
             multisample: 8,
-            sidebar: true,
+            sidebar: false,
 
             resin_density: 1.1,
             resin_cost: 19.79,

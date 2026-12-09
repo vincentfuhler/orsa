@@ -10,13 +10,12 @@ use std::{
 
 use egui::{
     Align, Align2, Button, CollapsingHeader, Color32, ComboBox, Context, CursorIcon, DragValue,
-    FontId, Frame, Grid, Id, Image, ImageSource, Layout, ProgressBar, Rect,
-    RichText, ScrollArea, Sense, Slider, StrokeKind, Ui, Vec2, Widget,
-    load::SizedTexture, style::HandleShape, vec2,
+    Frame, Grid, Id, Image, ImageSource, Layout, ProgressBar, Rect, ScrollArea, Sense, Slider, StrokeKind, Ui, Vec2, Widget,
+    load::SizedTexture, pos2, style::HandleShape, vec2,
 };
 use egui_phosphor::regular::{
-    ARROW_CLOCKWISE, ARROW_COUNTER_CLOCKWISE, CARET_DOWN, CARET_UP, CLOCK, CORNERS_IN,
-    CUBE_TRANSPARENT, DROP, SIDEBAR, SWAP, TEXT_AA, TRASH,
+    ARROW_CLOCKWISE, ARROW_COUNTER_CLOCKWISE, CARET_DOWN, CARET_UP, CLOCK, CORNERS_IN, DROP,
+    SIDEBAR, SWAP, TEXT_AA,
     VECTOR_THREE, VECTOR_TWO,
 };
 use egui_plot::{Line, LineStyle, Plot, VLine};
@@ -40,6 +39,7 @@ use crate::{
         state::{PreviewMode, UiState},
     },
     interface::{
+        cards,
         components::{collapsing_toggle, dragger, grid},
         panels::slice_config::exposure_config,
         popup::{Popup, PopupIcon, PopupManager},
@@ -76,7 +76,6 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     // idk man
     let ptr = app as *mut _;
 
-    let mut discard = false;
     if let Some(slice_operation) = &app.slice_operation {
         let progress = &slice_operation.progress;
 
@@ -91,9 +90,14 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                 if let GenericSliceData::Raster { data, .. } = result.slice_data()
                     && let Some((layers, _defects)) = error_stats(&data)
                 {
-                    let body = SLICING_DEFECTS
+                    let plural = match crate::i18n::language() {
+                        _ if layers == 1 => "",
+                        crate::i18n::Language::German => "en",
+                        crate::i18n::Language::English => "s",
+                    };
+                    let body = crate::i18n::tr(SLICING_DEFECTS)
                         .replace("{layers}", &layers.to_string())
-                        .replace("{s}", if layers == 1 { "" } else { "s" });
+                        .replace("{s}", plural);
                     app.popup
                         .open(Popup::simple(tr!("Slicing Defects"), PopupIcon::Warning, body));
                 }
@@ -101,83 +105,27 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                 let layers = result.inner.layers();
                 app.state.layer_count = (layers, layers.to_string().len() as u8);
                 app.state.preview_mode = PreviewMode::Static;
+                // mslicer-ai: Schicht-Details nach dem Slicen nicht von selbst öffnen
+                app.config.sliced.sidebar = false;
             }
 
-            ui.horizontal(|ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(format!(
-                        "{} completed in ",
-                        [tr!("Loading"), tr!("Slicing")][result.sliced as usize],
-                    ));
-                    ui.label(RichText::new(result.completion()).underline())
-                        .on_hover_cursor(CursorIcon::Default)
-                        .on_hover_ui(|ui| {
-                            ui.vertical(|ui| {
-                                let secs = result.elapsed.as_secs_f32();
-                                ui.label(format!("{:.1} layer/s", result.layers() as f32 / secs));
-
-                                if let Some(triangles) = result.triangles {
-                                    ui.label(format!("{:.1} triangle/s", triangles as f32 / secs));
-                                }
-                            });
-                        });
-                    ui.label("!");
-                });
-
-                ui.with_layout(Layout::default().with_cross_align(Align::Max), |ui| {
-                    ui.horizontal(|ui| {
-                        sidebar_button(&mut app.config.sliced, ui);
-                        ui.separator();
-
-                        // mslicer-ai: Speichern und Senden liegen im Menüband (Reiter Drucken).
-
-                        discard = ui.button(cat!(TRASH, tr!(" Unload"))).clicked();
-
-                        if let GenericSliceResult::Raster(raster) = &mut result.inner {
-                            ui.separator();
-
-                            // mslicer-ai: „Inseln erkennen“ steht im Menüband (Ausrichten › Analyse).
-
-                            let widgets = ui.visuals().widgets.clone();
-                            ui.menu_button(
-                                cat!(CUBE_TRANSPARENT, tr!(" Reconstruct Mesh")),
-                                |ui| {
-                                    ui.visuals_mut().widgets = widgets;
-                                    ui.horizontal(|ui| {
-                                        ui.label(tr!("Subsample"));
-                                        DragValue::new(&mut *app.state.reconstruct_subsample)
-                                            .suffix("×")
-                                            .ui(ui);
-                                    });
-                                    ui.separator();
-
-                                    for mode in ReconstructionMode::ALL {
-                                        if ui.button(mode.name()).clicked() {
-                                            app.tasks.add(ReconstructMesh::new(
-                                                result.config.clone(),
-                                                raster.layers.clone(),
-                                                mode,
-                                                *app.state.reconstruct_subsample,
-                                            ));
-                                        }
-                                    }
-                                },
-                            );
-                        }
-                    })
-                });
-            });
-
-            // mslicer-ai: Schicht-Details als Fenster statt Seitenleiste (Schalter oben rechts)
+            // mslicer-ai: Schicht-Details als Fenster statt Seitenleiste (Schalter in der Schichtleiste),
+            // anfangs rechts unten über der Szene, links neben der Ergebnis-Karte
             if result.inner.as_raster().is_some() && app.config.sliced.sidebar {
                 let mut open = true;
+                let corner = pos2(
+                    view_rect.right() - cards::RIGHT_CARD_SPACE,
+                    view_rect.bottom() - cards::SLICED_BAR - cards::MARGIN,
+                );
                 egui::Window::new(tr!("Layer Details"))
                     .open(&mut open)
                     .collapsible(true)
                     .resizable(true)
                     .default_width(300.0)
-                    .default_pos(view_rect.left_top() + vec2(LEFT_CARD_SPACE, 48.0))
+                    .default_height((view_rect.height() * 0.6).min(480.0))
+                    .pivot(Align2::RIGHT_BOTTOM)
+                    .default_pos(corner)
+                    .constrain_to(view_rect)
                     .show(ui.ctx(), |ui| {
                         ScrollArea::vertical().show(ui, |ui| {
                             let app = SidebarApp {
@@ -190,7 +138,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                             sidebar(slice_operation, result, app, ui);
                         })
                     });
-                // Fenster geschlossen: Schalter in der Kopfzeile wieder aus
+                // Fenster geschlossen: Schalter in der Schichtleiste wieder aus
                 (!open).then(|| app.config.sliced.sidebar = false);
             }
 
@@ -214,19 +162,19 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                                 state.preview_offset = Vector2::zeros();
                                 state.preview_scale = 1.0;
                             }
-                            if !app.config.sliced.sidebar {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let duration = human_duration(raster.print_time.convert());
-                                    ui.add_space(2.0);
-                                    ui.label(format!("{CLOCK} {duration}"));
+                            let details = format!("{SIDEBAR} {}", tr!("Layer Details"));
+                            ui.toggle_value(&mut app.config.sliced.sidebar, details);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let duration = human_duration(raster.print_time.convert());
+                                ui.add_space(2.0);
+                                ui.label(format!("{CLOCK} {duration}"));
 
-                                    ui.separator();
-                                    let volume = raster.volume.get::<Centimeter>();
-                                    ui.label(format!("{DROP} {volume:.2} ml"));
+                                ui.separator();
+                                let volume = raster.volume.get::<Centimeter>();
+                                ui.label(format!("{DROP} {volume:.2} ml"));
 
-                                    ui.take_available_width();
-                                });
-                            }
+                                ui.take_available_width();
+                            });
                         });
 
                         // Some printers have non square pixels, this option
@@ -289,16 +237,9 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
         });
     }
 
-    if discard {
-        app.slice_operation = None;
-        app.state.print_exported = false;
-    }
     // mslicer-ai: Karten wie im Entwurf auch über der Schichtansicht
-    crate::interface::cards::ui(app, ctx, view_rect, false);
+    cards::ui(app, ctx, view_rect, false);
 }
-
-/// Platz links für die Karte „Objekte“ (260 px + Abstände).
-const LEFT_CARD_SPACE: f32 = 292.0;
 
 fn slice_preview(
     state: &mut UiState,
@@ -448,12 +389,24 @@ pub(crate) struct Summary {
     pub volume_ml: f32,
     pub defect_layers: u64,
     pub vector: bool,
+    /// Dauer des Slicens bzw. Ladens
+    pub duration: String,
+    /// gesliced (sonst aus Datei geladen)
+    pub sliced: bool,
+    /// Durchsatz (Schichten/s, ggf. Dreiecke/s) als Hinweis zur Dauer
+    pub speed: String,
 }
 
 pub(crate) fn summary(app: &App) -> Option<Summary> {
     let op = app.slice_operation.as_ref()?;
     let guard = op.result();
     let result = guard.as_ref()?;
+    let (duration, sliced) = (result.completion(), result.sliced);
+    let secs = result.elapsed.as_secs_f32().max(f32::EPSILON);
+    let mut speed = format!("{:.1} {}", result.layers() as f32 / secs, tr!("layers/s"));
+    if let Some(triangles) = result.triangles {
+        speed += &format!("\n{:.1} {}", triangles as f32 / secs, tr!("triangles/s"));
+    }
     Some(match &result.inner {
         GenericSliceResult::Raster(raster) => Summary {
             layers: raster.layers.len(),
@@ -461,9 +414,60 @@ pub(crate) fn summary(app: &App) -> Option<Summary> {
             volume_ml: raster.volume.get::<Centimeter>(),
             defect_layers: error_stats(&raster.layers).map(|x| x.0).unwrap_or(0),
             vector: false,
+            duration: duration.clone(),
+            sliced,
+            speed: speed.clone(),
         },
-        _ => Summary { layers: 0, print_time: String::new(), volume_ml: 0.0, defect_layers: 0, vector: true },
+        _ => Summary {
+            layers: 0,
+            print_time: String::new(),
+            volume_ml: 0.0,
+            defect_layers: 0,
+            vector: true,
+            duration,
+            sliced,
+            speed,
+        },
     })
+}
+
+/// mslicer-ai: Inhalt des Menüs „Netz rekonstruieren“ (Fuß der Slice-Ergebnis-Karte).
+pub(crate) fn reconstruct_menu(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.label(tr!("Subsample"));
+        DragValue::new(&mut *app.state.reconstruct_subsample)
+            .suffix("×")
+            .ui(ui);
+    });
+    ui.separator();
+
+    for mode in ReconstructionMode::ALL {
+        if ui.button(mode.name()).clicked() {
+            reconstruct_mesh(app, mode);
+            ui.close();
+        }
+    }
+}
+
+/// mslicer-ai: Netz aus den Schichten des Raster-Ergebnisses rekonstruieren.
+fn reconstruct_mesh(app: &mut App, mode: ReconstructionMode) {
+    let Some(op) = app.slice_operation.as_ref() else { return };
+    let guard = op.result();
+    let Some(result) = guard.as_ref() else { return };
+    if let GenericSliceResult::Raster(raster) = &result.inner {
+        app.tasks.add(ReconstructMesh::new(
+            result.config.clone(),
+            raster.layers.clone(),
+            mode,
+            *app.state.reconstruct_subsample,
+        ));
+    }
+}
+
+/// mslicer-ai: Slice-Ergebnis verwerfen (ohne Rückfrage).
+pub(crate) fn unload(app: &mut App) {
+    app.slice_operation = None;
+    app.state.print_exported = false;
 }
 
 /// mslicer-ai: `None` ohne Raster-Ergebnis, sonst ob die Inselerkennung schon lief.
@@ -576,30 +580,6 @@ pub fn save_file(
             )));
         },
     )
-}
-
-fn sidebar_button(sliced: &mut SlicedConfig, ui: &mut Ui) {
-    let y = ui.spacing().interact_size.y;
-    let (rect, mut response) = ui.allocate_exact_size(vec2(y, y), egui::Sense::click());
-    response = response.on_hover_text(tr!("Toggle sidebar visibility."));
-    sliced.sidebar ^= response.clicked();
-
-    let visuals = ui.style().interact_selectable(&response, sliced.sidebar);
-    ui.painter().rect(
-        rect,
-        visuals.corner_radius,
-        visuals.bg_fill,
-        visuals.bg_stroke,
-        StrokeKind::Outside,
-    );
-
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        SIDEBAR,
-        FontId::default(),
-        visuals.text_color(),
-    );
 }
 
 struct SidebarApp<'a> {
@@ -947,7 +927,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
                 ui.label(tr!("Layer Height"));
                 if let Some(range) = result.variable_layer_thickness {
                     let [min, max] = range.map(|x| x.get::<Micrometer>());
-                    ui.label(format!("Variable ({min:.0} μm to {max:.0} μm)"));
+                    ui.label(format!("{} ({min:.0}–{max:.0} μm)", tr!("Variable")));
                 } else {
                     let slice_height = result.config.slice_height.get::<Micrometer>();
                     ui.label(format!("{slice_height:.0} μm"));
