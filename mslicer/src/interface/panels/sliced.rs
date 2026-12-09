@@ -544,6 +544,7 @@ fn name_popup(mainboard_id: String, data: Arc<Vec<u8>>) -> Popup {
                                 RasterFormat::Ctb(CtbFormat::Encrypted),
                             )
                             .unwrap();
+                        app.state.print_exported = true;
                     }
                 });
         });

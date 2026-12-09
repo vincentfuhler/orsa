@@ -434,7 +434,7 @@ fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card) {
 
 /// Modell, auf das sich die Kennzahlen beziehen: das einzeln gewählte, sonst das einzige.
 /// Ein Stützen-Objekt des Assistenten steht für sein Modell.
-fn focus_model(app: &App) -> Option<usize> {
+pub(crate) fn focus_model(app: &App) -> Option<usize> {
     let i = match app.state.selected.single_model() {
         Some(id) => app.project.models.iter().position(|m| m.id == id)?,
         // nichts oder mehrere gewählt: erstes Modell (wie im Entwurf stehen die Kennzahlen immer da)
@@ -461,7 +461,7 @@ fn supports_owner(app: &App, i: usize) -> Option<usize> {
 }
 
 /// Stützenzahl des Assistenten, solange sein Modell in der Szene ist.
-fn assistant_supports(app: &App) -> Option<usize> {
+pub(crate) fn assistant_supports(app: &App) -> Option<usize> {
     (0..app.project.models.len()).find_map(|i| assistant_model(app, i)?.supports)
 }
 
@@ -826,18 +826,34 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
     card(ctx, "mslicer_ai_result", pos, RIGHT_WIDTH, max_h, &st, &title, |ui| {
         if let Some(c) = &assist {
             show_assistant_card(ui, &st, c);
-            return;
+        } else {
+            match tab {
+                RibbonTab::Model => mesh_result(app, ui, &st),
+                RibbonTab::Orient => orient_result(app, ui, &st),
+                RibbonTab::Supports => supports_result(app, ui, &st),
+                RibbonTab::Slice => slice_result(app, ui, &st),
+                RibbonTab::Print => print_result(app, ui, &st),
+                RibbonTab::Tools => tools_result(app, ui, &st),
+                RibbonTab::View => view_result(app, ui, &st),
+            }
         }
-        match tab {
-            RibbonTab::Model => mesh_result(app, ui, &st),
-            RibbonTab::Orient => orient_result(app, ui, &st),
-            RibbonTab::Supports => supports_result(app, ui, &st),
-            RibbonTab::Slice => slice_result(app, ui, &st),
-            RibbonTab::Print => print_result(app, ui, &st),
-            RibbonTab::Tools => tools_result(app, ui, &st),
-            RibbonTab::View => view_result(app, ui, &st),
+        // nächster Schritt im Ablauf (Slicen hat seinen eigenen Knopf in `slice_result`)
+        if let Some((label, next)) = continue_to(tab)
+            && action(ui, label, !app.project.models.is_empty())
+        {
+            ribbon::set_active_tab(ui.ctx(), next);
         }
     });
+}
+
+/// „Weiter zu …“ unter der Ergebnis-Karte von Modell, Ausrichten und Stützen.
+fn continue_to(tab: RibbonTab) -> Option<(&'static str, RibbonTab)> {
+    match tab {
+        RibbonTab::Model => Some((tr!("Continue to “Orient”"), RibbonTab::Orient)),
+        RibbonTab::Orient => Some((tr!("Continue to “Supports”"), RibbonTab::Supports)),
+        RibbonTab::Supports => Some((tr!("Continue to “Slice”"), RibbonTab::Slice)),
+        _ => None,
+    }
 }
 
 fn no_model(ui: &mut Ui, st: &Style) {

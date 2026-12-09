@@ -2,7 +2,8 @@
 //! (Modell → Ausrichten → Stützen → Slicen → Drucken, dazu Werkzeuge und Ansicht).
 //!
 //! Enthält nur Funktionen, die mslicer bereits kann. Assistent-Befehle (mslicer-ai / Claude)
-//! sind sichtbar, aber deaktiviert, bis der Rückkanal zur KI existiert.
+//! stehen je Reiter in der Gruppe „Assistent“: Ein Klick kopiert einen Beispielsatz für den Chat.
+//! Die Reiter des Ablaufs tragen ein Zustandszeichen (erledigt / offen / Problem).
 
 use egui::{
     Align, Align2, Button, Color32, ComboBox, Context, CornerRadius, FontId, Frame, Id, Image,
@@ -63,8 +64,6 @@ impl RibbonTab {
     }
 }
 
-const ASSISTANT_HINT: &str =
-    "Triggered in the chat with Claude, e.g. “check the supports”. The result appears in the card on the right.";
 const SELECT_ONE_HINT: &str = "Select exactly one model first.";
 
 const TAB_ID: &str = "mslicer_ai_ribbon_tab";
@@ -94,6 +93,7 @@ pub fn ui(app: &mut App, ctx: &Context) {
     let strip_bg = visuals.extreme_bg_color;
     let body_bg = visuals.panel_fill;
     let line = visuals.widgets.noninteractive.bg_stroke.color;
+    let facts = StepFacts::collect(app);
 
     TopBottomPanel::top("mslicer_ai_ribbon")
         .frame(Frame::NONE.fill(strip_bg))
@@ -105,14 +105,14 @@ pub fn ui(app: &mut App, ctx: &Context) {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(10.0);
                 for t in RibbonTab::WORKFLOW {
-                    tab_button(ui, &mut tab, t, ACCENT, body_bg);
+                    tab_button(ui, &mut tab, t, ACCENT, body_bg, Some(facts.state(t)));
                 }
                 ui.add_space(8.0);
                 let (r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
                 ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0_f32, line));
                 ui.add_space(8.0);
                 for t in RibbonTab::AUX {
-                    tab_button(ui, &mut tab, t, visuals.weak_text_color(), body_bg);
+                    tab_button(ui, &mut tab, t, visuals.weak_text_color(), body_bg, None);
                 }
             });
 
@@ -234,7 +234,7 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
         });
     });
 
-    assistant(ui, icon!("claude"), tr!("Assess Mesh"));
+    assistant(app, ui, Prompt::new(icon!("claude"), tr!("Assess Mesh"), tr!("Assess the mesh of {model}")), &[]);
 }
 
 /// Graue Platzhalter-Felder, solange kein einzelnes Modell gewählt ist.
@@ -281,13 +281,6 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    group(ui, tr!("Visible Faces"), |ui| {
-        ui.vertical(|ui| {
-            small(ui, icon!("face"), tr!("Set"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
-            small(ui, icon!("reset"), tr!("Reset"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
-        });
-    });
-
     group(ui, tr!("Analysis"), |ui| {
         let state = sliced::islands_state(app);
         let label = if state == Some(true) { tr!("Islands Detected") } else { tr!("Detect Islands") };
@@ -306,12 +299,18 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
                 ui.add(egui::DragValue::new(&mut app.config.render.overhangs.1).range(0.0..=90.0).suffix("°"))
                     .on_hover_text(tr!("Max. angle"));
             });
-            small(ui, icon!("suction"), tr!("Suction Cups"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
-            small(ui, icon!("trap"), tr!("Resin Traps"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
         });
     });
 
-    assistant(ui, icon!("suggest"), tr!("Suggest Orientation"));
+    assistant(
+        app,
+        ui,
+        Prompt::new(icon!("suggest"), tr!("Suggest Orientation"), tr!("Suggest an orientation for {model}")),
+        &[
+            Prompt::new(icon!("face"), tr!("Set Visible Faces"), tr!("Set the visible faces of {model}")),
+            Prompt::new(icon!("suction"), tr!("Suction Cups & Resin Traps"), tr!("Check {model} for suction cups and resin traps")),
+        ],
+    );
 }
 
 fn supports_tab(app: &mut App, ui: &mut Ui) {
@@ -345,7 +344,6 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
                     ui.ctx().data_mut(|d| d.insert_temp(pending_id, id));
                 }
             });
-        large(ui, icon!("islands"), tr!("Support Islands"), false, false).on_disabled_hover_text(tr(ASSISTANT_HINT));
     });
 
     group(ui, tr!("Manual"), |ui| {
@@ -355,7 +353,6 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
             .then(|| app.state.tool = if active { Tool::Select } else { Tool::Support });
         let any = app.state.selected_supports.count() > 0;
         ui.vertical(|ui| {
-            small(ui, icon!("move"), tr!("Move"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
             small(ui, icon!("del"), tr!("Delete Selected"), "", any)
                 .on_disabled_hover_text(tr!("Select supports in the 3D view first."))
                 .clicked()
@@ -363,6 +360,7 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
             small(ui, icon!("mark"), tr!("Deselect"), "", any)
                 .clicked()
                 .then(|| app.state.selected_supports.clear());
+            overhang_toggle(app, ui);
         });
     });
 
@@ -435,17 +433,17 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    group(ui, tr!("Check"), |ui| {
-        large(ui, icon!("check"), tr!("Check Islands"), false, false)
-            .on_disabled_hover_text(tr(ASSISTANT_HINT));
-        ui.vertical(|ui| {
-            overhang_toggle(app, ui);
-            small(ui, icon!("suction"), tr!("Suction Cups"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
-            small(ui, icon!("cavity"), tr!("Cavities"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
-        });
-    });
-
-    assistant(ui, icon!("claude"), tr!("Review Supports"));
+    assistant(
+        app,
+        ui,
+        Prompt::new(icon!("claude"), tr!("Review Supports"), tr!("Review the support layout of {model}")),
+        &[
+            Prompt::new(icon!("islands"), tr!("Support Islands"), tr!("Support the islands of {model}")),
+            Prompt::new(icon!("check"), tr!("Check Hold"), tr!("Check the hold of the supports of {model}")),
+            Prompt::new(icon!("move"), tr!("Move Supports"), tr!("Move the supports of {model} to better positions")),
+            Prompt::new(icon!("cavity"), tr!("Suction Cups & Cavities"), tr!("Check {model} for suction cups and cavities")),
+        ],
+    );
 }
 
 fn slice_tab(app: &mut App, ui: &mut Ui) {
@@ -528,7 +526,7 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    assistant(ui, icon!("claude"), tr!("Review Profile"));
+    assistant(app, ui, Prompt::new(icon!("claude"), tr!("Review Profile"), tr!("Review the slice profile for {model}")), &[]);
 }
 
 /// Schalter „Variable Schichthöhe“ (mit Verlauf, wie in `slice_config::post_toggles`).
@@ -722,7 +720,7 @@ fn print_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    assistant(ui, icon!("claude"), tr!("Release Check"));
+    assistant(app, ui, Prompt::new(icon!("claude"), tr!("Release Check"), tr!("Check whether {model} is ready to print")), &[]);
 }
 
 fn tools_tab(app: &mut App, ui: &mut Ui) {
@@ -890,7 +888,7 @@ fn run(app: &mut App, ctx: &Context, s: Shortcut) {
     (s.callback)(app, ctx);
 }
 
-/// Überhänge in der 3D-Ansicht einfärben (Ausrichten › Analyse und Stützen › Prüfen).
+/// Überhänge in der 3D-Ansicht einfärben (Ausrichten › Analyse und Stützen › Manuell).
 fn overhang_toggle(app: &mut App, ui: &mut Ui) {
     let on = app.config.render.overhangs.0;
     if toggle_small(ui, icon!("overhang"), tr!("Overhangs"), on) {
@@ -986,14 +984,17 @@ fn primary(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool) 
     resp
 }
 
-fn tab_button(ui: &mut Ui, current: &mut RibbonTab, tab: RibbonTab, accent: Color32, active_bg: Color32) {
+/// Reiter; `state` (nur Ablauf-Reiter) zeichnet rechts neben dem Namen das Zustandszeichen.
+/// Der Platz dafür ist immer reserviert, damit die Reiter nicht springen.
+fn tab_button(ui: &mut Ui, current: &mut RibbonTab, tab: RibbonTab, accent: Color32, active_bg: Color32, state: Option<StepState>) {
     let active = *current == tab;
     let font = FontId::proportional(13.5);
     let visuals = ui.visuals().clone();
     let color = if active { visuals.strong_text_color() } else { visuals.text_color() };
     let galley = ui.painter().layout_no_wrap(tab.name().to_owned(), font, color);
-    let size = vec2(galley.size().x + 32.0, 30.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let mark_w = if state.is_some() { MARK_WIDTH } else { 0.0 };
+    let size = vec2(galley.size().x + 32.0 + mark_w, 30.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     if active {
         p.rect_filled(rect, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, active_bg);
@@ -1001,8 +1002,15 @@ fn tab_button(ui: &mut Ui, current: &mut RibbonTab, tab: RibbonTab, accent: Colo
     } else if resp.hovered() {
         p.rect_filled(rect, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, visuals.widgets.hovered.weak_bg_fill.gamma_multiply(0.6));
     }
-    let pos = rect.center() - galley.size() / 2.0;
+    let pos = rect.center() - vec2(mark_w / 2.0, 0.0) - galley.size() / 2.0;
+    let text_right = pos.x + galley.size().x;
     p.galley(pos, galley, color);
+    if let Some(state) = state {
+        let center = pos2(text_right + 4.0 + MARK_WIDTH / 2.0, rect.center().y);
+        let font = FontId::proportional(if state.mark == StepMark::Open { 14.0 } else { 12.0 });
+        p.text(center, Align2::CENTER_CENTER, state.mark.symbol(), font, state.mark.color(&visuals));
+        resp = resp.on_hover_text(state.reason);
+    }
     if resp.clicked() {
         *current = tab;
     }
@@ -1025,13 +1033,219 @@ fn group(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     ui.add_space(8.0);
 }
 
-fn assistant(ui: &mut Ui, icon: ImageSource<'static>, label: &str) {
+/// Eintrag der Gruppe „Assistent“: Beschriftung und Beispielsatz für den Chat (`{model}` wird
+/// durch den Namen des gewählten bzw. ersten Modells ersetzt).
+struct Prompt {
+    icon: ImageSource<'static>,
+    label: &'static str,
+    sentence: &'static str,
+}
+
+impl Prompt {
+    fn new(icon: ImageSource<'static>, label: &'static str, sentence: &'static str) -> Self {
+        Self { icon, label, sentence }
+    }
+
+    fn text(&self, model: &str) -> String {
+        self.sentence.replace("{model}", model)
+    }
+}
+
+/// Höchstens so viele kleine Zeilen untereinander; sonst die letzte als „Weitere …“.
+const ASSIST_ROWS: usize = 3;
+const COPIED_ID: &str = "mslicer_ai_prompt_copied";
+const COPIED_SECS: f64 = 2.0;
+
+/// Gruppe „Assistent“: großer Knopf plus kleine Zeilen (Rest unter „Weitere …“). Ein Klick
+/// kopiert den Beispielsatz in die Zwischenablage, ausgelöst wird im Chat mit Claude.
+fn assistant(app: &App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
     if !crate::system::live::assistant_enabled() {
         return; // ausgeschaltet: nur unter Werkzeuge sichtbar
     }
+    use crate::interface::cards;
+    let model = cards::focus_model(app).map(|i| app.project.models[i].name.clone());
+    let model = model.as_deref();
     group(ui, tr!("Assistant"), |ui| {
-        large(ui, icon, label, false, false).on_disabled_hover_text(tr(ASSISTANT_HINT));
+        let r = large(ui, main.icon.clone(), main.label, model.is_some(), false);
+        prompt_response(ui, r, &main, model);
+        if more.is_empty() {
+            return;
+        }
+        ui.vertical(|ui| {
+            let shown = if more.len() > ASSIST_ROWS { ASSIST_ROWS - 1 } else { more.len() };
+            for p in &more[..shown] {
+                let r = small(ui, p.icon.clone(), p.label, "", model.is_some());
+                prompt_response(ui, r, p, model);
+            }
+            let rest = &more[shown..];
+            if rest.is_empty() {
+                return;
+            }
+            let resp = small(ui, icon!("claude"), tr!("More…"), egui_phosphor::regular::CARET_DOWN, model.is_some())
+                .on_disabled_hover_text(tr!("Add a model first."));
+            let Some(model) = model else { return };
+            let mut copied = None;
+            egui::Popup::menu(&resp).show(|ui| {
+                for p in rest {
+                    let image = Image::new(p.icon.clone()).fit_to_exact_size(Vec2::splat(16.0));
+                    let text = p.text(model);
+                    if ui.add(Button::image_and_text(image, RichText::new(p.label).size(12.5))).on_hover_text(&text).clicked() {
+                        copied = Some(text);
+                    }
+                }
+            });
+            if let Some(text) = copied {
+                copy_prompt(ui.ctx(), text, resp.id);
+            }
+            copied_feedback(ui.ctx(), &resp);
+        });
     });
+}
+
+/// Klick kopiert den Satz; Tooltip zeigt ihn, nach dem Kopieren kurz die Rückmeldung.
+fn prompt_response(ui: &Ui, resp: Response, prompt: &Prompt, model: Option<&str>) {
+    let Some(model) = model else {
+        resp.on_disabled_hover_text(tr!("Add a model first."));
+        return;
+    };
+    let text = prompt.text(model);
+    if resp.clicked() {
+        copy_prompt(ui.ctx(), text.clone(), resp.id);
+    }
+    if !copied_feedback(ui.ctx(), &resp) {
+        resp.on_hover_text(text);
+    }
+}
+
+fn copy_prompt(ctx: &Context, text: String, source: Id) {
+    ctx.copy_text(text);
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(Id::new(COPIED_ID), (source, now)));
+}
+
+/// Zeigt ~2 s unter `resp` „Kopiert – im Chat mit Claude einfügen“, falls dort zuletzt kopiert
+/// wurde. Liefert, ob die Rückmeldung gerade sichtbar ist.
+fn copied_feedback(ctx: &Context, resp: &Response) -> bool {
+    let Some((source, at)) = ctx.data(|d| d.get_temp::<(Id, f64)>(Id::new(COPIED_ID))) else {
+        return false;
+    };
+    let left = COPIED_SECS - (ctx.input(|i| i.time) - at);
+    if source != resp.id || left <= 0.0 {
+        return false;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    egui::Area::new(Id::new(COPIED_ID).with("overlay"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(resp.rect.left_bottom() + vec2(0.0, 4.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new(tr!("Copied – paste it in the chat with Claude")).size(12.0));
+            });
+        });
+    true
+}
+
+// ---------------------------------------------------------------- Ablauf-Zustand der Reiter
+
+const MARK_WIDTH: f32 = 14.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepMark {
+    /// ✓ grün
+    Done,
+    /// • grau
+    Open,
+    /// ⚠ amber
+    Problem,
+}
+
+impl StepMark {
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Done => egui_phosphor::regular::CHECK,
+            Self::Open => "•",
+            Self::Problem => egui_phosphor::regular::WARNING,
+        }
+    }
+
+    fn color(self, visuals: &egui::Visuals) -> Color32 {
+        match (self, visuals.dark_mode) {
+            (Self::Done, true) => Color32::from_rgb(108, 186, 72),
+            (Self::Done, false) => Color32::from_rgb(46, 125, 50),
+            (Self::Problem, true) => Color32::from_rgb(232, 200, 121),
+            (Self::Problem, false) => Color32::from_rgb(176, 120, 0),
+            (Self::Open, _) => visuals.weak_text_color(),
+        }
+    }
+}
+
+/// Zeichen und Grund (Tooltip) eines Ablauf-Reiters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StepState {
+    mark: StepMark,
+    reason: &'static str,
+}
+
+/// Was die App über den Stand des Ablaufs weiß: einmal pro Frame aus `App` gelesen, die
+/// Zustandslogik selbst (`state`) ist davon getrennt und testbar.
+#[derive(Clone, Copy, Default)]
+struct StepFacts {
+    models: usize,
+    defective: bool,
+    out_of_bounds: bool,
+    /// eigene Drehung ≠ 0 oder Drehung vom Assistenten
+    rotated: bool,
+    /// eigene Stützen plus die des Assistenten
+    supports: usize,
+    sliced: bool,
+    slice_errors: u64,
+    exported: bool,
+}
+
+impl StepFacts {
+    fn collect(app: &App) -> Self {
+        use crate::{core::project::model::MeshWarnings, interface::{cards, panels::sliced}};
+        let models = &app.project.models;
+        let summary = sliced::summary(app);
+        Self {
+            models: models.len(),
+            defective: models.iter().any(|m| m.warnings.contains(MeshWarnings::Defective)),
+            out_of_bounds: models.iter().any(|m| m.warnings.contains(MeshWarnings::OutOfBounds)),
+            rotated: (0..models.len()).any(|i| {
+                models[i].mesh.rotation().iter().any(|x| x.abs() > 1e-4)
+                    || cards::assistant_model(app, i).is_some_and(|x| x.rotation_deg.is_some())
+            }),
+            supports: models.iter().map(|m| m.supports.count()).sum::<usize>() + cards::assistant_supports(app).unwrap_or(0),
+            sliced: summary.is_some(),
+            slice_errors: summary.map_or(0, |s| s.defect_layers),
+            exported: app.state.print_exported,
+        }
+    }
+
+    /// Zustandszeichen eines Ablauf-Reiters (Werkzeuge und Ansicht haben keins).
+    fn state(&self, tab: RibbonTab) -> StepState {
+        use StepMark::*;
+        let s = |mark, reason| StepState { mark, reason };
+        match tab {
+            RibbonTab::Model if self.models == 0 => s(Open, tr!("No model loaded yet")),
+            RibbonTab::Model if self.defective => s(Problem, tr!("Mesh is defective – repair recommended")),
+            RibbonTab::Model if self.out_of_bounds => s(Problem, tr!("Model is outside the build volume")),
+            RibbonTab::Model => s(Done, tr!("Model loaded without mesh warnings")),
+            RibbonTab::Orient if self.out_of_bounds => s(Problem, tr!("Model is outside the build volume")),
+            RibbonTab::Orient if self.rotated => s(Done, tr!("Rotation set")),
+            RibbonTab::Orient if self.supports > 0 => s(Done, tr!("Supports present – orientation fixed")),
+            RibbonTab::Orient => s(Open, tr!("Not oriented yet")),
+            RibbonTab::Supports if self.supports > 0 => s(Done, tr!("Supports present")),
+            RibbonTab::Supports => s(Open, tr!("No supports yet")),
+            RibbonTab::Slice if self.slice_errors > 0 => s(Problem, tr!("Slice result has slicing errors")),
+            RibbonTab::Slice if self.sliced => s(Done, tr!("Slice result available")),
+            RibbonTab::Slice => s(Open, tr!("Not sliced yet")),
+            RibbonTab::Print if self.exported => s(Done, tr!("File saved or uploaded in this session")),
+            RibbonTab::Print => s(Open, tr!("No file saved or uploaded yet")),
+            RibbonTab::Tools | RibbonTab::View => s(Open, ""),
+        }
+    }
 }
 
 /// Große Schaltfläche: Symbol 30 px, Beschriftung darunter (bis zwei Zeilen).
@@ -1095,4 +1309,47 @@ fn toggle_small(ui: &mut Ui, icon: ImageSource<'static>, label: &str, on: bool) 
     let image = Image::new(icon).fit_to_exact_size(Vec2::splat(16.0));
     ui.add(Button::image_and_text(image, RichText::new(label).size(12.5)).selected(on).frame_when_inactive(on))
         .clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mark(f: StepFacts, tab: RibbonTab) -> StepMark {
+        f.state(tab).mark
+    }
+
+    #[test]
+    fn step_states() {
+        use StepMark::*;
+        let empty = StepFacts::default();
+        for tab in RibbonTab::WORKFLOW {
+            assert_eq!(mark(empty, tab), Open);
+        }
+
+        let model = StepFacts { models: 1, ..empty };
+        assert_eq!(mark(model, RibbonTab::Model), Done);
+        assert_eq!(mark(StepFacts { defective: true, ..model }, RibbonTab::Model), Problem);
+
+        let oob = StepFacts { out_of_bounds: true, rotated: true, ..model };
+        assert_eq!(mark(oob, RibbonTab::Model), Problem);
+        assert_eq!(mark(oob, RibbonTab::Orient), Problem);
+        assert_eq!(mark(StepFacts { rotated: true, ..model }, RibbonTab::Orient), Done);
+
+        let supported = StepFacts { supports: 12, ..model };
+        assert_eq!(mark(supported, RibbonTab::Orient), Done);
+        assert_eq!(mark(supported, RibbonTab::Supports), Done);
+
+        let sliced = StepFacts { sliced: true, ..supported };
+        assert_eq!(mark(sliced, RibbonTab::Slice), Done);
+        assert_eq!(mark(StepFacts { slice_errors: 3, ..sliced }, RibbonTab::Slice), Problem);
+        assert_eq!(mark(sliced, RibbonTab::Print), Open);
+        assert_eq!(mark(StepFacts { exported: true, ..sliced }, RibbonTab::Print), Done);
+    }
+
+    #[test]
+    fn prompt_fills_model_name() {
+        let p = Prompt::new(icon!("claude"), "Check Hold", "Check the hold of the supports of {model}");
+        assert_eq!(p.text("island_hook.stl"), "Check the hold of the supports of island_hook.stl");
+    }
 }

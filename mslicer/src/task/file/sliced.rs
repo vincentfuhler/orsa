@@ -13,7 +13,7 @@ use image::RgbaImage;
 
 use crate::{
     core::slice::{SliceOperation, result::GenericSliceData},
-    task::{PollResult, Task, TaskApp, TaskStatus, thread::TaskThread},
+    task::{PollResult, Task, TaskApp, TaskStatus, thread::{TaskResult, TaskThread}},
 };
 
 pub struct SaveSliced {
@@ -46,9 +46,12 @@ impl SaveSliced {
 
 impl Task for SaveSliced {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
-        self.handle
-            .poll(app, tr!("Failed to Write Slice Result"))
-            .into_poll_result(|_| PollResult::complete())
+        let result = self.handle.poll(app, tr!("Failed to Write Slice Result"));
+        // mslicer-ai: Zustandszeichen am Reiter „Drucken“
+        if matches!(result, TaskResult::Completed(_)) {
+            app.state.print_exported = true;
+        }
+        result.into_poll_result(|_| PollResult::complete())
     }
 
     fn status(&self) -> Option<TaskStatus<'_>> {

@@ -273,6 +273,7 @@ pub(crate) fn upload_file(app: &mut App, mainboard_id: String) {
         app.remote_print
             .upload(&mainboard_id, data, file_name.to_owned(), format)
             .unwrap();
+        app.state.print_exported = true;
     }
 }
 

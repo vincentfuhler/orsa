@@ -45,6 +45,9 @@ pub struct UiState {
     pub working_filename: String,
     pub remote_print_connecting: RemotePrintConnectStatus,
     pub shared_webhook: Arc<SharedPrintCompletion>,
+    /// mslicer-ai: in dieser Sitzung wurde eine Slice-Datei gespeichert oder an einen Drucker
+    /// gesendet (Zustandszeichen am Reiter „Drucken“).
+    pub print_exported: bool,
 
     // slice preview
     pub preview_layer: usize,
