@@ -4,7 +4,7 @@ use std::{collections::HashMap, path::PathBuf};
 use chrono::Utc;
 use common::{misc::human_duration, units::Seconds};
 use egui::{
-    Align, Align2, Button, Context, FontId, Frame, Grid, Id, Image, Layout, PopupAnchor,
+    Align, Align2, Button, Color32, ComboBox, Context, FontId, Frame, Grid, Id, Image, Layout, PopupAnchor,
     ProgressBar, RichText, Stroke, StrokeKind, TopBottomPanel, Ui, vec2,
 };
 use egui_phosphor::regular::{ARROW_SQUARE_IN, HOURGLASS, PUSH_PIN, X};
@@ -13,8 +13,10 @@ use crate::{
     core::{App, config::ui::RecentFile, project::Collection},
     interface::{
         components::{labeled_separator, link_button},
+        panels::slice_config,
         ribbon,
         shortcuts::{self, Shortcut},
+        theme::ACCENT,
     },
     system::arguments::OpenInto,
 };
@@ -28,7 +30,8 @@ const LINK_REPORT_BUG: &str = "https://github.com/connorslade/mslicer/issues/new
 
 /// mslicer-ai: Titelzeile (ersetzt die klassische Menüzeile). Enthält nur, was nicht ins
 /// Menüband gehört: Datei-Menü (Projekt), Rückgängig/Wiederholen, Projektname,
-/// Assistent-Status, Hintergrundaufgaben und Hilfe. Alles andere steht im Menüband.
+/// Assistent-Status, Hintergrundaufgaben, Hilfe sowie rechts Druckerwahl und „Slicen“ (aus
+/// jedem Reiter erreichbar). Alles andere steht im Menüband.
 pub fn ui(app: &mut App, ctx: &Context) {
     shortcuts::handle(app, ctx);
 
@@ -51,6 +54,9 @@ pub fn ui(app: &mut App, ctx: &Context) {
                 ui.label(RichText::new(name).weak());
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    slice_button(app, ui, ctx);
+                    printer_combo(app, ui);
+                    ui.separator();
                     let tip = format!("{} ({})", tr!("Settings"), ctx.format_shortcut(&crate::interface::settings::SHORTCUT));
                     ui.button(egui_phosphor::regular::GEAR_SIX)
                         .on_hover_text(tip)
@@ -63,6 +69,45 @@ pub fn ui(app: &mut App, ctx: &Context) {
                 });
             });
         });
+}
+
+/// Kompakte Druckerwahl (dieselbe Liste wie im Menüband › Slicen › Drucker).
+fn printer_combo(app: &mut App, ui: &mut Ui) {
+    let name = slice_config::printer_name(app);
+    ComboBox::from_id_salt("top_bar_printer")
+        .width(180.0)
+        .truncate()
+        .selected_text(RichText::new(name.as_str()).size(12.5))
+        .show_ui(ui, |ui| slice_config::printer_presets(ui, &mut app.config, &mut app.state))
+        .response
+        .on_hover_text(format!("{}: {name}", tr!("Printer")));
+}
+
+/// Blauer Knopf „Slicen ⌘R“; ohne Modell oder während des Slicens grau und gesperrt.
+fn slice_button(app: &mut App, ui: &mut Ui, ctx: &Context) {
+    let enabled = !app.is_slicing() && !app.project.models.is_empty();
+    let key = ctx.format_shortcut(&app.config.keybinds.get(shortcuts::SLICE_SHORTCUT.keybind));
+    let (text, weak) = if enabled {
+        (Color32::WHITE, Color32::from_white_alpha(200))
+    } else {
+        let c = ui.visuals().weak_text_color();
+        (c, c)
+    };
+    let mut button = Button::new(RichText::new(tr!("Slice")).strong().size(13.0).color(text))
+        .shortcut_text(RichText::new(key).size(12.0).color(weak))
+        .min_size(vec2(0.0, 24.0));
+    if enabled {
+        button = button.fill(ACCENT).stroke(Stroke::NONE);
+    }
+    let response = ui.add_enabled(enabled, button);
+    let response = if app.is_slicing() {
+        response.on_disabled_hover_text(tr!("Slicing…"))
+    } else {
+        response.on_disabled_hover_text(tr!("Add a model first."))
+    };
+    if response.clicked() {
+        app.slice();
+    }
 }
 
 fn file_menu(app: &mut App, ui: &mut Ui, ctx: &Context) {

@@ -8,7 +8,8 @@
 //!  "rotation_deg":[138,-33,-76],"supports":44,
 //!  "models":[{"name":"Modell","path":"/tmp/x.stl","color":[0.7,0.7,0.75],"role":"model"},
 //!            {"name":"Stützen + Raft (44)","path":"/tmp/y.stl","role":"supports"}]}
-//! {"cmd":"status","text":"Stützen generiert: 44"}
+//! {"cmd":"status","text":"Stützen generiert: 44","level":"ok"}
+//! {"cmd":"tip","tab":"supports","title":"Spitze verstärken","kind":"Vorschlag","text":"…"}
 //! {"cmd":"sliced","path":"/tmp/x.goo"}
 //! {"cmd":"clear"}
 //! {"cmd":"card","tab":"supports","title":"Halt","blocks":[{"head":"…","tag":"…","rows":[["Inseln ohne Halt","0","ok"]]}]}
@@ -17,7 +18,9 @@
 //! und werden **nicht** zentriert. Jede neue Szene ersetzt die vorherigen Live-Modelle;
 //! vom Nutzer selbst geladene Modelle bleiben unberührt. `role`, `rotation_deg` und `supports`
 //! sind optional: die Meshes sind bereits gedreht, die Drehung bzw. Stützenzahl des Assistenten
-//! wird nur angezeigt.
+//! wird nur angezeigt. `level` einer Statusmeldung (`ok` | `warn`) färbt nur den Punkt im
+//! Protokoll. Ein `tip` erscheint im Assistent-Bereich unten links, solange sein Reiter aktiv ist;
+//! leerer Titel und Text entfernen ihn. Die App bietet dazu keine Knöpfe an – bestätigt wird im Chat.
 
 use std::{
     fs::File,
@@ -36,7 +39,7 @@ use common::{
     serde::ReaderDeserializer,
     units::Milimeters,
 };
-use egui::{Align2, Color32, Context, RichText, vec2};
+use egui::Context;
 use mesh_format::{Format, load_mesh};
 use nalgebra::{Vector2, Vector3};
 use serde::Deserialize;
@@ -77,6 +80,18 @@ enum Command {
     },
     Status {
         text: String,
+        #[serde(default)]
+        level: Option<String>,
+    },
+    /// Vorschlag des Assistenten zu einem Reiter (`model`, `orient`, … `view`).
+    Tip {
+        tab: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        text: String,
     },
     Sliced {
         path: PathBuf,
@@ -110,6 +125,41 @@ pub struct CardBlock {
     /// `[Bezeichnung, Wert]` oder `[Bezeichnung, Wert, "warn" | "ok"]`.
     #[serde(default)]
     pub rows: Vec<Vec<String>>,
+}
+
+/// Vorschlag des Assistenten (nur Anzeige; bestätigt wird im Chat).
+#[derive(Clone, Default)]
+pub struct Tip {
+    pub title: String,
+    pub kind: String,
+    pub text: String,
+}
+
+/// Einstufung eines Protokolleintrags (Farbe des Punkts).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LogLevel {
+    Info,
+    Ok,
+    Warn,
+}
+
+impl LogLevel {
+    fn parse(level: Option<&str>) -> Self {
+        match level {
+            Some("ok") => LogLevel::Ok,
+            Some("warn") => LogLevel::Warn,
+            _ => LogLevel::Info,
+        }
+    }
+}
+
+/// Ein Eintrag im Protokoll des Live-Kanals.
+#[derive(Clone, Debug)]
+pub struct LogEntry {
+    /// Ortszeit „HH:MM“
+    pub time: String,
+    pub text: String,
+    pub level: LogLevel,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -169,10 +219,11 @@ enum Message {
         rotation_deg: Option<[f32; 3]>,
         supports: Option<usize>,
     },
-    Status(String),
+    Status(String, LogLevel),
     Sliced(PathBuf),
     Clear,
     Card(String, Card),
+    Tip(String, Tip),
 }
 
 pub struct Live {
@@ -180,13 +231,14 @@ pub struct Live {
     port: u16,
     connected: bool,
     title: Option<String>,
-    log: Vec<String>,
+    log: Vec<LogEntry>,
     models: Vec<ModelId>,
     /// Rolle je Live-Objekt (parallel zu `models`)
     roles: Vec<LiveRole>,
     rotation_deg: Option<[f32; 3]>,
     supports: Option<usize>,
     cards: std::collections::HashMap<String, Card>,
+    tips: std::collections::HashMap<String, Tip>,
 }
 
 impl Live {
@@ -219,12 +271,13 @@ impl Live {
             port,
             connected: false,
             title: None,
-            log: vec![format!("{} Warte auf mslicer-ai …", now())],
+            log: vec![entry(tr!("Waiting for mslicer-ai …"), LogLevel::Info)],
             models: Vec::new(),
             roles: Vec::new(),
             rotation_deg: None,
             supports: None,
             cards: Default::default(),
+            tips: Default::default(),
         })
     }
 
@@ -234,6 +287,21 @@ impl Live {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Titel der letzten Szene des Assistenten.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Protokoll, ältester Eintrag zuerst (höchstens `LOG_LINES`).
+    pub fn log(&self) -> &[LogEntry] {
+        &self.log
+    }
+
+    /// Vorschlag des Assistenten für einen Reiter, falls vorhanden.
+    pub fn tip(&self, tab: &str) -> Option<&Tip> {
+        self.tips.get(tab)
     }
 
     /// Ergebnis-Karte des Assistenten für einen Reiter – nur solange dessen Modelle noch in der
@@ -265,9 +333,21 @@ impl Live {
     }
 
     fn push_log(&mut self, text: impl Into<String>) {
-        self.log.push(format!("{} {}", now(), text.into()));
+        self.push_log_level(text, LogLevel::Info);
+    }
+
+    fn push_log_level(&mut self, text: impl Into<String>, level: LogLevel) {
+        self.log.push(entry(text, level));
         let excess = self.log.len().saturating_sub(LOG_LINES);
         self.log.drain(..excess);
+    }
+}
+
+fn entry(text: impl Into<String>, level: LogLevel) -> LogEntry {
+    LogEntry {
+        time: now(),
+        text: text.into(),
+        level,
     }
 }
 
@@ -277,7 +357,7 @@ fn now() -> String {
         .map(|d| d.as_secs())
         .unwrap_or_default();
     let local = chrono::DateTime::from_timestamp(secs as i64, 0)
-        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
         .unwrap_or_default();
     local
 }
@@ -332,7 +412,8 @@ fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
                 supports,
             }
         }
-        Command::Status { text } => Message::Status(text),
+        Command::Status { text, level } => Message::Status(text, LogLevel::parse(level.as_deref())),
+        Command::Tip { tab, title, kind, text } => Message::Tip(tab, Tip { title, kind, text }),
         Command::Sliced { path } => {
             anyhow::ensure!(path.exists(), "{} does not exist", path.display());
             Message::Sliced(path)
@@ -344,7 +425,7 @@ fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
 }
 
 /// Pro Frame aus `App::update` aufrufen.
-pub fn process(app: &mut App, ctx: &Context) {
+pub fn process(app: &mut App, _ctx: &Context) {
     ASSISTANT_ENABLED.store(app.config.ui.assistant, std::sync::atomic::Ordering::Relaxed);
     let Some(live) = app.live.as_mut() else {
         return;
@@ -356,16 +437,30 @@ pub fn process(app: &mut App, ctx: &Context) {
             Message::Connected(c) => {
                 let live = app.live.as_mut().unwrap();
                 live.connected = c;
-                live.push_log(if c { "mslicer-ai verbunden" } else { "mslicer-ai getrennt" });
+                if c {
+                    live.push_log_level(tr!("mslicer-ai connected"), LogLevel::Ok);
+                } else {
+                    live.push_log(tr!("mslicer-ai disconnected"));
+                }
             }
-            Message::Status(text) => app.live.as_mut().unwrap().push_log(text),
+            Message::Status(text, level) => app.live.as_mut().unwrap().push_log_level(text, level),
+            Message::Tip(tab, tip) => {
+                let tips = &mut app.live.as_mut().unwrap().tips;
+                if tip.title.is_empty() && tip.text.is_empty() {
+                    tips.remove(&tab);
+                } else {
+                    tips.insert(tab, tip);
+                }
+            }
             Message::Card(tab, card) => {
                 app.live.as_mut().unwrap().cards.insert(tab, card);
             }
             Message::Clear => {
-                app.live.as_mut().unwrap().cards.clear();
+                let live = app.live.as_mut().unwrap();
+                live.cards.clear();
+                live.tips.clear();
                 remove_live_models(app);
-                app.live.as_mut().unwrap().push_log("Szene geleert");
+                app.live.as_mut().unwrap().push_log(tr!("Scene cleared"));
             }
             Message::Sliced(path) => {
                 let name = path.file_name().map(|x| x.to_string_lossy().into_owned());
@@ -373,7 +468,7 @@ pub fn process(app: &mut App, ctx: &Context) {
                 app.live
                     .as_mut()
                     .unwrap()
-                    .push_log(format!("Slice-Ergebnis geladen: {}", name.unwrap_or_default()));
+                    .push_log(format!("{} {}", tr!("Slice result loaded:"), name.unwrap_or_default()));
             }
             Message::Scene {
                 title,
@@ -418,13 +513,9 @@ pub fn process(app: &mut App, ctx: &Context) {
                 if title.is_some() {
                     live.title = title;
                 }
-                live.push_log(format!("Szene aktualisiert ({count} Objekte)"));
+                live.push_log(format!("{} ({count} {})", tr!("Scene updated"), tr!("objects")));
             }
         }
-    }
-
-    if app.config.ui.assistant {
-        window(app, ctx);
     }
 }
 
@@ -435,32 +526,4 @@ fn remove_live_models(app: &mut App) {
     live.rotation_deg = None;
     live.supports = None;
     app.project.models.retain(|m| !ids.contains(&m.id));
-}
-
-
-fn window(app: &mut App, ctx: &Context) {
-    let live = app.live.as_ref().unwrap();
-    egui::Window::new("mslicer-ai · Live")
-        .anchor(Align2::RIGHT_BOTTOM, vec2(-12.0, -12.0))
-        .resizable(false)
-        .collapsible(true)
-        .default_width(360.0)
-        .show(ctx, |ui| {
-            let (dot, text) = if live.connected {
-                (Color32::from_rgb(60, 190, 90), format!("verbunden · Port {}", live.port))
-            } else {
-                (Color32::GRAY, format!("wartet auf Verbindung · Port {}", live.port))
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("●").color(dot));
-                ui.label(text);
-            });
-            if let Some(title) = &live.title {
-                ui.label(RichText::new(title).strong());
-            }
-            ui.separator();
-            for line in &live.log {
-                ui.label(RichText::new(line).monospace().size(11.0));
-            }
-        });
 }

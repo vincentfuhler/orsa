@@ -479,21 +479,6 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
 
     group(ui, tr!("Resin"), |ui| resin::ribbon(app, ui));
 
-    group(ui, tr!("Layers"), |ui| {
-        egui::Grid::new("ribbon_layers").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
-            ui.label(RichText::new(tr!("Layer Height")).size(12.0).weak());
-            slice_config::layer_height_field(app, ui);
-            ui.end_row();
-            ui.label(RichText::new(tr!("Bottom Layers")).size(12.0).weak());
-            slice_config::bottom_layers_field(app, ui);
-            ui.end_row();
-            ui.label(RichText::new(tr!("Transition Layers")).size(12.0).weak())
-                .on_hover_text(slice_config::transition_tip());
-            slice_config::transition_layers_field(app, ui);
-            ui.end_row();
-        });
-    });
-
     group(ui, tr!("Exposure"), |ui| {
         egui::Grid::new("ribbon_exposure").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
             ui.label(RichText::new(tr!("Layer")).size(12.0).weak());
@@ -502,8 +487,26 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(tr!("Bottom")).size(12.0).weak());
             slice_config::exposure_time_field(app, ui, true);
             ui.end_row();
+            ui.label(RichText::new(tr!("Layer Height")).size(12.0).weak());
+            slice_config::layer_height_field(app, ui);
+            ui.end_row();
         });
+    });
+
+    group(ui, tr!("Slice"), |ui| {
+        let can = !app.is_slicing() && !app.project.models.is_empty();
+        primary(ui, icon!("slice"), tr!("Slice"), can)
+            .on_hover_text("⌘R")
+            .on_disabled_hover_text(tr!("Add a model first."))
+            .clicked()
+            .then(|| app.slice());
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.horizontal(|ui| {
+                ui.add(Image::new(icon!("aa")).fit_to_exact_size(Vec2::splat(16.0)));
+                ui.label(RichText::new(tr!("Anti Aliasing")).size(12.5));
+                slice_config::anti_alias_field(app, ui);
+            });
             small(ui, icon!("remap"), tr!("Exposure Curve"), "", true)
                 .on_hover_text(tr!("Maps grayscale values of anti-aliased edges to the exposure."))
                 .clicked()
@@ -512,42 +515,24 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
                         .close_button(true)
                         .open(&mut app.popup)
                 });
-            flyout_button(ui, icon!("lift"), tr!("Lift & Power…"), Flyout::ExposureTables);
+            variable_layer_height_toggle(app, ui);
+            flyout_button(ui, icon!("fix"), tr!("Advanced…"), Flyout::SliceAdvanced);
         });
-    });
-
-    group(ui, tr!("Quality"), |ui| {
-        egui::Grid::new("ribbon_quality").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
-            ui.label(RichText::new(tr!("Slice Mode")).size(12.0).weak());
-            slice_config::mode_combo(app, ui);
-            ui.end_row();
-            ui.label(RichText::new(tr!("Anti Aliasing")).size(12.0).weak());
-            ui.horizontal(|ui| slice_config::anti_alias_field(app, ui));
-            ui.end_row();
-        });
-    });
-
-    group(ui, tr!("Post-Processing"), |ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            slice_config::post_toggles(app, ui);
-            flyout_button(ui, icon!("fix"), tr!("Parameters…"), Flyout::PostProcessing);
-        });
-    });
-
-    group(ui, tr!("Slice"), |ui| {
-        let can = !app.is_slicing() && !app.project.models.is_empty();
-        primary(ui, icon!("slice"), tr!("Slice"), can)
-            .on_hover_text("⌘R")
-            .clicked()
-            .then(|| app.slice());
-        large(ui, icon!("layers"), tr!("Layer Preview"), app.slice_operation.is_some(), false)
-            .on_disabled_hover_text(tr!("Slice first."))
-            .clicked()
-            .then(|| app.panels.focus_tab(Tab::Sliced));
     });
 
     assistant(ui, icon!("claude"), tr!("Review Profile"));
+}
+
+/// Schalter „Variable Schichthöhe“ (mit Verlauf, wie in `slice_config::post_toggles`).
+fn variable_layer_height_toggle(app: &mut App, ui: &mut Ui) {
+    use crate::core::history::SliceConfigAction;
+    let post = &mut app.project.post_processing;
+    let old = post.variable_layer_height.clone();
+    let clicked = toggle_small(ui, icon!("layers"), tr!("Variable Layer Height"), old.enabled);
+    if clicked {
+        post.variable_layer_height.enabled = !old.enabled;
+        app.history.track(SliceConfigAction::VariableLayerHeight(old).into());
+    }
 }
 
 fn print_tab(app: &mut App, ui: &mut Ui) {

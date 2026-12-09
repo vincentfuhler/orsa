@@ -12,10 +12,9 @@ use crate::{
 pub enum Flyout {
     /// Stützen › Voreinstellung › Erweitert
     SupportAdvanced,
-    /// Slicen › Belichtung › Hub & Leistung
-    ExposureTables,
-    /// Slicen › Nachbearbeitung › Parameter
-    PostProcessing,
+    /// Slicen › Slicen › Erweitert: Boden-/Übergangsschichten, Slice-Modus, Nachbearbeitung,
+    /// Hub & Leistung
+    SliceAdvanced,
     /// Slicen › Drucker › Eigener Drucker
     CustomPrinter,
     /// Modell › Datei › Notizen
@@ -23,10 +22,9 @@ pub enum Flyout {
 }
 
 impl Flyout {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 4] = [
         Self::SupportAdvanced,
-        Self::ExposureTables,
-        Self::PostProcessing,
+        Self::SliceAdvanced,
         Self::CustomPrinter,
         Self::Notes,
     ];
@@ -34,8 +32,7 @@ impl Flyout {
     fn title(self) -> &'static str {
         match self {
             Self::SupportAdvanced => tr!("Supports – Advanced"),
-            Self::ExposureTables => tr!("Lift & Power"),
-            Self::PostProcessing => tr!("Post-Processing Parameters"),
+            Self::SliceAdvanced => tr!("Slice – Advanced"),
             Self::CustomPrinter => tr!("Custom Printer"),
             Self::Notes => tr!("Project Notes"),
         }
@@ -44,8 +41,7 @@ impl Flyout {
     fn body(self, app: &mut App, ui: &mut Ui, ctx: &Context) {
         match self {
             Self::SupportAdvanced => supports::advanced(app, ui),
-            Self::ExposureTables => slice_config::exposure_tables(app, ui),
-            Self::PostProcessing => slice_config::post_processing(app, ui),
+            Self::SliceAdvanced => slice_advanced(app, ui),
             Self::CustomPrinter => slice_config::custom_printer(app, ui),
             Self::Notes => notes::ui(app, ui, ctx),
         }
@@ -54,6 +50,35 @@ impl Flyout {
     fn id(self) -> Id {
         Id::new(("mslicer_ai_flyout", self))
     }
+}
+
+/// Slicen › Erweitert: alles, was nicht direkt im Menüband steht.
+fn slice_advanced(app: &mut App, ui: &mut Ui) {
+    egui::Grid::new("flyout_slice_advanced").num_columns(2).spacing(egui::vec2(12.0, 4.0)).show(ui, |ui| {
+        ui.label(tr!("Bottom Layers"));
+        slice_config::bottom_layers_field(app, ui);
+        ui.end_row();
+        ui.label(tr!("Transition Layers")).on_hover_text(slice_config::transition_tip());
+        slice_config::transition_layers_field(app, ui);
+        ui.end_row();
+        ui.label(tr!("Slice Mode"));
+        slice_config::mode_combo(app, ui);
+        ui.end_row();
+    });
+
+    ui.add_space(6.0);
+    ui.separator();
+    ui.strong(tr!("Post-Processing"));
+    slice_config::post_toggles(app, ui);
+    let post = &app.project.post_processing;
+    if post.variable_layer_height.enabled || post.elephant_foot_fixer.enabled {
+        slice_config::post_processing(app, ui);
+    }
+
+    ui.add_space(6.0);
+    ui.separator();
+    ui.strong(tr!("Lift & Power"));
+    slice_config::exposure_tables(app, ui);
 }
 
 pub fn is_open(ctx: &Context, flyout: Flyout) -> bool {
