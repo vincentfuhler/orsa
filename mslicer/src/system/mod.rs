@@ -1,6 +1,7 @@
 use egui::IconData;
 
 pub mod arguments;
+pub mod assistant_chat;
 pub mod live;
 pub mod memory;
 #[cfg(windows)]

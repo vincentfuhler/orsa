@@ -38,6 +38,12 @@ pub struct UiConfig {
     pub logs: bool,
     /// mslicer-ai: Assistent-Bereich auf die Kopfzeile eingeklappt
     pub assistant_collapsed: bool,
+    /// mslicer-ai: Pfad zur Claude-Code-CLI für den eingebauten Chat (`None` = PATH, dann
+    /// `~/.local/bin/claude`)
+    pub assistant_cli: Option<PathBuf>,
+    /// mslicer-ai: Arbeitsverzeichnis des Chats (CLAUDE.md + MCP-Konfiguration);
+    /// `None` = [`crate::system::assistant_chat::DEFAULT_CWD`]
+    pub assistant_cwd: Option<PathBuf>,
 
     // Update Check
     pub update_check: UpdateCheckFrequency,
@@ -199,6 +205,8 @@ impl Default for UiConfig {
             assistant_card: true,
             logs: false,
             assistant_collapsed: false,
+            assistant_cli: None,
+            assistant_cwd: None,
 
             update_check: UpdateCheckFrequency::EveryLaunch,
             last_update_check: None,

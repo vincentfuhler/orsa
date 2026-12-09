@@ -1,0 +1,1664 @@
+//! mslicer-ai: eingebauter Chat mit Claude über die lokal installierte Claude-Code-CLI.
+//!
+//! Kein API-Schlüssel, keine HTTP-API: mslicer startet `claude -p` im stream-json-Modus als
+//! langlebigen Kindprozess, schreibt Nutzernachrichten zeilenweise auf stdin und liest die
+//! Ereignisse zeilenweise von stdout (Lese-Thread → mpsc → [`AssistantChat::poll`]).
+//! Abgerechnet wird über das Claude-Abo der angemeldeten CLI; Umgebungsvariablen, die auf
+//! API-Abrechnung umstellen, werden aus der Kind-Umgebung entfernt, und meldet die CLI trotzdem
+//! eine API-Schlüssel-Quelle, wird der Lauf abgebrochen.
+//!
+//! Die UI ruft pro Frame [`process`] auf (Abgleich mit dem Projekt + [`AssistantChat::poll`]) und
+//! liest [`AssistantChat::entries`], [`AssistantChat::status`] und [`AssistantChat::auth`].
+
+use std::{
+    collections::HashSet,
+    ffi::OsString,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tracing::{info, warn};
+
+use crate::core::App;
+
+/// Standard-Arbeitsverzeichnis (dessen CLAUDE.md und MCP-Konfiguration gelten).
+pub const DEFAULT_CWD: &str = "/Users/vincent/code/mslicer/mslicer-ai";
+/// Nur die Werkzeuge des mslicer-ai-MCP-Servers sind ohne Rückfrage erlaubt.
+const ALLOWED_TOOLS: &str = "mcp__mslicer-ai__*";
+/// Variablen, die die CLI auf API-/Cloud-Abrechnung umstellen (oder eine verschachtelte
+/// Claude-Code-Sitzung vortäuschen) – werden im Kind entfernt.
+const REMOVED_ENV: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+];
+/// Wartezeit nach einem Interrupt, bevor der Prozess hart beendet wird.
+const CANCEL_GRACE: Duration = Duration::from_secs(3);
+const TOOL_INPUT_MAX: usize = 160;
+const TOOL_RESULT_MAX: usize = 400;
+const STDERR_MAX: usize = 4000;
+
+// ---------------------------------------------------------------------------------------------
+// Öffentliche Datentypen für die UI
+// ---------------------------------------------------------------------------------------------
+
+/// Ein Eintrag im Chatverlauf.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatEntry {
+    User(String),
+    /// Antworttext von Claude; wird beim Streamen fortlaufend verlängert.
+    Assistant(String),
+    /// Werkzeugaufruf (voller Name, z. B. `mcp__mslicer-ai__render`, und gekürzte Eingabe).
+    ToolCall {
+        id: String,
+        name: String,
+        input: String,
+    },
+    /// Werkzeugergebnis (gekürzt).
+    ToolResult {
+        id: String,
+        content: String,
+        is_error: bool,
+    },
+    /// Ende eines Zuges.
+    TurnEnd {
+        duration: Duration,
+        is_error: bool,
+    },
+    /// Systemereignis (Live-Ereignisse der App, „fortgesetzt“, „abgebrochen“ …).
+    System(String),
+    Error(ChatError),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatError {
+    /// CLI nicht angemeldet (oder Anmeldung abgelaufen).
+    NotLoggedIn(String),
+    /// Abo-Limit erreicht; `resets` = „wieder ab …“, falls die Meldung es nennt.
+    UsageLimit {
+        message: String,
+        resets: Option<String>,
+    },
+    /// Die CLI würde über einen API-Schlüssel abrechnen (Quelle aus der Init-Nachricht).
+    ApiKeyBilling(String),
+    /// Claude-Code-CLI nicht gefunden.
+    CliMissing,
+    /// Arbeitsverzeichnis fehlt.
+    WorkingDir(PathBuf),
+    /// Kindprozess unerwartet beendet (Exit-Code, Ende von stderr).
+    ProcessExited {
+        code: Option<i32>,
+        stderr: String,
+    },
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatStatus {
+    Idle,
+    /// Prozess gestartet, Init-Nachricht steht noch aus (Nachricht ist bereits unterwegs).
+    Starting,
+    Working {
+        since: Instant,
+        task: String,
+    },
+    Error(ChatError),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Auth {
+    /// Init meldet `apiKeySource: "none"` → Abo-Anmeldung (OAuth).
+    Subscription,
+    /// Init meldet eine API-Schlüssel-Quelle (z. B. `apiKeyHelper`, `/login managed key`).
+    ApiKey(String),
+    NotLoggedIn,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SendError {
+    Empty,
+    /// Es läuft bereits ein Zug.
+    Busy,
+    Failed(ChatError),
+}
+
+#[allow(dead_code)] // mslicer-ai: nutzt erst die Chat-Oberfläche
+impl ChatError {
+    /// Erklärung für die UI (übersetzt).
+    pub fn message(&self) -> String {
+        match self {
+            Self::NotLoggedIn(detail) => with_detail(
+                tr!("Claude Code is not logged in. Run `claude` in a terminal and log in with your Claude subscription (/login)."),
+                detail,
+            ),
+            Self::UsageLimit { message, resets } => {
+                let mut out = tr!("Claude usage limit reached.").to_string();
+                if let Some(resets) = resets {
+                    out = format!("{out} {} {resets}", tr!("Available again from"));
+                }
+                with_detail(&out, message)
+            }
+            Self::ApiKeyBilling(source) => tr!("Claude Code would bill via an API key (source: {}). The chat only runs with the Claude subscription: remove the key (e.g. apiKeyHelper) and log in with /login.")
+                .replace("{}", source),
+            Self::CliMissing => tr!("Claude Code CLI not found. Install it or set its path in the settings.").into(),
+            Self::WorkingDir(path) => {
+                format!("{} {}", tr!("Working directory not found:"), path.display())
+            }
+            Self::ProcessExited { code, stderr } => {
+                let mut out = tr!("Claude process exited.").to_string();
+                if let Some(code) = code {
+                    out = format!("{out} (exit {code})");
+                }
+                with_detail(&out, stderr)
+            }
+            Self::Other(text) => text.clone(),
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn with_detail(text: &str, detail: &str) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() || text.contains(detail) {
+        text.to_string()
+    } else {
+        format!("{text}\n{detail}")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Parser für stream-json-Zeilen
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+enum BlockKind {
+    Text,
+    Thinking,
+    ToolUse(String),
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Block {
+    Text(String),
+    ToolUse {
+        id: String,
+        name: String,
+        input: String,
+    },
+}
+
+/// Ereignis aus einer stdout-Zeile der CLI.
+#[derive(Clone, Debug, PartialEq)]
+enum CliEvent {
+    Init {
+        session_id: Option<String>,
+        api_key_source: Option<String>,
+        third_party: bool,
+    },
+    MessageStart {
+        id: String,
+    },
+    BlockStart(BlockKind),
+    TextDelta(String),
+    BlockStop,
+    Assistant {
+        id: Option<String>,
+        blocks: Vec<Block>,
+        /// Fehlerklasse bei synthetischen Fehlermeldungen (`authentication_failed`, `rate_limit` …)
+        error: Option<String>,
+    },
+    ToolResult {
+        id: String,
+        content: String,
+        is_error: bool,
+    },
+    ApiRetry {
+        attempt: u64,
+        max: u64,
+    },
+    Result {
+        session_id: Option<String>,
+        duration_ms: u64,
+        is_error: bool,
+        subtype: String,
+        text: Option<String>,
+    },
+    ControlResponse {
+        request_id: String,
+        error: Option<String>,
+    },
+}
+
+fn str_field(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// Zerlegt eine stdout-Zeile in Ereignisse. Unbekanntes und Nachrichten von Unteragenten
+/// (`parent_tool_use_id` gesetzt) werden übergangen.
+fn parse_line(line: &str) -> Vec<CliEvent> {
+    let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+        return Vec::new();
+    };
+    if v.get("parent_tool_use_id").is_some_and(|p| !p.is_null()) {
+        return Vec::new();
+    }
+    let ty = v.get("type").and_then(Value::as_str).unwrap_or_default();
+    let subtype = v.get("subtype").and_then(Value::as_str).unwrap_or_default();
+    match (ty, subtype) {
+        ("system", "init") => vec![CliEvent::Init {
+            session_id: str_field(&v, "session_id"),
+            api_key_source: str_field(&v, "apiKeySource"),
+            third_party: v.get("served_by_anthropic").and_then(Value::as_bool) == Some(false),
+        }],
+        ("system", "api_retry") => vec![CliEvent::ApiRetry {
+            attempt: v.get("attempt").and_then(Value::as_u64).unwrap_or(0),
+            max: v.get("max_retries").and_then(Value::as_u64).unwrap_or(0),
+        }],
+        ("stream_event", _) => parse_stream_event(v.get("event").unwrap_or(&Value::Null)),
+        ("assistant", _) => {
+            let msg = v.get("message").unwrap_or(&Value::Null);
+            let blocks = content_blocks(msg)
+                .iter()
+                .filter_map(|b| match b.get("type").and_then(Value::as_str)? {
+                    "text" => Some(Block::Text(str_field(b, "text")?)),
+                    "tool_use" => Some(Block::ToolUse {
+                        id: str_field(b, "id").unwrap_or_default(),
+                        name: str_field(b, "name").unwrap_or_default(),
+                        input: summarize_input(b.get("input").unwrap_or(&Value::Null)),
+                    }),
+                    _ => None,
+                })
+                .collect();
+            let error = str_field(&v, "error").or_else(|| {
+                (v.get("is_api_error_message").and_then(Value::as_bool) == Some(true))
+                    .then(|| "unknown".to_string())
+            });
+            vec![CliEvent::Assistant {
+                id: str_field(msg, "id"),
+                blocks,
+                error,
+            }]
+        }
+        ("user", _) => content_blocks(v.get("message").unwrap_or(&Value::Null))
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .map(|b| CliEvent::ToolResult {
+                id: str_field(b, "tool_use_id").unwrap_or_default(),
+                content: truncate(&tool_result_text(b.get("content")), TOOL_RESULT_MAX),
+                is_error: b.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+            })
+            .collect(),
+        ("result", _) => vec![CliEvent::Result {
+            session_id: str_field(&v, "session_id"),
+            duration_ms: v.get("duration_ms").and_then(Value::as_u64).unwrap_or(0),
+            is_error: v.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+            subtype: subtype.to_string(),
+            text: str_field(&v, "result"),
+        }],
+        ("control_response", _) => {
+            let resp = v.get("response").unwrap_or(&Value::Null);
+            vec![CliEvent::ControlResponse {
+                request_id: str_field(resp, "request_id").unwrap_or_default(),
+                error: (resp.get("subtype").and_then(Value::as_str) == Some("error"))
+                    .then(|| str_field(resp, "error").unwrap_or_default()),
+            }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn parse_stream_event(ev: &Value) -> Vec<CliEvent> {
+    match ev.get("type").and_then(Value::as_str).unwrap_or_default() {
+        "message_start" => ev
+            .get("message")
+            .and_then(|m| str_field(m, "id"))
+            .map(|id| vec![CliEvent::MessageStart { id }])
+            .unwrap_or_default(),
+        "content_block_start" => {
+            let block = ev.get("content_block").unwrap_or(&Value::Null);
+            let kind = match block
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+            {
+                "text" => BlockKind::Text,
+                "thinking" | "redacted_thinking" => BlockKind::Thinking,
+                "tool_use" | "server_tool_use" => {
+                    BlockKind::ToolUse(str_field(block, "name").unwrap_or_default())
+                }
+                _ => BlockKind::Other,
+            };
+            vec![CliEvent::BlockStart(kind)]
+        }
+        "content_block_delta" => {
+            let delta = ev.get("delta").unwrap_or(&Value::Null);
+            match delta.get("type").and_then(Value::as_str) {
+                Some("text_delta") => str_field(delta, "text")
+                    .map(|t| vec![CliEvent::TextDelta(t)])
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            }
+        }
+        "content_block_stop" => vec![CliEvent::BlockStop],
+        _ => Vec::new(),
+    }
+}
+
+fn content_blocks(msg: &Value) -> Vec<Value> {
+    match msg.get("content") {
+        Some(Value::Array(blocks)) => blocks.clone(),
+        Some(Value::String(text)) => vec![json!({"type": "text", "text": text})],
+        _ => Vec::new(),
+    }
+}
+
+fn tool_result_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .map(|p| match p.get("type").and_then(Value::as_str) {
+                Some("text") => str_field(p, "text").unwrap_or_default(),
+                Some("image") => "[image]".into(),
+                Some(other) => format!("[{other}]"),
+                None => String::new(),
+            })
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn summarize_input(input: &Value) -> String {
+    match input {
+        Value::Null => String::new(),
+        Value::Object(map) if map.is_empty() => String::new(),
+        other => truncate(&other.to_string(), TOOL_INPUT_MAX),
+    }
+}
+
+/// Kürzt auf höchstens `max` Zeichen (mit „…“).
+fn truncate(text: &str, max: usize) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(max) {
+        Some((pos, _)) => format!("{}…", text[..pos].trim_end()),
+        None => text.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fehlerklassifikation
+// ---------------------------------------------------------------------------------------------
+
+/// Ordnet eine Fehlermeldung der CLI (Text + optionale Fehlerklasse) einer [`ChatError`] zu.
+fn classify_error(text: &str, code: Option<&str>) -> ChatError {
+    let lower = text.to_ascii_lowercase();
+    let login = matches!(
+        code,
+        Some("authentication_failed" | "oauth_org_not_allowed")
+    ) || [
+        "not logged in",
+        "/login",
+        "failed to authenticate",
+        "please log in",
+        "oauth",
+        "invalid api key",
+        "authentication_error",
+    ]
+    .iter()
+    .any(|p| lower.contains(p));
+    if login {
+        return ChatError::NotLoggedIn(text.trim().to_string());
+    }
+    let limit = code == Some("rate_limit")
+        || [
+            "usage limit",
+            "limit reached",
+            "hit your limit",
+            "rate limit",
+            "rate_limit",
+            "limit will reset",
+        ]
+        .iter()
+        .any(|p| lower.contains(p))
+        || (lower.contains("limit") && lower.contains("reset"));
+    if limit {
+        return ChatError::UsageLimit {
+            message: text.trim().to_string(),
+            resets: extract_reset(text),
+        };
+    }
+    ChatError::Other(text.trim().to_string())
+}
+
+/// Liest „wieder ab …“ aus einer Limit-Meldung: Unix-Zeitstempel nach `|` (ältere CLI) oder
+/// der Text nach „resets“/„reset at“/„try again at“/„wieder ab“.
+fn extract_reset(text: &str) -> Option<String> {
+    if let Some((_, ts)) = text.rsplit_once('|') {
+        let ts = ts.trim();
+        if ts.len() >= 9
+            && ts.chars().all(|c| c.is_ascii_digit())
+            && let Ok(secs) = ts.parse::<i64>()
+            && let Some(time) = chrono::DateTime::from_timestamp(secs, 0)
+        {
+            return Some(
+                time.with_timezone(&chrono::Local)
+                    .format("%d.%m. %H:%M")
+                    .to_string(),
+            );
+        }
+    }
+    // ASCII-Kleinschreibung erhält die Byte-Positionen
+    let lower = text.to_ascii_lowercase();
+    for key in [
+        "resets at ",
+        "reset at ",
+        "resets ",
+        "try again at ",
+        "try again after ",
+        "available again at ",
+        "wieder ab ",
+    ] {
+        if let Some(pos) = lower.find(key) {
+            let rest = &text[pos + key.len()..];
+            let end = rest
+                .find(['\n', '·', '|', '∙'])
+                .or_else(|| rest.find(". "))
+                .unwrap_or(rest.len());
+            let value = rest[..end].trim().trim_end_matches('.').trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------------------------
+// CLI suchen und Prozess bauen
+// ---------------------------------------------------------------------------------------------
+
+/// `which claude` über PATH, dann `~/.local/bin/claude`.
+pub fn find_cli() -> Option<PathBuf> {
+    let from_path = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("claude"))
+            .find(|p| is_executable(p))
+    });
+    from_path.or_else(|| {
+        let fallback = dirs::home_dir()?.join(".local/bin/claude");
+        is_executable(&fallback).then_some(fallback)
+    })
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+fn resolve_cli(configured: Option<&Path>) -> Option<PathBuf> {
+    match configured {
+        Some(path) if is_executable(path) => Some(path.to_path_buf()),
+        _ => find_cli(),
+    }
+}
+
+/// PATH der Kind-Umgebung: aus dem Finder gestartete Apps haben nur einen minimalen PATH,
+/// MCP-Server (node, uv …) und die CLI selbst brauchen aber die üblichen Verzeichnisse.
+fn child_path(cli: &Path) -> OsString {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let mut extra: Vec<PathBuf> = cli.parent().map(Path::to_path_buf).into_iter().collect();
+    if let Some(home) = dirs::home_dir() {
+        extra.push(home.join(".local/bin"));
+    }
+    extra.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    for dir in extra {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
+fn build_command(cli: &Path, cwd: &Path, resume: Option<&str>) -> Command {
+    let mut cmd = Command::new(cli);
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--allowedTools",
+        ALLOWED_TOOLS,
+    ]);
+    if let Some(id) = resume {
+        cmd.args(["--resume", id]);
+    }
+    for var in REMOVED_ENV {
+        cmd.env_remove(var);
+    }
+    cmd.env("PATH", child_path(cli))
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn user_line(text: &str) -> String {
+    json!({
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+    })
+    .to_string()
+}
+
+fn interrupt_line(request_id: &str) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": {"subtype": "interrupt"},
+    })
+    .to_string()
+}
+
+// ---------------------------------------------------------------------------------------------
+// AssistantChat
+// ---------------------------------------------------------------------------------------------
+
+enum Msg {
+    Events(Vec<CliEvent>),
+    Eof,
+}
+
+struct Proc {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stderr: Arc<Mutex<String>>,
+    stderr_thread: Option<thread::JoinHandle<()>>,
+    resumed: bool,
+    got_init: bool,
+}
+
+impl Proc {
+    fn write_line(&mut self, line: &str) -> std::io::Result<()> {
+        let stdin = (self.stdin.as_mut()).ok_or(std::io::ErrorKind::BrokenPipe)?;
+        stdin.write_all(line.as_bytes())?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()
+    }
+
+    fn kill(mut self) -> Option<i32> {
+        drop(self.stdin.take());
+        if let Ok(Some(status)) = self.child.try_wait() {
+            return status.code();
+        }
+        let _ = self.child.kill();
+        self.child.wait().ok().and_then(|s| s.code())
+    }
+}
+
+pub struct AssistantChat {
+    entries: Vec<ChatEntry>,
+    status: ChatStatus,
+    auth: Auth,
+    session_id: Option<String>,
+
+    configured_cli: Option<PathBuf>,
+    configured_cwd: Option<PathBuf>,
+    cli: Option<PathBuf>,
+
+    proc: Option<Proc>,
+    /// Prozess-Generation; Nachrichten älterer Prozesse werden verworfen.
+    generation: u64,
+    tx: Sender<(u64, Msg)>,
+    rx: Receiver<(u64, Msg)>,
+
+    // Zustand des laufenden Zuges
+    turn_started: Instant,
+    current_message: Option<String>,
+    streamed_messages: HashSet<String>,
+    text_open: bool,
+    turn_error: Option<ChatError>,
+    /// Nachricht, die vor der Init-Nachricht geschickt wurde (für Neustart ohne `--resume`).
+    pending: Option<String>,
+    cancel_deadline: Option<Instant>,
+    next_request: u64,
+
+    /// Token des Projekts, mit dem zuletzt abgeglichen wurde (siehe [`process`]).
+    synced_token: Option<u64>,
+}
+
+#[allow(dead_code)] // mslicer-ai: Teile der API nutzt erst die Chat-Oberfläche
+impl AssistantChat {
+    pub fn new(cli: Option<PathBuf>, cwd: Option<PathBuf>, session_id: Option<String>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            entries: Vec::new(),
+            status: ChatStatus::Idle,
+            auth: Auth::Unknown,
+            session_id,
+            cli: resolve_cli(cli.as_deref()),
+            configured_cli: cli,
+            configured_cwd: cwd,
+            proc: None,
+            generation: 0,
+            tx,
+            rx,
+            turn_started: Instant::now(),
+            current_message: None,
+            streamed_messages: HashSet::new(),
+            text_open: false,
+            turn_error: None,
+            pending: None,
+            cancel_deadline: None,
+            next_request: 0,
+            synced_token: None,
+        }
+    }
+
+    // --- Abfragen ---
+
+    pub fn entries(&self) -> &[ChatEntry] {
+        &self.entries
+    }
+
+    pub fn status(&self) -> &ChatStatus {
+        &self.status
+    }
+
+    pub fn auth(&self) -> &Auth {
+        &self.auth
+    }
+
+    /// CLI gefunden.
+    pub fn available(&self) -> bool {
+        self.cli.is_some()
+    }
+
+    pub fn cli_path(&self) -> Option<&Path> {
+        self.cli.as_deref()
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self.status,
+            ChatStatus::Starting | ChatStatus::Working { .. }
+        )
+    }
+
+    pub fn working_dir(&self) -> PathBuf {
+        (self.configured_cwd.clone()).unwrap_or_else(|| PathBuf::from(DEFAULT_CWD))
+    }
+
+    // --- Aktionen ---
+
+    /// Schickt eine Nutzernachricht. Startet beim ersten Mal (bzw. nach Abbruch/Ende) den
+    /// Kindprozess, mit `--resume`, falls eine Session-ID bekannt ist.
+    pub fn send(&mut self, text: &str) -> Result<(), SendError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(SendError::Empty);
+        }
+        if self.is_busy() {
+            return Err(SendError::Busy);
+        }
+
+        let started = self.ensure_process().map_err(|err| self.fail(err))?;
+        let line = user_line(text);
+        let written = self.proc.as_mut().map(|p| p.write_line(&line));
+        let started = match written {
+            Some(Ok(())) => started,
+            _ => {
+                // Prozess war schon beendet (Broken Pipe) → einmal neu starten
+                self.stop_process();
+                self.ensure_process().map_err(|err| self.fail(err))?;
+                match self.proc.as_mut().map(|p| p.write_line(&line)) {
+                    Some(Ok(())) => {}
+                    other => {
+                        let err = other.and_then(Result::err).map(|e| e.to_string());
+                        self.stop_process();
+                        return Err(self.fail(ChatError::Other(err.unwrap_or_default())));
+                    }
+                }
+                true
+            }
+        };
+
+        self.entries.push(ChatEntry::User(text.to_string()));
+        self.begin_turn();
+        if started {
+            self.pending = Some(text.to_string());
+            self.status = ChatStatus::Starting;
+        } else {
+            self.status = self.working(tr!("Thinking…"));
+        }
+        Ok(())
+    }
+
+    /// Bricht den laufenden Zug ab: Interrupt per Control-Request, nach kurzer Frist (oder wenn
+    /// noch keine Init kam) wird der Prozess beendet; der nächste `send` setzt mit `--resume` fort.
+    pub fn cancel(&mut self) {
+        if !self.is_busy() {
+            return;
+        }
+        let initialized = self.proc.as_ref().is_some_and(|p| p.got_init);
+        if initialized && self.cancel_deadline.is_none() {
+            self.next_request += 1;
+            let id = format!("mslicer_interrupt_{}", self.next_request);
+            if let Some(Ok(())) = self
+                .proc
+                .as_mut()
+                .map(|p| p.write_line(&interrupt_line(&id)))
+            {
+                self.cancel_deadline = Some(Instant::now() + CANCEL_GRACE);
+                self.status = self.working(tr!("Cancelling…"));
+                return;
+            }
+        }
+        self.stop_process();
+        self.finish_cancel();
+    }
+
+    /// Neue Unterhaltung: Prozess beenden, Verlauf und Session-ID verwerfen.
+    pub fn reset(&mut self) {
+        self.switch_session(None);
+    }
+
+    /// Wechselt auf eine andere (gespeicherte) Unterhaltung, z. B. beim Projektwechsel.
+    pub fn switch_session(&mut self, session_id: Option<String>) {
+        self.stop_process();
+        self.entries.clear();
+        self.session_id = session_id;
+        self.status = ChatStatus::Idle;
+        self.begin_turn();
+    }
+
+    /// Systemereignis in den Verlauf (Live-Ereignisse der App).
+    pub fn push_system(&mut self, text: impl Into<String>) {
+        self.text_open = false;
+        self.entries.push(ChatEntry::System(text.into()));
+    }
+
+    /// Pfade ändern (Einstellungen). Ein laufender Prozess bleibt bis zum nächsten Start.
+    pub fn configure(&mut self, cli: Option<PathBuf>, cwd: Option<PathBuf>) {
+        if cli != self.configured_cli {
+            self.cli = resolve_cli(cli.as_deref());
+            self.configured_cli = cli;
+        }
+        self.configured_cwd = cwd;
+    }
+
+    /// Pro Frame aufrufen; blockiert nicht.
+    pub fn poll(&mut self) {
+        while let Ok((generation, msg)) = self.rx.try_recv() {
+            if generation != self.generation {
+                continue;
+            }
+            match msg {
+                Msg::Events(events) => events.into_iter().for_each(|e| self.apply(e)),
+                Msg::Eof => self.process_exited(),
+            }
+        }
+        if self.cancel_deadline.is_some_and(|d| Instant::now() >= d) {
+            self.stop_process();
+            self.finish_cancel();
+        }
+    }
+
+    // --- intern ---
+
+    fn working(&self, task: &str) -> ChatStatus {
+        ChatStatus::Working {
+            since: self.turn_started,
+            task: task.to_string(),
+        }
+    }
+
+    fn set_task(&mut self, task: &str) {
+        if matches!(self.status, ChatStatus::Working { .. }) && self.cancel_deadline.is_none() {
+            self.status = self.working(task);
+        }
+    }
+
+    fn begin_turn(&mut self) {
+        self.turn_started = Instant::now();
+        self.current_message = None;
+        self.streamed_messages.clear();
+        self.text_open = false;
+        self.turn_error = None;
+        self.cancel_deadline = None;
+    }
+
+    fn fail(&mut self, err: ChatError) -> SendError {
+        self.entries.push(ChatEntry::Error(err.clone()));
+        self.status = ChatStatus::Error(err.clone());
+        SendError::Failed(err)
+    }
+
+    fn finish_cancel(&mut self) {
+        self.cancel_deadline = None;
+        self.pending = None;
+        self.push_system(tr!("Cancelled"));
+        self.status = ChatStatus::Idle;
+    }
+
+    /// Startet den Prozess, falls keiner läuft. `Ok(true)` = neu gestartet.
+    fn ensure_process(&mut self) -> Result<bool, ChatError> {
+        if let Some(proc) = &mut self.proc {
+            if matches!(proc.child.try_wait(), Ok(None)) {
+                return Ok(false);
+            }
+            self.stop_process();
+        }
+        let resume = self.session_id.clone();
+        self.spawn(resume.as_deref())?;
+        Ok(true)
+    }
+
+    fn spawn(&mut self, resume: Option<&str>) -> Result<(), ChatError> {
+        let cli = self.cli.clone().ok_or(ChatError::CliMissing)?;
+        let cwd = self.working_dir();
+        if !cwd.is_dir() {
+            return Err(ChatError::WorkingDir(cwd));
+        }
+
+        let mut child =
+            build_command(&cli, &cwd, resume)
+                .spawn()
+                .map_err(|err| match err.kind() {
+                    std::io::ErrorKind::NotFound => ChatError::CliMissing,
+                    _ => ChatError::Other(err.to_string()),
+                })?;
+        info!(
+            "Assistant chat: started `{}` in `{}`{}",
+            cli.display(),
+            cwd.display(),
+            resume
+                .map(|id| format!(" (resume {id})"))
+                .unwrap_or_default()
+        );
+
+        self.generation += 1;
+        let generation = self.generation;
+
+        let stdout = child.stdout.take().expect("stdout piped");
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let events = parse_line(&line);
+                if !events.is_empty() && tx.send((generation, Msg::Events(events))).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send((generation, Msg::Eof));
+        });
+
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        let stderr_thread = child.stderr.take().map(|stderr| {
+            let buf = stderr_buf.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(stderr).lines() {
+                    let Ok(line) = line else { break };
+                    let mut buf = buf.lock();
+                    buf.push_str(&line);
+                    buf.push('\n');
+                    if buf.len() > STDERR_MAX {
+                        let cut = buf.len() - STDERR_MAX;
+                        let cut = (cut..buf.len()).find(|&i| buf.is_char_boundary(i)).unwrap();
+                        buf.drain(..cut);
+                    }
+                }
+            })
+        });
+
+        self.proc = Some(Proc {
+            stdin: child.stdin.take(),
+            child,
+            stderr: stderr_buf,
+            stderr_thread,
+            resumed: resume.is_some(),
+            got_init: false,
+        });
+        Ok(())
+    }
+
+    fn stop_process(&mut self) {
+        if let Some(proc) = self.proc.take() {
+            proc.kill();
+        }
+        // Nachrichten des alten Prozesses ab jetzt ignorieren
+        self.generation += 1;
+        self.cancel_deadline = None;
+    }
+
+    fn apply(&mut self, event: CliEvent) {
+        match event {
+            CliEvent::Init {
+                session_id,
+                api_key_source,
+                third_party,
+            } => {
+                if session_id.is_some() {
+                    self.session_id = session_id;
+                }
+                self.auth = match api_key_source.as_deref() {
+                    _ if third_party => Auth::ApiKey("third-party provider".into()),
+                    None | Some("none") => Auth::Subscription,
+                    Some(source) => Auth::ApiKey(source.to_string()),
+                };
+                if let Auth::ApiKey(source) = &self.auth {
+                    let err = ChatError::ApiKeyBilling(source.clone());
+                    warn!("Assistant chat: aborted, CLI uses API key source `{source}`");
+                    self.stop_process();
+                    self.pending = None;
+                    self.fail(err);
+                    return;
+                }
+                let first = self
+                    .proc
+                    .as_mut()
+                    .is_some_and(|p| !std::mem::replace(&mut p.got_init, true));
+                if first && self.proc.as_ref().is_some_and(|p| p.resumed) {
+                    self.push_system(tr!(
+                        "Conversation resumed – scene will be reloaded if needed"
+                    ));
+                }
+                self.pending = None;
+                if self.status == ChatStatus::Starting {
+                    self.status = self.working(tr!("Thinking…"));
+                }
+            }
+            CliEvent::MessageStart { id } => {
+                self.current_message = Some(id);
+                self.text_open = false;
+            }
+            CliEvent::BlockStart(kind) => {
+                self.text_open = false;
+                match kind {
+                    BlockKind::Text => self.set_task(tr!("Writing…")),
+                    BlockKind::Thinking => self.set_task(tr!("Thinking…")),
+                    BlockKind::ToolUse(name) => {
+                        let task = format!("{} {}", tr!("Using tool"), short_tool_name(&name));
+                        self.set_task(&task)
+                    }
+                    BlockKind::Other => {}
+                }
+            }
+            CliEvent::TextDelta(text) => {
+                if let Some(id) = &self.current_message {
+                    self.streamed_messages.insert(id.clone());
+                }
+                match self.entries.last_mut() {
+                    Some(ChatEntry::Assistant(existing)) if self.text_open => {
+                        existing.push_str(&text)
+                    }
+                    _ => self.entries.push(ChatEntry::Assistant(text)),
+                }
+                self.text_open = true;
+            }
+            CliEvent::BlockStop => self.text_open = false,
+            CliEvent::Assistant { id, blocks, error } => {
+                self.text_open = false;
+                if let Some(code) = error {
+                    let text = blocks
+                        .iter()
+                        .filter_map(|b| match b {
+                            Block::Text(t) => Some(t.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.turn_failed(classify_error(&text, Some(&code)));
+                    return;
+                }
+                let streamed = id
+                    .as_ref()
+                    .is_some_and(|id| self.streamed_messages.contains(id));
+                for block in blocks {
+                    match block {
+                        Block::Text(text) if !streamed && !text.trim().is_empty() => {
+                            self.entries.push(ChatEntry::Assistant(text))
+                        }
+                        Block::Text(_) => {}
+                        Block::ToolUse { id, name, input } => {
+                            let task = format!("{} {}", tr!("Using tool"), short_tool_name(&name));
+                            self.set_task(&task);
+                            self.entries.push(ChatEntry::ToolCall { id, name, input });
+                        }
+                    }
+                }
+            }
+            CliEvent::ToolResult {
+                id,
+                content,
+                is_error,
+            } => {
+                self.text_open = false;
+                self.entries.push(ChatEntry::ToolResult {
+                    id,
+                    content,
+                    is_error,
+                });
+                self.set_task(tr!("Thinking…"));
+            }
+            CliEvent::ApiRetry { attempt, max } => {
+                let task = format!("{} ({attempt}/{max})", tr!("Retrying"));
+                self.set_task(&task);
+            }
+            CliEvent::Result {
+                session_id,
+                duration_ms,
+                is_error,
+                subtype,
+                text,
+            } => {
+                if session_id.is_some() {
+                    self.session_id = session_id;
+                }
+                self.text_open = false;
+                if self.cancel_deadline.is_some() {
+                    self.finish_cancel();
+                    self.begin_turn();
+                    return;
+                }
+                if is_error && self.turn_error.is_none() {
+                    let text = text.filter(|t| !t.trim().is_empty()).unwrap_or(subtype);
+                    self.turn_failed(classify_error(&text, None));
+                }
+                self.entries.push(ChatEntry::TurnEnd {
+                    duration: Duration::from_millis(duration_ms),
+                    is_error,
+                });
+                self.status = match self.turn_error.take() {
+                    Some(err) => ChatStatus::Error(err),
+                    None => ChatStatus::Idle,
+                };
+                self.begin_turn();
+            }
+            CliEvent::ControlResponse { request_id, error } => {
+                if let Some(error) = error {
+                    warn!("Assistant chat: control request {request_id} failed: {error}");
+                    if self.cancel_deadline.is_some() {
+                        self.cancel_deadline = Some(Instant::now());
+                    }
+                }
+            }
+        }
+    }
+
+    fn turn_failed(&mut self, err: ChatError) {
+        if matches!(err, ChatError::NotLoggedIn(_)) {
+            self.auth = Auth::NotLoggedIn;
+        }
+        self.entries.push(ChatEntry::Error(err.clone()));
+        self.turn_error = Some(err);
+    }
+
+    fn process_exited(&mut self) {
+        let Some(mut proc) = self.proc.take() else {
+            return;
+        };
+        let resumed = proc.resumed;
+        let got_init = proc.got_init;
+        let stderr = proc.stderr.clone();
+        let stderr_thread = proc.stderr_thread.take();
+        let code = proc.kill();
+        // stderr-Thread kurz zu Ende lesen lassen (höchstens 200 ms, falls Enkelprozesse die
+        // Pipe offen halten)
+        if let Some(handle) = stderr_thread {
+            let start = Instant::now();
+            while !handle.is_finished() && start.elapsed() < Duration::from_millis(200) {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let stderr = stderr.lock().trim().to_string();
+        self.generation += 1;
+
+        if !self.is_busy() {
+            // Ruhiges Ende zwischen zwei Zügen: der nächste `send` startet mit `--resume` neu.
+            return;
+        }
+        if self.cancel_deadline.is_some() {
+            self.finish_cancel();
+            return;
+        }
+
+        // Gespeicherte Session existiert nicht mehr → neu beginnen und Nachricht erneut senden.
+        if !got_init
+            && resumed
+            && stderr
+                .to_ascii_lowercase()
+                .contains("no conversation found")
+        {
+            self.session_id = None;
+            self.push_system(tr!("Previous conversation not found – starting a new one"));
+            if let Some(text) = self.pending.take() {
+                let ok = self.spawn(None).and_then(|()| {
+                    let proc = self.proc.as_mut().expect("just spawned");
+                    proc.write_line(&user_line(&text))
+                        .map_err(|e| ChatError::Other(e.to_string()))
+                });
+                match ok {
+                    Ok(()) => {
+                        self.pending = Some(text);
+                        self.status = ChatStatus::Starting;
+                    }
+                    Err(err) => {
+                        self.stop_process();
+                        self.fail(err);
+                    }
+                }
+                return;
+            }
+        }
+
+        self.pending = None;
+        let err = match self.turn_error.take() {
+            Some(err) => err,
+            None => match classify_error(&stderr, None) {
+                ChatError::Other(_) => ChatError::ProcessExited {
+                    code,
+                    stderr: truncate(&stderr, 600),
+                },
+                err => err,
+            },
+        };
+        if matches!(err, ChatError::NotLoggedIn(_)) {
+            self.auth = Auth::NotLoggedIn;
+        }
+        if self.entries.last() != Some(&ChatEntry::Error(err.clone())) {
+            self.entries.push(ChatEntry::Error(err.clone()));
+        }
+        self.status = ChatStatus::Error(err);
+    }
+}
+
+impl Drop for AssistantChat {
+    fn drop(&mut self) {
+        self.stop_process();
+    }
+}
+
+/// `mcp__mslicer-ai__render` → `render`.
+pub fn short_tool_name(name: &str) -> &str {
+    match name.strip_prefix("mcp__") {
+        Some(rest) => rest.split_once("__").map_or(rest, |(_, tool)| tool),
+        None => name,
+    }
+}
+
+/// Pro Frame: Projektwechsel erkennen (eigene Unterhaltung pro Projekt), Einstellungen
+/// übernehmen, Ereignisse abholen und eine neue Session-ID ins Projekt schreiben.
+pub fn process(app: &mut App) {
+    let chat = &mut app.assistant_chat;
+    let ui = &app.config.ui;
+    if ui.assistant_cli != chat.configured_cli || ui.assistant_cwd != chat.configured_cwd {
+        chat.configure(ui.assistant_cli.clone(), ui.assistant_cwd.clone());
+    }
+
+    let project = &mut app.project.assistant;
+    if chat.synced_token != Some(project.token()) {
+        // anderes Projekt geladen/neu angelegt → dessen Unterhaltung
+        if chat.synced_token.is_some() || chat.session_id != project.session_id {
+            chat.switch_session(project.session_id.clone());
+        }
+        chat.synced_token = Some(project.token());
+    }
+
+    chat.poll();
+
+    if chat.session_id != project.session_id {
+        project.session_id = chat.session_id.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Zeilen aus einem echten Lauf von Claude Code 2.1.337 (gekürzt, ohne persönliche Daten);
+    // dieser Lauf endete mit abgelaufener Anmeldung.
+    const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/tmp/x","session_id":"b258292a-0000-0000-0000-000000000000","tools":["Task","Bash","Read"],"mcp_servers":[{"name":"mslicer-ai","status":"connected","source":"user"}],"model":"claude-opus-5-5","permissionMode":"default","apiKeySource":"none","claude_code_version":"2.1.337","output_style":"default","capabilities":["interrupt_receipt_v1","interrupt_cancel_queued_v1"],"served_by_anthropic":true,"uuid":"1ae22517-0000-0000-0000-000000000000"}"#;
+    const STATUS: &str = r#"{"type":"system","subtype":"status","status":"requesting","session_id":"b258292a-0000-0000-0000-000000000000","uuid":"a5e10769-0000-0000-0000-000000000000"}"#;
+    const AUTH_FAILED: &str = r#"{"type":"assistant","message":{"id":"a12e3329-0000-0000-0000-000000000000","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","type":"message","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"Failed to authenticate: OAuth session expired and could not be refreshed"}]},"parent_tool_use_id":null,"session_id":"b258292a-0000-0000-0000-000000000000","uuid":"d460a195-0000-0000-0000-000000000000","error":"authentication_failed","is_api_error_message":true}"#;
+    const AUTH_RESULT: &str = r#"{"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"b258292a-0000-0000-0000-000000000000","total_cost_usd":0,"permission_denials":[],"terminal_reason":"api_error","is_error":true,"num_turns":1,"subtype":"success","api_error_status":null,"result":"Failed to authenticate: OAuth session expired and could not be refreshed","type":"result","duration_ms":91,"uuid":"e32b924d-0000-0000-0000-000000000000"}"#;
+
+    // Format laut Doku (stream_event mit Anthropic-Streaming-Ereignissen, Werkzeugblöcke)
+    const MSG_START: &str = r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_01","type":"message","role":"assistant","content":[]}},"session_id":"s1","parent_tool_use_id":null,"uuid":"u1"}"#;
+    const TEXT_START: &str = r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"s1","parent_tool_use_id":null,"uuid":"u2"}"#;
+    const DELTA_1: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Ich rendere "}},"session_id":"s1","parent_tool_use_id":null,"uuid":"u3"}"#;
+    const DELTA_2: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"die Szene."}},"session_id":"s1","parent_tool_use_id":null,"uuid":"u4"}"#;
+    const BLOCK_STOP: &str = r#"{"type":"stream_event","event":{"type":"content_block_stop","index":0},"session_id":"s1","parent_tool_use_id":null,"uuid":"u5"}"#;
+    const TOOL_START: &str = r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_01","name":"mcp__mslicer-ai__render","input":{}}},"session_id":"s1","parent_tool_use_id":null,"uuid":"u6"}"#;
+    const ASSISTANT_TEXT: &str = r#"{"type":"assistant","message":{"id":"msg_01","role":"assistant","content":[{"type":"text","text":"Ich rendere die Szene."}]},"parent_tool_use_id":null,"session_id":"s1","uuid":"u7"}"#;
+    const ASSISTANT_TOOL: &str = r#"{"type":"assistant","message":{"id":"msg_01","role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"mcp__mslicer-ai__render","input":{"view":"iso","overlays":["islands"]}}]},"parent_tool_use_id":null,"session_id":"s1","uuid":"u8"}"#;
+    const TOOL_RESULT: &str = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01","type":"tool_result","content":[{"type":"text","text":"3 Inseln"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}],"is_error":false}]},"parent_tool_use_id":null,"session_id":"s1","uuid":"u9"}"#;
+    const SUBAGENT: &str = r#"{"type":"assistant","message":{"id":"msg_02","role":"assistant","content":[{"type":"text","text":"intern"}]},"parent_tool_use_id":"toolu_99","session_id":"s1","uuid":"u10"}"#;
+    const RESULT_OK: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":4210,"duration_api_ms":3900,"num_turns":2,"result":"Ich rendere die Szene.","session_id":"s1","total_cost_usd":0.01,"uuid":"u11"}"#;
+
+    fn chat() -> AssistantChat {
+        AssistantChat::new(None, None, None)
+    }
+
+    #[test]
+    fn parses_init_from_real_run() {
+        assert_eq!(
+            parse_line(INIT),
+            vec![CliEvent::Init {
+                session_id: Some("b258292a-0000-0000-0000-000000000000".into()),
+                api_key_source: Some("none".into()),
+                third_party: false,
+            }]
+        );
+        assert!(parse_line(STATUS).is_empty());
+        assert!(parse_line("not json").is_empty());
+        assert!(parse_line(SUBAGENT).is_empty());
+    }
+
+    #[test]
+    fn auth_failure_from_real_run_is_not_logged_in() {
+        let mut chat = chat();
+        chat.status = ChatStatus::Working {
+            since: Instant::now(),
+            task: String::new(),
+        };
+        for line in [INIT, STATUS, AUTH_FAILED, AUTH_RESULT] {
+            parse_line(line).into_iter().for_each(|e| chat.apply(e));
+        }
+        assert_eq!(chat.auth(), &Auth::NotLoggedIn);
+        assert!(matches!(
+            chat.status(),
+            ChatStatus::Error(ChatError::NotLoggedIn(_))
+        ));
+        let errors = (chat.entries().iter())
+            .filter(|e| matches!(e, ChatEntry::Error(_)))
+            .count();
+        assert_eq!(errors, 1, "{:?}", chat.entries());
+        assert!(matches!(
+            chat.entries().last(),
+            Some(ChatEntry::TurnEnd { is_error: true, .. })
+        ));
+        assert_eq!(
+            chat.session_id(),
+            Some("b258292a-0000-0000-0000-000000000000")
+        );
+    }
+
+    #[test]
+    fn streamed_turn_with_tool() {
+        let mut chat = chat();
+        chat.status = ChatStatus::Starting;
+        for line in [
+            INIT,
+            MSG_START,
+            TEXT_START,
+            DELTA_1,
+            DELTA_2,
+            BLOCK_STOP,
+            ASSISTANT_TEXT,
+            TOOL_START,
+        ] {
+            parse_line(line).into_iter().for_each(|e| chat.apply(e));
+        }
+        assert_eq!(chat.auth(), &Auth::Subscription);
+        match chat.status() {
+            ChatStatus::Working { task, .. } => assert!(task.ends_with("render"), "{task}"),
+            other => panic!("{other:?}"),
+        }
+        for line in [ASSISTANT_TOOL, TOOL_RESULT, SUBAGENT, RESULT_OK] {
+            parse_line(line).into_iter().for_each(|e| chat.apply(e));
+        }
+        assert_eq!(
+            chat.entries(),
+            &[
+                ChatEntry::Assistant("Ich rendere die Szene.".into()),
+                ChatEntry::ToolCall {
+                    id: "toolu_01".into(),
+                    name: "mcp__mslicer-ai__render".into(),
+                    input: r#"{"overlays":["islands"],"view":"iso"}"#.into(),
+                },
+                ChatEntry::ToolResult {
+                    id: "toolu_01".into(),
+                    content: "3 Inseln\n[image]".into(),
+                    is_error: false,
+                },
+                ChatEntry::TurnEnd {
+                    duration: Duration::from_millis(4210),
+                    is_error: false,
+                },
+            ]
+        );
+        assert_eq!(chat.status(), &ChatStatus::Idle);
+        assert_eq!(chat.session_id(), Some("s1"));
+    }
+
+    #[test]
+    fn unstreamed_text_is_taken_from_assistant_message() {
+        let mut chat = chat();
+        parse_line(ASSISTANT_TEXT)
+            .into_iter()
+            .for_each(|e| chat.apply(e));
+        assert_eq!(
+            chat.entries(),
+            &[ChatEntry::Assistant("Ich rendere die Szene.".into())]
+        );
+    }
+
+    #[test]
+    fn api_key_source_aborts() {
+        let mut chat = chat();
+        chat.status = ChatStatus::Starting;
+        let line = INIT.replace(
+            r#""apiKeySource":"none""#,
+            r#""apiKeySource":"apiKeyHelper""#,
+        );
+        parse_line(&line).into_iter().for_each(|e| chat.apply(e));
+        assert_eq!(chat.auth(), &Auth::ApiKey("apiKeyHelper".into()));
+        assert_eq!(
+            chat.status(),
+            &ChatStatus::Error(ChatError::ApiKeyBilling("apiKeyHelper".into()))
+        );
+    }
+
+    #[test]
+    fn classifies_errors() {
+        assert!(matches!(
+            classify_error("Not logged in · Please run /login", None),
+            ChatError::NotLoggedIn(_)
+        ));
+        assert_eq!(
+            classify_error("Claude AI usage limit reached|1700000000", None),
+            ChatError::UsageLimit {
+                message: "Claude AI usage limit reached|1700000000".into(),
+                resets: Some(
+                    chrono::DateTime::from_timestamp(1_700_000_000, 0)
+                        .unwrap()
+                        .with_timezone(&chrono::Local)
+                        .format("%d.%m. %H:%M")
+                        .to_string()
+                ),
+            }
+        );
+        assert_eq!(
+            extract_reset("You've hit your limit · resets 3pm (Europe/Berlin)"),
+            Some("3pm (Europe/Berlin)".into())
+        );
+        assert_eq!(
+            extract_reset("5-hour limit reached. Your limit will reset at 10:00 PM. Upgrade?"),
+            Some("10:00 PM".into())
+        );
+        assert!(matches!(
+            classify_error("anything", Some("rate_limit")),
+            ChatError::UsageLimit { resets: None, .. }
+        ));
+        assert!(matches!(classify_error("boom", None), ChatError::Other(_)));
+    }
+
+    #[test]
+    fn command_line_and_env() {
+        let cmd = build_command(Path::new("/x/claude"), Path::new("/tmp"), Some("abc"));
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                "--allowedTools",
+                "mcp__mslicer-ai__*",
+                "--resume",
+                "abc"
+            ]
+        );
+        let removed: Vec<_> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for var in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+        ] {
+            assert!(removed.iter().any(|r| r == var), "{var}");
+        }
+        assert_eq!(
+            user_line("hi"),
+            r#"{"message":{"content":[{"text":"hi","type":"text"}],"role":"user"},"type":"user"}"#
+        );
+        assert_eq!(short_tool_name("mcp__mslicer-ai__render"), "render");
+        assert_eq!(short_tool_name("Bash"), "Bash");
+        assert_eq!(truncate("abcdef", 3), "abc…");
+    }
+
+    // --- Prozess-Tests mit einem Fake-„claude“ ---
+
+    #[cfg(unix)]
+    fn fake_cli(name: &str, body: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("mslicer-assistant-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("claude");
+        std::fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, script)
+    }
+
+    #[cfg(unix)]
+    fn wait_until(chat: &mut AssistantChat, cond: impl Fn(&AssistantChat) -> bool) {
+        let start = Instant::now();
+        while !cond(chat) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                chat.entries()
+            );
+            chat.poll();
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_cli_send_answer_idle() {
+        // SAFETY: nur dieser Test liest/schreibt die Variable; sie wird vor dem Start gesetzt,
+        // damit geprüft werden kann, dass das Kind sie nicht erbt.
+        unsafe { std::env::set_var("ANTHROPIC_API_KEY", "sk-test-not-real") };
+
+        let (dir, script) = fake_cli(
+            "send",
+            r#"printf '%s\n' "$@" > "$(dirname "$0")/args.txt"
+key="${ANTHROPIC_API_KEY-unset}"
+turn=0
+while IFS= read -r line; do
+  turn=$((turn+1))
+  echo '{"type":"system","subtype":"init","session_id":"fake-session","apiKeySource":"none","served_by_anthropic":true}'
+  echo "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"msg_$turn\"}},\"parent_tool_use_id\":null}"
+  echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null}'
+  echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hallo "}},"parent_tool_use_id":null}'
+  echo "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"key=$key turn=$turn\"}},\"parent_tool_use_id\":null}"
+  echo "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_$turn\",\"content\":[{\"type\":\"text\",\"text\":\"Hallo key=$key turn=$turn\"}]},\"parent_tool_use_id\":null}"
+  echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":12,"result":"ok","session_id":"fake-session"}'
+done
+"#,
+        );
+
+        let mut chat = AssistantChat::new(Some(script), Some(dir.clone()), None);
+        assert!(chat.available());
+        chat.send("Hallo").unwrap();
+        assert_eq!(chat.status(), &ChatStatus::Starting);
+        assert_eq!(chat.send("noch was"), Err(SendError::Busy));
+        wait_until(&mut chat, |c| c.status() == &ChatStatus::Idle);
+
+        assert_eq!(chat.session_id(), Some("fake-session"));
+        assert_eq!(chat.auth(), &Auth::Subscription);
+        assert_eq!(
+            &chat.entries()[..2],
+            &[
+                ChatEntry::User("Hallo".into()),
+                ChatEntry::Assistant("Hallo key=unset turn=1".into()),
+            ]
+        );
+        assert!(matches!(
+            chat.entries()[2],
+            ChatEntry::TurnEnd {
+                is_error: false,
+                ..
+            }
+        ));
+
+        // zweite Nachricht über denselben Prozess
+        chat.send("Weiter").unwrap();
+        assert!(matches!(chat.status(), ChatStatus::Working { .. }));
+        wait_until(&mut chat, |c| c.status() == &ChatStatus::Idle);
+        assert!(
+            chat.entries()
+                .contains(&ChatEntry::Assistant("Hallo key=unset turn=2".into()))
+        );
+
+        let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+        assert!(args.contains("--input-format\nstream-json\n"), "{args}");
+        assert!(
+            args.contains("--allowedTools\nmcp__mslicer-ai__*\n"),
+            "{args}"
+        );
+        assert!(!args.contains("--resume"), "{args}");
+
+        drop(chat);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_cli_resume_and_cancel() {
+        let (dir, script) = fake_cli(
+            "cancel",
+            r#"printf '%s\n' "$@" > "$(dirname "$0")/args.txt"
+while IFS= read -r line; do
+  case "$line" in
+    *control_request*)
+      echo '{"type":"control_response","response":{"subtype":"success","request_id":"x"}}'
+      echo '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":5,"session_id":"old-session"}'
+      ;;
+    *)
+      echo '{"type":"system","subtype":"init","session_id":"old-session","apiKeySource":"none"}'
+      echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"mcp__mslicer-ai__slice","input":{}}},"parent_tool_use_id":null}'
+      ;;
+  esac
+done
+"#,
+        );
+
+        let mut chat =
+            AssistantChat::new(Some(script), Some(dir.clone()), Some("old-session".into()));
+        chat.send("Slicen").unwrap();
+        wait_until(
+            &mut chat,
+            |c| matches!(c.status(), ChatStatus::Working { task, .. } if task.ends_with("slice")),
+        );
+        assert!(
+            chat.entries()
+                .iter()
+                .any(|e| matches!(e, ChatEntry::System(_)))
+        );
+        let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+        assert!(args.contains("--resume\nold-session\n"), "{args}");
+
+        chat.cancel();
+        wait_until(&mut chat, |c| c.status() == &ChatStatus::Idle);
+        assert!(matches!(chat.entries().last(), Some(ChatEntry::System(_))));
+        assert!(
+            !chat
+                .entries()
+                .iter()
+                .any(|e| matches!(e, ChatEntry::Error(_)))
+        );
+
+        chat.reset();
+        assert!(chat.entries().is_empty());
+        assert_eq!(chat.session_id(), None);
+
+        drop(chat);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_cli_and_exit_errors() {
+        let mut chat = AssistantChat::new(None, None, None);
+        chat.cli = None;
+        assert_eq!(
+            chat.send("x"),
+            Err(SendError::Failed(ChatError::CliMissing))
+        );
+        assert_eq!(chat.status(), &ChatStatus::Error(ChatError::CliMissing));
+
+        let (dir, script) = fake_cli(
+            "exit",
+            "read -r line\necho 'Error: Invalid API key · Please run /login' >&2\nexit 1\n",
+        );
+        let mut chat = AssistantChat::new(Some(script), Some(dir.clone()), None);
+        chat.send("x").unwrap();
+        wait_until(&mut chat, |c| matches!(c.status(), ChatStatus::Error(_)));
+        assert!(matches!(
+            chat.status(),
+            ChatStatus::Error(ChatError::NotLoggedIn(_))
+        ));
+        assert_eq!(chat.auth(), &Auth::NotLoggedIn);
+        drop(chat);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

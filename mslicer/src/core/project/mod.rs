@@ -25,11 +25,45 @@ pub struct Project {
     pub notes: String,
     /// mslicer-ai: gewähltes Harzprofil (Dateiname ohne Endung in `resins/`)
     pub resin: Option<String>,
+    /// mslicer-ai: Unterhaltung des eingebauten Claude-Chats (Session-ID wird mitgespeichert)
+    pub assistant: AssistantSession,
     pub slice_config: SliceConfig,
     pub support_config: SupportConfig,
     pub post_processing: PostProcessing,
     pub models: Vec<Model>,
     pub collections: Vec<Collection>,
+}
+
+/// mslicer-ai: Claude-Code-Session des Projekts. `token` ist nicht persistent und bei jedem
+/// neu erzeugten/geladenen Projekt anders – so erkennt der Chat einen Projektwechsel.
+#[derive(Clone, Debug)]
+pub struct AssistantSession {
+    pub session_id: Option<String>,
+    token: u64,
+}
+
+impl Default for AssistantSession {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            session_id: None,
+            token: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+}
+
+impl AssistantSession {
+    pub fn with_session_id(session_id: Option<String>) -> Self {
+        Self {
+            session_id,
+            ..Default::default()
+        }
+    }
+
+    pub fn token(&self) -> u64 {
+        self.token
+    }
 }
 
 #[derive(Clone)]
@@ -78,6 +112,7 @@ impl Project {
         self.path = None;
         self.notes.clear();
         self.resin = None;
+        self.assistant = AssistantSession::default();
         self.slice_config = default_config.clone();
         self.post_processing = Default::default();
         self.models.clear();

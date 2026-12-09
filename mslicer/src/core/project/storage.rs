@@ -49,6 +49,9 @@ use slicer::{
 const VERSION: u16 = 16;
 /// mslicer-ai: Kennung des optionalen Abschnitts (gewähltes Harzprofil) am Dateiende.
 const MSAI_MAGIC: &[u8] = b"MSAI-RESIN";
+/// mslicer-ai: Kennung des optionalen Abschnitts mit der Session-ID des Claude-Chats
+/// (gleiche Länge wie [`MSAI_MAGIC`], damit ältere Builds ihn sauber überspringen).
+const MSAI_CHAT_MAGIC: &[u8] = b"MSAI-CHATS";
 const DESCRIPTION: &str = concatcp!(
     "Saved by mslicer v",
     crate::VERSION,
@@ -204,6 +207,11 @@ impl Project {
             ser.write_u32_be(resin.len() as u32);
             ser.write_bytes(resin.as_bytes());
         }
+        if let Some(session) = &self.assistant.session_id {
+            ser.write_bytes(MSAI_CHAT_MAGIC);
+            ser.write_u32_be(session.len() as u32);
+            ser.write_bytes(session.as_bytes());
+        }
         progress.set_finished();
     }
 
@@ -254,12 +262,20 @@ impl Project {
             CollectionId::bump_past(max_id);
         }
 
+        // mslicer-ai: optionale Abschnitte am Dateiende (Harzprofil, Chat-Session)
         let mut resin = None;
-        if des.size().saturating_sub(des.pos()) >= MSAI_MAGIC.len() + 4
-            && *des.read_bytes(MSAI_MAGIC.len()) == *MSAI_MAGIC
-        {
+        let mut session_id = None;
+        while des.size().saturating_sub(des.pos()) >= MSAI_MAGIC.len() + 4 {
+            let magic = des.read_bytes(MSAI_MAGIC.len()).into_owned();
+            let target = if magic == MSAI_MAGIC {
+                &mut resin
+            } else if magic == MSAI_CHAT_MAGIC {
+                &mut session_id
+            } else {
+                break;
+            };
             let len = des.read_u32_be() as usize;
-            resin = Some(String::from_utf8_lossy(&des.read_bytes(len)).into_owned());
+            *target = Some(String::from_utf8_lossy(&des.read_bytes(len)).into_owned());
         }
 
         progress.set_finished();
@@ -267,6 +283,7 @@ impl Project {
             path: None,
             notes,
             resin,
+            assistant: super::AssistantSession::with_session_id(session_id),
             slice_config,
             support_config: Default::default(),
             post_processing,
@@ -367,6 +384,31 @@ mod msai_tests {
             let mut des = SliceDeserializer::new(&bytes);
             let back = Project::deserialize(&mut des, Progress::new()).unwrap();
             assert_eq!(back.resin, resin);
+        }
+    }
+
+    #[test]
+    fn chat_session_roundtrip() {
+        for (resin, session) in [
+            (None, None),
+            (None, Some("2f0c5a4e-session")),
+            (Some("elegoo-grey-standard-1-0"), Some("2f0c5a4e-session")),
+        ] {
+            let project = Project {
+                resin: resin.map(str::to_string),
+                assistant: crate::core::project::AssistantSession::with_session_id(
+                    session.map(str::to_string),
+                ),
+                ..Default::default()
+            };
+            let mut ser = DynamicSerializer::new();
+            project.serialize(&mut ser, Progress::new());
+            let bytes = ser.into_inner();
+            let mut des = SliceDeserializer::new(&bytes);
+            let back = Project::deserialize(&mut des, Progress::new()).unwrap();
+            assert_eq!(back.resin.as_deref(), resin);
+            assert_eq!(back.assistant.session_id.as_deref(), session);
+            assert_ne!(back.assistant.token(), project.assistant.token());
         }
     }
 }

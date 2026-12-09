@@ -60,6 +60,8 @@ pub struct App {
 
     // mslicer-ai Live-Kanal (nur mit --live)
     pub live: Option<crate::system::live::Live>,
+    /// mslicer-ai: eingebauter Claude-Chat über die Claude-Code-CLI
+    pub assistant_chat: crate::system::assistant_chat::AssistantChat,
 }
 
 impl App {
@@ -91,6 +93,11 @@ impl App {
             },
             history: History::default(),
             live: None,
+            assistant_chat: crate::system::assistant_chat::AssistantChat::new(
+                config.ui.assistant_cli.clone(),
+                config.ui.assistant_cwd.clone(),
+                None,
+            ),
             config,
             project: Project {
                 slice_config,
@@ -168,6 +175,7 @@ impl eframe::App for App {
         model::process_previews(self);
         interface::ui(self, ctx);
         crate::system::live::process(self, ctx);
+        crate::system::assistant_chat::process(self);
     }
 }
 
