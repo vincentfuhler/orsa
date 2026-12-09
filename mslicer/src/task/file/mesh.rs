@@ -84,6 +84,7 @@ impl Task for MeshLoad {
             app.state.selected.clear();
             app.state.selected.model_clicked(model.id, false);
             app.project.models.push(model);
+            app.state.pending_view_all = true;
             result
         })
     }

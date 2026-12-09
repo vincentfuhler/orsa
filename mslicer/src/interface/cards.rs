@@ -77,7 +77,7 @@ fn style(theme: Theme) -> Style {
             label: Color32::from_rgb(195, 201, 209),
             value: Color32::WHITE,
             weak: Color32::from_rgb(169, 176, 184),
-            warn: Color32::from_rgb(232, 200, 121),
+            warn: super::theme::warn_text(Theme::Dark),
             ok: Color32::from_rgb(108, 186, 72),
             active_bg: Color32::from_rgb(47, 56, 67),
             inset: Color32::from_rgb(35, 42, 49),
@@ -90,7 +90,7 @@ fn style(theme: Theme) -> Style {
             label: Color32::from_rgb(80, 88, 100),
             value: Color32::from_rgb(15, 18, 24),
             weak: Color32::from_rgb(92, 100, 112), // wie theme LIGHT.text_weak: ≥ 4,5 : 1 gegen fill/head_bg/inset
-            warn: Color32::from_rgb(176, 120, 0),
+            warn: super::theme::warn_text(Theme::Light),
             ok: Color32::from_rgb(46, 125, 50),
             active_bg: Color32::from_rgb(236, 241, 248),
             inset: Color32::from_rgb(240, 243, 247),

@@ -20,6 +20,10 @@ pub mod tools;
 pub fn ui(app: &mut App, ctx: &Context) {
     elements::ui(app, ctx);
 
+    // mslicer-ai: nach Import/Projekt laden/neuer Live-Szene alles ins Bild holen
+    if mem::take(&mut app.state.pending_view_all) {
+        ribbon::view_all(app);
+    }
     if mem::take(&mut app.state.queue_reset_ui) {
         app.panels.reset_ui(&mut app.config.ui);
     }

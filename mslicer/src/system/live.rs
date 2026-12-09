@@ -495,6 +495,9 @@ pub fn process(app: &mut App, _ctx: &Context) {
                     cfg.platform_resolution = Vector2::new(p.resolution_px[0], p.resolution_px[1]);
                     cfg.platform_size = Vector3::from(p.size_mm).map(Milimeters::new);
                 }
+                // Kennung des bisherigen Live-Modells (Name, Flächen, Bounds), um bei bloßem
+                // Stützen-Update die Kamera nicht zu verstellen
+                let before = live_model_key(app);
                 remove_live_models(app);
                 let platform_size = app.project.slice_config.platform_size;
                 let mut ids = Vec::new();
@@ -521,6 +524,10 @@ pub fn process(app: &mut App, _ctx: &Context) {
                 let live = app.live.as_mut().unwrap();
                 live.models = ids;
                 live.roles = roles;
+                if live_model_key(app).is_some_and(|key| before.as_ref() != Some(&key)) {
+                    app.state.pending_view_all = true;
+                }
+                let live = app.live.as_mut().unwrap();
                 live.rotation_deg = rotation_deg;
                 live.supports = supports;
                 if title.is_some() {
@@ -530,6 +537,18 @@ pub fn process(app: &mut App, _ctx: &Context) {
             }
         }
     }
+}
+
+/// Kennung des Live-Modells (Rolle `Model`, sonst das erste Live-Objekt): Name, Flächenzahl und
+/// Bounds auf 0,01 mm gerundet. Ändert sie sich, ist es ein anderes Modell (oder anders gedreht).
+fn live_model_key(app: &App) -> Option<(String, usize, [i64; 6])> {
+    let live = app.live.as_ref()?;
+    let pick = live.roles.iter().position(|r| *r == LiveRole::Model).unwrap_or(0);
+    let id = *live.models.get(pick)?;
+    let model = app.project.models.iter().find(|m| m.id == id)?;
+    let (min, max) = (model.bounds.min, model.bounds.max);
+    let q = |x: f32| (x * 100.0).round() as i64;
+    Some((model.name.clone(), model.mesh.face_count(), [q(min.x), q(min.y), q(min.z), q(max.x), q(max.y), q(max.z)]))
 }
 
 fn remove_live_models(app: &mut App) {

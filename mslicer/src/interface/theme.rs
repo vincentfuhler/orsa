@@ -11,6 +11,20 @@ use nalgebra::Vector3;
 /// Akzentfarbe (Auswahl, aktive Elemente).
 pub const ACCENT: Color32 = Color32::from_rgb(0, 112, 201); // #0070c9 (Entwurf)
 
+/// Warnfarbe für Text/Symbole: im dunklen Modus helles Amber, im hellen ein dunkles Braun-Amber
+/// (#8a5a00, ≥ 4,5 : 1 gegen Panel-, Fenster- und Kartengrund). Für gelbe Ränder nicht nötig.
+pub const fn warn_text(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Dark => Color32::from_rgb(232, 200, 121), // #e8c879
+        Theme::Light => Color32::from_rgb(0x8a, 0x5a, 0x00),
+    }
+}
+
+/// `warn_text` passend zu den aktuellen Visuals (dunkel/hell).
+pub fn warn_text_for(visuals: &Visuals) -> Color32 {
+    warn_text(if visuals.dark_mode { Theme::Dark } else { Theme::Light })
+}
+
 struct Palette {
     panel: Color32,
     window: Color32,
@@ -128,6 +142,7 @@ pub fn visuals(theme: Theme) -> Visuals {
             open: widget(p.widget_hover, p.border, p.text_strong, 5),
         },
         weak_text_color: Some(p.text_weak),
+        warn_fg_color: warn_text(theme),
         ..base
     }
 }
@@ -323,6 +338,21 @@ mod tests {
             }
             let c = contrast(p.selection_fg, p.selection_bg);
             assert!(c >= 4.5, "{name}: Auswahl {c:.2} < 4.5");
+        }
+    }
+
+    #[test]
+    fn warn_text_contrast() {
+        for (name, theme, p) in [("dark", Theme::Dark, &DARK), ("light", Theme::Light, &LIGHT)] {
+            for (bg_name, bg) in [("panel", p.panel), ("window", p.window), ("faint", p.faint)] {
+                let c = contrast(warn_text(theme), bg);
+                assert!(c >= 4.5, "{name}: warn_text gegen {bg_name} {c:.2} < 4.5");
+            }
+        }
+        // Kartengrund und Kartenkopf (cards.rs, hell)
+        for bg in [Color32::from_rgb(250, 251, 253), Color32::from_rgb(225, 234, 247), Color32::from_rgb(240, 243, 247)] {
+            let c = contrast(warn_text(Theme::Light), bg);
+            assert!(c >= 4.5, "light: warn_text gegen Karte {bg:?} {c:.2} < 4.5");
         }
     }
 }

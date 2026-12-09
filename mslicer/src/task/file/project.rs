@@ -97,6 +97,7 @@ impl Task for ProjectLoad {
                 app.state.selected.model_clicked(first.id, false);
             }
             app.state.anisotropic_aa = app.project.slice_config.supersample.is_anisotropic();
+            app.state.pending_view_all = true;
 
             let mut result = PollResult::complete();
             let count = app.project.models.len();

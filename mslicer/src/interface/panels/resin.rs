@@ -16,6 +16,7 @@ use crate::{
 
 const CACHE: &str = "mslicer_ai_resins";
 const LAST_CURRENT: &str = "mslicer_ai_current_written";
+/// Rand des „…“-Knopfs bei Abweichung (Text: `theme::warn_text`, je nach Modus)
 const AMBER: Color32 = Color32::from_rgb(232, 200, 121);
 
 type Resins = Arc<Vec<(String, Resin)>>;
@@ -58,21 +59,22 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
         });
 
         ui.horizontal(|ui| {
+            let warn = crate::interface::theme::warn_text_for(ui.visuals());
             match &current {
                 Some((_, resin)) => {
                     let calibrated = if resin.calibrated { tr!("calibrated") } else { tr!("not calibrated") };
                     let (text, color) = if modified {
-                        (tr!("Differs from the profile"), AMBER)
+                        (tr!("Differs from the profile"), warn)
                     } else if resin.calibrated {
                         (calibrated, ui.visuals().text_color())
                     } else {
-                        (calibrated, AMBER)
+                        (calibrated, warn)
                     };
                     ui.label(RichText::new(text).color(color).size(12.0))
                         .on_hover_text(format!("{calibrated} · {}", resin.source));
                 }
                 None => {
-                    ui.label(RichText::new(tr!("Choose a resin profile")).color(AMBER).size(12.0));
+                    ui.label(RichText::new(tr!("Choose a resin profile")).color(warn).size(12.0));
                 }
             }
             density_price(app, ui);

@@ -48,6 +48,9 @@ pub struct UiState {
     /// mslicer-ai: in dieser Sitzung wurde eine Slice-Datei gespeichert oder an einen Drucker
     /// gesendet (Zustandszeichen am Reiter „Drucken“).
     pub print_exported: bool,
+    /// mslicer-ai: im nächsten Frame „Alles anzeigen“ (nach Import, Projekt laden oder neuer
+    /// Live-Szene mit anderem Modell); erst dann ist die Seitenverhältnis-Angabe aktuell.
+    pub pending_view_all: bool,
 
     // slice preview
     pub preview_layer: usize,

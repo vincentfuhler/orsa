@@ -75,6 +75,9 @@ const DEFECT_EXPL: &str = "Defective meshes can cause incorrect slicing. See how
 
 pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let view_rect = ui.max_rect();
+    // mslicer-ai: CentralPanel ohne Rahmen – Grund (u. a. hinter der Schichtleiste) folgt dem
+    // Modus, sonst scheint die dunkle Löschfarbe durch und die Schrift ist kaum lesbar
+    ui.painter().rect_filled(view_rect, CornerRadius::ZERO, ui.visuals().panel_fill);
     // idk man
     let ptr = app as *mut _;
 

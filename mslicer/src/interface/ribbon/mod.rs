@@ -981,7 +981,8 @@ fn export_mesh(app: &mut App, index: usize) {
     ));
 }
 
-fn view_all(app: &mut App) {
+/// Kamera so setzen, dass alle sichtbaren Modelle zu sehen sind.
+pub(crate) fn view_all(app: &mut App) {
     let mut bounds = Bounds3D::empty();
     for model in app.project.models.iter().filter(|x| !x.hidden) {
         bounds.extend(&model.bounds);
@@ -1231,8 +1232,7 @@ impl StepMark {
         match (self, visuals.dark_mode) {
             (Self::Done, true) => Color32::from_rgb(108, 186, 72),
             (Self::Done, false) => Color32::from_rgb(46, 125, 50),
-            (Self::Problem, true) => Color32::from_rgb(232, 200, 121),
-            (Self::Problem, false) => Color32::from_rgb(176, 120, 0),
+            (Self::Problem, _) => crate::interface::theme::warn_text_for(visuals),
             (Self::Open, _) => visuals.weak_text_color(),
         }
     }
