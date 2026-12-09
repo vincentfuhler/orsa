@@ -32,8 +32,17 @@ use crate::core::App;
 
 /// Standard-Arbeitsverzeichnis (dessen CLAUDE.md und MCP-Konfiguration gelten).
 pub const DEFAULT_CWD: &str = "/Users/vincent/code/mslicer/mslicer-ai";
-/// Nur die Werkzeuge des mslicer-ai-MCP-Servers sind ohne Rückfrage erlaubt.
+/// Einziger MCP-Server des Chats.
+const MCP_SERVER: &str = "mslicer-ai";
+/// Ersatz, falls der Server nicht in `~/.claude.json` registriert ist (relativ zum cwd).
+const MCP_FALLBACK_BINARY: &str = "target/release/mslicer-mcp";
+/// Nur die Werkzeuge des mslicer-ai-MCP-Servers sind erlaubt (ohne Rückfrage).
 const ALLOWED_TOOLS: &str = "mcp__mslicer-ai__*";
+/// Zweite Sicherung neben `--tools ""`: eingebaute Werkzeuge als Deny-Regeln mit bloßem Namen
+/// (entfernt sie aus dem Kontext; deny schlägt jede allow-Regel aus jeder Quelle).
+const DENIED_TOOLS: &str = "Bash,BashOutput,KillShell,PowerShell,Monitor,Edit,MultiEdit,Write,\
+NotebookEdit,Read,Glob,Grep,LS,WebFetch,WebSearch,Task,Agent,TodoWrite,Skill,SlashCommand,\
+ExitPlanMode,EnterWorktree,ExitWorktree,ToolSearch,ListMcpResourcesTool,ReadMcpResourceTool";
 /// Variablen, die die CLI auf API-/Cloud-Abrechnung umstellen (oder eine verschachtelte
 /// Claude-Code-Sitzung vortäuschen) – werden im Kind entfernt.
 const REMOVED_ENV: &[&str] = &[
@@ -97,7 +106,10 @@ pub enum ChatEntry {
     System(String),
     Error(ChatError),
     /// Ergebnis-Karte des Assistenten (Live-Kanal `card`); im Chat nur als Verweis auf den Reiter.
-    Card { tab: String, title: String },
+    Card {
+        tab: String,
+        title: String,
+    },
     /// Vorschlag oder Rückfrage des Assistenten (Live-Kanal `tip`) mit Antwortknöpfen;
     /// `answer` = gewählte Antwort, danach nur noch Anzeige.
     Tip {
@@ -574,7 +586,15 @@ fn child_path(cli: &Path) -> OsString {
     std::env::join_paths(dirs).unwrap_or_default()
 }
 
-fn build_command(cli: &Path, cwd: &Path, resume: Option<&str>) -> Command {
+/// Kommandozeile der CLI. Der Chat ist hart auf die mslicer-ai-MCP-Werkzeuge begrenzt:
+/// - `--tools ""` schaltet alle eingebauten Werkzeuge ab (Bash, Edit, Read, WebFetch, Agent …),
+/// - `--disallowedTools` sperrt sie zusätzlich per Deny-Regel,
+/// - `--permission-mode dontAsk` lehnt alles ab, was nicht vorab erlaubt ist (keine Rückfrage,
+///   die im stream-json-Modus ohnehin niemand beantworten könnte; nie bypass/acceptEdits),
+/// - `--setting-sources ""` ignoriert Nutzer-/Projekt-/lokale Settings (deren allow-Regeln,
+///   Hooks, Plugins, `defaultMode`),
+/// - `--strict-mcp-config --mcp-config` lädt genau den Server `mslicer-ai`, keine anderen.
+fn build_command(cli: &Path, cwd: &Path, resume: Option<&str>, mcp_config: &str) -> Command {
     let mut cmd = Command::new(cli);
     cmd.args([
         "-p",
@@ -584,8 +604,19 @@ fn build_command(cli: &Path, cwd: &Path, resume: Option<&str>) -> Command {
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        "--tools",
+        "",
+        "--disallowedTools",
+        DENIED_TOOLS,
         "--allowedTools",
         ALLOWED_TOOLS,
+        "--permission-mode",
+        "dontAsk",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        mcp_config,
     ]);
     if let Some(id) = resume {
         cmd.args(["--resume", id]);
@@ -600,6 +631,47 @@ fn build_command(cli: &Path, cwd: &Path, resume: Option<&str>) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
+}
+
+/// MCP-Konfiguration für `--mcp-config` mit genau dem Server `mslicer-ai`: Eintrag aus
+/// `~/.claude.json` (Projekt-Scope für `cwd` vor Nutzer-Scope), sonst `cwd/target/release/
+/// mslicer-mcp` mit `MSLICER_LIVE=1`. `MSLICER_LIVE_CLIENT` wird immer gesetzt.
+fn mcp_config(cwd: &Path) -> String {
+    let registered = dirs::home_dir()
+        .and_then(|home| std::fs::read_to_string(home.join(".claude.json")).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|cfg| registered_server(&cfg, cwd));
+    mcp_config_from(registered, cwd)
+}
+
+fn registered_server(cfg: &Value, cwd: &Path) -> Option<Value> {
+    let project = cfg
+        .get("projects")
+        .and_then(|p| p.get(&*cwd.to_string_lossy()))
+        .and_then(|p| p.get("mcpServers"))
+        .and_then(|s| s.get(MCP_SERVER));
+    project
+        .or_else(|| cfg.get("mcpServers")?.get(MCP_SERVER))
+        .filter(|s| s.is_object())
+        .cloned()
+}
+
+fn mcp_config_from(registered: Option<Value>, cwd: &Path) -> String {
+    let mut server = registered.unwrap_or_else(|| {
+        json!({
+            "type": "stdio",
+            "command": cwd.join(MCP_FALLBACK_BINARY),
+            "args": [],
+            "env": {"MSLICER_LIVE": "1"},
+        })
+    });
+    if let Some(obj) = server.as_object_mut() {
+        let env = obj.entry("env").or_insert_with(|| json!({}));
+        if let Some(env) = env.as_object_mut() {
+            env.insert("MSLICER_LIVE_CLIENT".into(), json!("mslicer-chat"));
+        }
+    }
+    json!({"mcpServers": {MCP_SERVER: server}}).to_string()
 }
 
 fn user_line(text: &str) -> String {
@@ -879,7 +951,14 @@ impl AssistantChat {
     }
 
     /// Vorschlag bzw. Rückfrage des Assistenten in den Verlauf.
-    pub fn push_tip(&mut self, tab: &str, title: &str, kind: &str, text: &str, options: Vec<String>) {
+    pub fn push_tip(
+        &mut self,
+        tab: &str,
+        title: &str,
+        kind: &str,
+        text: &str,
+        options: Vec<String>,
+    ) {
         self.text_open = false;
         self.entries.push(ChatEntry::Tip {
             tab: tab.to_string(),
@@ -981,13 +1060,12 @@ impl AssistantChat {
             return Err(ChatError::WorkingDir(cwd));
         }
 
-        let mut child =
-            build_command(&cli, &cwd, resume)
-                .spawn()
-                .map_err(|err| match err.kind() {
-                    std::io::ErrorKind::NotFound => ChatError::CliMissing,
-                    _ => ChatError::Other(err.to_string()),
-                })?;
+        let mut child = build_command(&cli, &cwd, resume, &mcp_config(&cwd))
+            .spawn()
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => ChatError::CliMissing,
+                _ => ChatError::Other(err.to_string()),
+            })?;
         info!(
             "Assistant chat: started `{}` in `{}`{}",
             cli.display(),
@@ -1516,7 +1594,7 @@ mod tests {
 
     #[test]
     fn command_line_and_env() {
-        let cmd = build_command(Path::new("/x/claude"), Path::new("/tmp"), Some("abc"));
+        let cmd = build_command(Path::new("/x/claude"), Path::new("/tmp"), Some("abc"), "{}");
         let args: Vec<_> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1531,12 +1609,46 @@ mod tests {
                 "stream-json",
                 "--verbose",
                 "--include-partial-messages",
+                "--tools",
+                "",
+                "--disallowedTools",
+                DENIED_TOOLS,
                 "--allowedTools",
                 "mcp__mslicer-ai__*",
+                "--permission-mode",
+                "dontAsk",
+                "--setting-sources",
+                "",
+                "--strict-mcp-config",
+                "--mcp-config",
+                "{}",
                 "--resume",
                 "abc"
             ]
         );
+        // Sperren: keine Umgehung der Rechteprüfung, eingebaute Werkzeuge per Deny gesperrt.
+        assert!(!args.iter().any(|a| a.contains("dangerously")));
+        for bad in ["bypassPermissions", "acceptEdits", "auto"] {
+            assert!(!args.iter().any(|a| a == bad), "{bad}");
+        }
+        let denied: Vec<_> = DENIED_TOOLS.split(',').collect();
+        for tool in [
+            "Bash",
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "Read",
+            "Glob",
+            "Grep",
+            "WebFetch",
+            "WebSearch",
+            "Task",
+            "Agent",
+            "TodoWrite",
+        ] {
+            assert!(denied.contains(&tool), "{tool}");
+        }
+        assert!(!denied.iter().any(|t| t.starts_with("mcp__")));
         let removed: Vec<_> = cmd
             .get_envs()
             .filter(|(_, v)| v.is_none())
@@ -1556,6 +1668,43 @@ mod tests {
         assert_eq!(short_tool_name("mcp__mslicer-ai__render"), "render");
         assert_eq!(short_tool_name("Bash"), "Bash");
         assert_eq!(truncate("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn mcp_config_only_mslicer_ai() {
+        let cwd = Path::new("/w/mslicer-ai");
+        let cfg = json!({
+            "mcpServers": {
+                "mslicer-ai": {"type": "stdio", "command": "/u/mcp", "args": [], "env": {"MSLICER_LIVE": "1"}},
+                "other": {"type": "stdio", "command": "/u/other"},
+            },
+            "projects": {"/w/mslicer-ai": {"mcpServers": {}}},
+        });
+        let parsed: Value =
+            serde_json::from_str(&mcp_config_from(registered_server(&cfg, cwd), cwd)).unwrap();
+        let servers = parsed["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.len(), 1);
+        let server = &servers["mslicer-ai"];
+        assert_eq!(server["command"], "/u/mcp");
+        assert_eq!(server["env"]["MSLICER_LIVE"], "1");
+        assert_eq!(server["env"]["MSLICER_LIVE_CLIENT"], "mslicer-chat");
+
+        // Projekt-Scope vor Nutzer-Scope
+        let cfg = json!({
+            "mcpServers": {"mslicer-ai": {"command": "/u/mcp"}},
+            "projects": {"/w/mslicer-ai": {"mcpServers": {"mslicer-ai": {"command": "/p/mcp"}}}},
+        });
+        assert_eq!(registered_server(&cfg, cwd).unwrap()["command"], "/p/mcp");
+
+        // Nicht registriert: Binary im cwd
+        let parsed: Value = serde_json::from_str(&mcp_config_from(None, cwd)).unwrap();
+        let server = &parsed["mcpServers"]["mslicer-ai"];
+        assert_eq!(
+            server["command"],
+            "/w/mslicer-ai/target/release/mslicer-mcp"
+        );
+        assert_eq!(server["env"]["MSLICER_LIVE"], "1");
+        assert_eq!(server["env"]["MSLICER_LIVE_CLIENT"], "mslicer-chat");
     }
 
     // --- Prozess-Tests mit einem Fake-„claude“ ---
