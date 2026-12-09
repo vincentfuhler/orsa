@@ -5,7 +5,9 @@
 //!
 //! ```json
 //! {"cmd":"scene","title":"…","platform":{"resolution_px":[15120,6230],"size_mm":[211.68,118.37,220]},
-//!  "models":[{"name":"Modell","path":"/tmp/x.stl","color":[0.7,0.7,0.75]}]}
+//!  "rotation_deg":[138,-33,-76],"supports":44,
+//!  "models":[{"name":"Modell","path":"/tmp/x.stl","color":[0.7,0.7,0.75],"role":"model"},
+//!            {"name":"Stützen + Raft (44)","path":"/tmp/y.stl","role":"supports"}]}
 //! {"cmd":"status","text":"Stützen generiert: 44"}
 //! {"cmd":"sliced","path":"/tmp/x.goo"}
 //! {"cmd":"clear"}
@@ -13,7 +15,9 @@
 //! ```
 //! Szenen-Modelle sind in Plattform-Koordinaten (mm, Ursprung Plattformmitte, z = 0 Plattform)
 //! und werden **nicht** zentriert. Jede neue Szene ersetzt die vorherigen Live-Modelle;
-//! vom Nutzer selbst geladene Modelle bleiben unberührt.
+//! vom Nutzer selbst geladene Modelle bleiben unberührt. `role`, `rotation_deg` und `supports`
+//! sind optional: die Meshes sind bereits gedreht, die Drehung bzw. Stützenzahl des Assistenten
+//! wird nur angezeigt.
 
 use std::{
     fs::File,
@@ -64,6 +68,12 @@ enum Command {
         title: Option<String>,
         platform: Option<Platform>,
         models: Vec<SceneModel>,
+        /// Drehung des Assistenten in Grad (in den Meshes bereits eingerechnet).
+        #[serde(default)]
+        rotation_deg: Option<[f32; 3]>,
+        /// Anzahl Stützen des Assistenten.
+        #[serde(default)]
+        supports: Option<usize>,
     },
     Status {
         text: String,
@@ -113,6 +123,41 @@ struct SceneModel {
     name: String,
     path: PathBuf,
     color: Option<[f32; 3]>,
+    #[serde(default)]
+    role: Option<String>,
+}
+
+/// Rolle eines Live-Objekts in der Szene des Assistenten.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LiveRole {
+    /// das (gedrehte) Modell
+    Model,
+    /// Stützen + Raft zum Modell
+    Supports,
+    /// alles andere (z. B. Insel-Marker) oder ohne Angabe
+    Other,
+}
+
+impl LiveRole {
+    fn parse(role: Option<&str>) -> Self {
+        match role {
+            Some("model") => LiveRole::Model,
+            Some("supports") => LiveRole::Supports,
+            _ => LiveRole::Other,
+        }
+    }
+}
+
+/// Was der Assistent zu einem Live-Objekt mitgeliefert hat.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveModelInfo {
+    pub role: LiveRole,
+    /// Drehung in Grad, wie vom Assistenten gewählt
+    pub rotation_deg: Option<[f32; 3]>,
+    /// Anzahl Stützen des Assistenten
+    pub supports: Option<usize>,
+    /// zugehöriges Modell (für `Supports`: das Objekt mit Rolle `Model` derselben Szene)
+    pub owner: Option<ModelId>,
 }
 
 enum Message {
@@ -120,7 +165,9 @@ enum Message {
     Scene {
         title: Option<String>,
         platform: Option<Platform>,
-        models: Vec<(String, Mesh, Option<[f32; 3]>)>,
+        models: Vec<(String, Mesh, Option<[f32; 3]>, LiveRole)>,
+        rotation_deg: Option<[f32; 3]>,
+        supports: Option<usize>,
     },
     Status(String),
     Sliced(PathBuf),
@@ -135,6 +182,10 @@ pub struct Live {
     title: Option<String>,
     log: Vec<String>,
     models: Vec<ModelId>,
+    /// Rolle je Live-Objekt (parallel zu `models`)
+    roles: Vec<LiveRole>,
+    rotation_deg: Option<[f32; 3]>,
+    supports: Option<usize>,
     cards: std::collections::HashMap<String, Card>,
 }
 
@@ -170,6 +221,9 @@ impl Live {
             title: None,
             log: vec![format!("{} Warte auf mslicer-ai …", now())],
             models: Vec::new(),
+            roles: Vec::new(),
+            rotation_deg: None,
+            supports: None,
             cards: Default::default(),
         })
     }
@@ -187,6 +241,27 @@ impl Live {
     pub fn card(&self, tab: &str, app: &App) -> Option<&Card> {
         let shown = self.models.iter().any(|id| app.project.models.iter().any(|m| m.id == *id));
         self.cards.get(tab).filter(|c| shown && !c.blocks.is_empty())
+    }
+
+    /// Angaben des Assistenten zu einem Live-Objekt (`None` für eigene Modelle des Nutzers).
+    pub fn model_info(&self, id: ModelId) -> Option<LiveModelInfo> {
+        let i = self.models.iter().position(|m| *m == id)?;
+        let role = self.roles.get(i).copied().unwrap_or(LiveRole::Other);
+        let owner = match role {
+            LiveRole::Supports => self
+                .models
+                .iter()
+                .zip(&self.roles)
+                .find(|(_, r)| **r == LiveRole::Model)
+                .map(|(m, _)| *m),
+            _ => None,
+        };
+        Some(LiveModelInfo {
+            role,
+            rotation_deg: self.rotation_deg,
+            supports: self.supports,
+            owner,
+        })
     }
 
     fn push_log(&mut self, text: impl Into<String>) {
@@ -236,6 +311,8 @@ fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
             title,
             platform,
             models,
+            rotation_deg,
+            supports,
         } => {
             // Meshes im Listener-Thread laden, damit die UI nicht stockt
             let mut loaded = Vec::new();
@@ -244,12 +321,15 @@ fn handle(line: &str, tx: &Sender<Message>) -> Result<()> {
                     .with_context(|| format!("open {}", m.path.display()))?;
                 let des = ReaderDeserializer::new(BufReader::new(file));
                 let mesh = load_mesh(des, Format::Stl, &Progress::new())?;
-                loaded.push((m.name, Mesh::new_boxed(mesh.verts, mesh.faces), m.color));
+                let role = LiveRole::parse(m.role.as_deref());
+                loaded.push((m.name, Mesh::new_boxed(mesh.verts, mesh.faces), m.color, role));
             }
             Message::Scene {
                 title,
                 platform,
                 models: loaded,
+                rotation_deg,
+                supports,
             }
         }
         Command::Status { text } => Message::Status(text),
@@ -299,6 +379,8 @@ pub fn process(app: &mut App, ctx: &Context) {
                 title,
                 platform,
                 models,
+                rotation_deg,
+                supports,
             } => {
                 if let Some(p) = platform {
                     let cfg = &mut app.project.slice_config;
@@ -308,8 +390,9 @@ pub fn process(app: &mut App, ctx: &Context) {
                 remove_live_models(app);
                 let platform_size = app.project.slice_config.platform_size;
                 let mut ids = Vec::new();
+                let mut roles = Vec::new();
                 let count = models.len();
-                for (name, mesh, color) in models {
+                for (name, mesh, color, role) in models {
                     let mut model = Model::from_mesh(mesh).with_name(name);
                     model = match color {
                         Some([r, g, b]) => model.with_color(LinearRgb::new(r, g, b)),
@@ -318,10 +401,20 @@ pub fn process(app: &mut App, ctx: &Context) {
                     model.update_oob(&platform_size);
                     app.tasks.add(MeshAnalysis::new(&model));
                     ids.push(model.id);
+                    roles.push(role);
                     app.project.models.push(model);
+                }
+                // neues Modell gleich auswählen: das mit Rolle „model“, sonst das erste
+                let pick = roles.iter().position(|r| *r == LiveRole::Model).unwrap_or(0);
+                if let Some(&id) = ids.get(pick) {
+                    app.state.selected.clear();
+                    app.state.selected.model_clicked(id, false);
                 }
                 let live = app.live.as_mut().unwrap();
                 live.models = ids;
+                live.roles = roles;
+                live.rotation_deg = rotation_deg;
+                live.supports = supports;
                 if title.is_some() {
                     live.title = title;
                 }
@@ -336,9 +429,14 @@ pub fn process(app: &mut App, ctx: &Context) {
 }
 
 fn remove_live_models(app: &mut App) {
-    let ids = std::mem::take(&mut app.live.as_mut().unwrap().models);
+    let live = app.live.as_mut().unwrap();
+    let ids = std::mem::take(&mut live.models);
+    live.roles.clear();
+    live.rotation_deg = None;
+    live.supports = None;
     app.project.models.retain(|m| !ids.contains(&m.id));
 }
+
 
 fn window(app: &mut App, ctx: &Context) {
     let live = app.live.as_ref().unwrap();

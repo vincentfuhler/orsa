@@ -29,7 +29,7 @@ use crate::{
         panels::{models::duplicate_selected, resin, slice_config, sliced},
         ribbon::{self, RibbonTab},
     },
-    system::live::Card,
+    system::live::{Card, LiveModelInfo, LiveRole},
     task::{FileDialog, ReloadModel, SplitBodies},
 };
 
@@ -102,6 +102,11 @@ impl Tone {
 
 fn de(x: f32, decimals: usize) -> String {
     format!("{x:.decimals$}").replace('.', ",")
+}
+
+/// Drehung „138° / −33° / −76°“ (ganze Grad, echtes Minuszeichen, keine „−0°“).
+fn deg3(r: [f32; 3]) -> String {
+    r.map(|x| format!("{:.0}°", x.round() + 0.0).replace('-', "−")).join(" / ")
 }
 
 /// Pro Frame aus der 3D-Ansicht: Tastenkürzel für Modelle und beide Karten.
@@ -185,7 +190,7 @@ fn row(ui: &mut Ui, st: &Style, a: &str, b: &str, tone: Tone) {
         ui.add(Label::new(RichText::new(a).size(12.0).color(a_color)).wrap());
         if !b.is_empty() {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(b).size(12.0).color(tone.color(st)));
+                ui.add(Label::new(RichText::new(b).size(12.0).color(tone.color(st))).wrap());
             });
         }
     });
@@ -195,13 +200,19 @@ fn note(ui: &mut Ui, st: &Style, text: &str) {
     ui.add(Label::new(RichText::new(text).size(11.5).color(st.weak)).wrap());
 }
 
-/// Blaue Aktion über die ganze Kartenbreite (wie „Weiter zu Drucken“ im Entwurf).
+/// Blaue Aktion über die ganze Kartenbreite (wie „Weiter zu Drucken“ im Entwurf);
+/// deaktiviert grau mit gedimmter Schrift.
 fn action(ui: &mut Ui, label: &str, enabled: bool) -> bool {
     let mut clicked = false;
     Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-        let text = RichText::new(label).size(13.0).strong().color(Color32::WHITE);
+        let (fill, color) = if enabled {
+            (crate::interface::theme::ACCENT, Color32::WHITE)
+        } else {
+            (ui.visuals().widgets.inactive.weak_bg_fill, ui.visuals().weak_text_color())
+        };
+        let text = RichText::new(label).size(13.0).strong().color(color);
         let button = Button::new(text)
-            .fill(crate::interface::theme::ACCENT)
+            .fill(fill)
             .corner_radius(CornerRadius::same(2))
             .min_size(vec2(RIGHT_WIDTH - 24.0, 32.0));
         clicked = ui.add_enabled(enabled, button).clicked();
@@ -237,12 +248,36 @@ fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card) {
 }
 
 /// Modell, auf das sich die Kennzahlen beziehen: das einzeln gewählte, sonst das einzige.
+/// Ein Stützen-Objekt des Assistenten steht für sein Modell.
 fn focus_model(app: &App) -> Option<usize> {
-    if let Some(id) = app.state.selected.single_model() {
-        return app.project.models.iter().position(|m| m.id == id);
-    }
-    // nichts oder mehrere gewählt: erstes Modell (wie im Entwurf stehen die Kennzahlen immer da)
-    (!app.project.models.is_empty()).then_some(0)
+    let i = match app.state.selected.single_model() {
+        Some(id) => app.project.models.iter().position(|m| m.id == id)?,
+        // nichts oder mehrere gewählt: erstes Modell (wie im Entwurf stehen die Kennzahlen immer da)
+        None if !app.project.models.is_empty() => 0,
+        None => return None,
+    };
+    Some(supports_owner(app, i).unwrap_or(i))
+}
+
+/// Angaben des Assistenten zu Modell `i` (nur für Live-Objekte).
+fn live_info(app: &App, i: usize) -> Option<LiveModelInfo> {
+    app.live.as_ref()?.model_info(app.project.models[i].id)
+}
+
+/// Live-Modell (Rolle „model“) – dessen Drehung und Stützenzahl kommen vom Assistenten.
+fn assistant_model(app: &App, i: usize) -> Option<LiveModelInfo> {
+    live_info(app, i).filter(|x| x.role == LiveRole::Model)
+}
+
+/// Für das Stützen-Objekt des Assistenten: Index seines Modells (falls noch in der Szene).
+fn supports_owner(app: &App, i: usize) -> Option<usize> {
+    let owner = live_info(app, i).filter(|x| x.role == LiveRole::Supports)?.owner?;
+    app.project.models.iter().position(|m| m.id == owner)
+}
+
+/// Stützenzahl des Assistenten, solange sein Modell in der Szene ist.
+fn assistant_supports(app: &App) -> Option<usize> {
+    (0..app.project.models.len()).find_map(|i| assistant_model(app, i)?.supports)
 }
 
 // ---------------------------------------------------------------- links: Objekte
@@ -274,13 +309,13 @@ fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &St
             collection_row(app, ui, &st, c, members.len());
             if !collapsed {
                 for i in members {
-                    model_row(app, ui, &st, i, true, focus == Some(i), tab, &mut delete);
+                    model_entry(app, ui, &st, i, 26.0, focus, tab, &mut delete);
                 }
             }
         }
         for i in 0..app.project.models.len() {
             if app.project.models.get(i).is_some_and(|m| m.collection.is_none()) {
-                model_row(app, ui, &st, i, false, focus == Some(i), tab, &mut delete);
+                model_entry(app, ui, &st, i, 12.0, focus, tab, &mut delete);
             }
         }
         ui.add_space(6.0);
@@ -322,13 +357,30 @@ fn collection_row(app: &mut App, ui: &mut Ui, st: &Style, c: usize, count: usize
     });
 }
 
+/// Modellzeile, darunter eingerückt sein Stützen-Objekt (Assistent), dann die Kennzahlen.
+/// Stützen-Objekte mit Modell in der Szene werden nur dort gezeigt.
 #[allow(clippy::too_many_arguments)]
-fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, indent: bool, focused: bool, tab: RibbonTab, delete: &mut Option<ModelId>) {
+fn model_entry(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, focus: Option<usize>, tab: RibbonTab, delete: &mut Option<ModelId>) {
+    if supports_owner(app, i).is_some() {
+        return;
+    }
+    model_row(app, ui, st, i, left, None, delete);
+    let children: Vec<usize> = (0..app.project.models.len()).filter(|&j| supports_owner(app, j) == Some(i)).collect();
+    for j in children {
+        let label = format!("{} · {}", tr!("Supports + Raft"), app.project.models[i].name);
+        model_row(app, ui, st, j, left + 14.0, Some(label), delete);
+    }
+    if focus == Some(i) {
+        details(app, ui, st, i, tab);
+    }
+}
+
+/// Eine Zeile der Objekte-Karte; `label` ersetzt nur die Anzeige des Namens.
+fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label: Option<String>, delete: &mut Option<ModelId>) {
     let (id, selected) = {
         let m = &app.project.models[i];
         (m.id, app.state.selected.contains_model(m.id))
     };
-    let left = if indent { 26.0 } else { 12.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(LEFT_WIDTH, 28.0), Sense::click());
     let p = ui.painter();
     if selected {
@@ -344,7 +396,7 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, indent: bool, foc
 
     let name_rect = Rect::from_min_max(pos2(rect.left() + left, rect.top()), pos2(right.left() - 8.0, rect.bottom()));
     if matches!(model.ui.rename, RenameState::None) {
-        let mut name = model.name.clone();
+        let mut name = label.unwrap_or_else(|| model.name.clone());
         if model.hidden {
             name = format!("{EYE_SLASH} {name}");
         }
@@ -374,17 +426,17 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, indent: bool, foc
         app.project.models[i].ui.rename = RenameState::Starting;
     }
     resp.context_menu(|ui| model_menu(app, ui, i, delete));
-
-    if focused {
-        details(app, ui, st, i, tab);
-    }
 }
 
 /// Kennzahlen zum aktiven Reiter unter dem Modell (eingerückt wie im Entwurf).
 fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
     let m = &app.project.models[i];
     let size = m.bounds.size();
-    let supports = m.supports.count().to_string();
+    let assist = assistant_model(app, i);
+    let supports = match assist.and_then(|x| x.supports) {
+        Some(n) => format!("{n} · {}", tr!("from the assistant")),
+        None => m.supports.count().to_string(),
+    };
     let rows: Vec<(&str, String)> = match tab {
         RibbonTab::Model => {
             let mut r = vec![(tr!("Dimensions"), format!("{} × {} × {} mm", de(size.x, 1), de(size.y, 1), de(size.z, 1)))];
@@ -394,9 +446,15 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
             r
         }
         RibbonTab::Orient => {
-            let r = m.mesh.rotation().map(|x| x.to_degrees());
+            let rotation = match assist.and_then(|x| x.rotation_deg) {
+                Some(r) => format!("{} · {}", deg3(r), tr!("from the assistant")),
+                None => {
+                    let r = m.mesh.rotation().map(|x| x.to_degrees());
+                    deg3([r.x, r.y, r.z])
+                }
+            };
             vec![
-                (tr!("Rotation"), format!("{}° / {}° / {}°", de(r.x, 0), de(r.y, 0), de(r.z, 0))),
+                (tr!("Rotation"), rotation),
                 (tr!("Height"), format!("{} mm", de(size.z, 1))),
             ]
         }
@@ -641,11 +699,16 @@ fn orient_result(app: &mut App, ui: &mut Ui, st: &Style) {
         return;
     };
     let m = &app.project.models[i];
-    let r = m.mesh.rotation().map(|x| x.to_degrees());
-    let head = format!("{}° / {}° / {}°", de(r.x, 0), de(r.y, 0), de(r.z, 0));
+    let (head, tag) = match assistant_model(app, i).and_then(|x| x.rotation_deg) {
+        Some(r) => (deg3(r), tr!("from the assistant")),
+        None => {
+            let r = m.mesh.rotation().map(|x| x.to_degrees());
+            (deg3([r.x, r.y, r.z]), tr!("current"))
+        }
+    };
     let (overhangs, angle) = app.config.render.overhangs;
     let (islands, tone) = islands_text(app);
-    block(ui, st, &head, tr!("current"), Tone::Ok, |ui| {
+    block(ui, st, &head, tag, Tone::Ok, |ui| {
         row(ui, st, tr!("Height"), &format!("{} mm", de(m.bounds.size().z, 1)), Tone::Normal);
         let text = if overhangs { format!("{} {}°", tr!("from"), de(angle, 0)) } else { tr!("off").to_owned() };
         row(ui, st, tr!("Color Overhangs"), &text, Tone::Normal);
@@ -663,11 +726,16 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         no_model(ui, st);
         return;
     }
-    let count: usize = app.project.models.iter().map(|m| m.supports.count()).sum();
+    let local: usize = app.project.models.iter().map(|m| m.supports.count()).sum();
+    let count = match assistant_supports(app) {
+        Some(n) if local == 0 => format!("{n} · {}", tr!("from the assistant")),
+        Some(n) => format!("{local} + {n} · {}", tr!("from the assistant")),
+        None => local.to_string(),
+    };
     let cfg = &app.project.support_config;
     let (islands, tone) = islands_text(app);
     block(ui, st, tr!("Supports"), "", Tone::Weak, |ui| {
-        row(ui, st, tr!("Count"), &count.to_string(), Tone::Normal);
+        row(ui, st, tr!("Count"), &count, Tone::Normal);
         let sel = &app.state.selected_supports;
         if sel.count() > 0 {
             row(ui, st, tr!("Selected"), &format!("{} ({} {})", sel.count(), sel.model_count(), tr!("models")), Tone::Normal);

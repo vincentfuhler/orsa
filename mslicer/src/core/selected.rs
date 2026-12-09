@@ -35,6 +35,7 @@ impl SelectedModel {
         *self = SelectedModel::None;
     }
 
+    #[allow(dead_code)]
     pub fn has_any(&self) -> bool {
         match self {
             SelectedModel::None => false,

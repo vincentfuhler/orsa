@@ -91,6 +91,11 @@ impl Task for ProjectLoad {
             app.config.ui.recents.add_recent(self.path.to_path_buf());
             *app.project = project;
             app.history.clear();
+            // erstes Modell des geladenen Projekts auswählen
+            app.state.selected.clear();
+            if let Some(first) = app.project.models.first() {
+                app.state.selected.model_clicked(first.id, false);
+            }
             app.state.anisotropic_aa = app.project.slice_config.supersample.is_anisotropic();
 
             let mut result = PollResult::complete();

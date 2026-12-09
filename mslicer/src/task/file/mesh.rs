@@ -80,6 +80,9 @@ impl Task for MeshLoad {
             model.update_oob(&app.project.slice_config.platform_size);
             let result = PollResult::complete().with_task(MeshAnalysis::new(&model));
             app.history.track(Action::ModelAdded { id: model.id });
+            // neu importiertes Modell gleich auswählen
+            app.state.selected.clear();
+            app.state.selected.model_clicked(model.id, false);
             app.project.models.push(model);
             result
         })

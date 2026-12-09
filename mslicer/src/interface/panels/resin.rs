@@ -40,63 +40,85 @@ pub(crate) fn current(ui: &Ui, app: &App) -> Option<(String, Resin)> {
     all.iter().find(|(k, _)| k == selected).cloned()
 }
 
-/// Harz-Gruppe im Menüband: Auswahl, Status, Aktionen – drei Zeilen.
+/// Harz-Gruppe im Menüband, zwei Zeilen: Auswahl + „…“-Menü, darunter Status, Dichte und Preis.
 pub fn ribbon(app: &mut App, ui: &mut Ui) {
     let all = list(ui, app);
     let selected = app.project.resin.clone();
     let current = selected.as_ref().and_then(|s| all.iter().find(|(k, _)| k == s)).map(|(k, r)| (k.clone(), r.clone()));
+    let modified = current
+        .as_ref()
+        .is_none_or(|(_, resin)| !resin.matches(&app.project.slice_config, &app.config.sliced));
 
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
-        picker(app, ui, &all, selected.as_deref(), current.as_ref().map(|(_, r)| r.name.as_str()));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            picker(app, ui, &all, selected.as_deref(), current.as_ref().map(|(_, r)| r.name.as_str()));
+            menu(app, ui, current.as_ref(), modified);
+        });
 
-        let modified = match &current {
-            Some((stem, resin)) => {
-                let (text, color) = if resin.calibrated {
-                    (tr!("calibrated"), ui.visuals().text_color())
-                } else {
-                    (tr!("not calibrated"), AMBER)
-                };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(text).color(color).size(12.0)).on_hover_text(&resin.source);
-                    density_price(app, ui);
-                });
-                let modified = !resin.matches(&app.project.slice_config, &app.config.sliced);
-                ui.horizontal(|ui| {
-                    if modified {
-                        ui.label(RichText::new(tr!("Differs from the profile")).color(AMBER).size(12.0));
-                        if button(ui, tr!("Reset")).clicked() {
-                            resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
-                        }
-                        if button(ui, tr!("Save to Profile")).clicked() {
-                            let updated = Resin::from_current(resin, &app.project.slice_config, &app.config.sliced);
-                            if resins::save(&app.config_dir, stem, &updated).is_ok() {
-                                reload(ui);
-                            }
-                        }
+        ui.horizontal(|ui| {
+            match &current {
+                Some((_, resin)) => {
+                    let calibrated = if resin.calibrated { tr!("calibrated") } else { tr!("not calibrated") };
+                    let (text, color) = if modified {
+                        (tr!("Differs from the profile"), AMBER)
+                    } else if resin.calibrated {
+                        (calibrated, ui.visuals().text_color())
                     } else {
-                        actions(app, ui, Some(resin.clone()));
-                    }
-                });
-                modified
-            }
-            None => {
-                ui.horizontal(|ui| {
+                        (calibrated, AMBER)
+                    };
+                    ui.label(RichText::new(text).color(color).size(12.0))
+                        .on_hover_text(format!("{calibrated} · {}", resin.source));
+                }
+                None => {
                     ui.label(RichText::new(tr!("Choose a resin profile")).color(AMBER).size(12.0));
-                    density_price(app, ui);
-                });
-                ui.horizontal(|ui| actions(app, ui, None));
-                true
+                }
             }
-        };
+            density_price(app, ui);
+        });
         write_current(app, ui, modified);
+    });
+}
+
+/// „…“-Menü neben der Profilwahl: Abweichung übernehmen/verwerfen und Profile verwalten.
+fn menu(app: &mut App, ui: &mut Ui, current: Option<&(String, Resin)>, modified: bool) {
+    let resp = ui
+        .add(egui::Button::new(RichText::new(egui_phosphor::regular::DOTS_THREE).size(13.0)).min_size(egui::vec2(24.0, 24.0)))
+        .on_hover_text(tr!("Manage resin profiles"));
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.set_width(190.0);
+        let differs = modified && current.is_some();
+        if ui.add_enabled(differs, egui::Button::new(tr!("Reset to Profile"))).clicked()
+            && let Some((_, resin)) = current
+        {
+            resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
+        }
+        if ui.add_enabled(differs, egui::Button::new(tr!("Save to Profile"))).clicked()
+            && let Some((stem, resin)) = current
+        {
+            let updated = Resin::from_current(resin, &app.project.slice_config, &app.config.sliced);
+            if resins::save(&app.config_dir, stem, &updated).is_ok() {
+                reload(ui);
+            }
+        }
+        ui.separator();
+        if ui.button(tr!("New Profile…")).clicked() {
+            new_profile(app, current.map(|(_, r)| r.clone()));
+        }
+        if ui.button(tr!("Open Folder")).clicked() {
+            let _ = open::that(resins::resin_dir(&app.config_dir));
+        }
+        if ui.button(tr!("Reload")).clicked() {
+            reload(ui);
+        }
     });
 }
 
 /// Auswahlknopf mit aufklappender Liste und Suchfeld (alle Suchwörter müssen vorkommen).
 fn picker(app: &mut App, ui: &mut Ui, all: &Resins, selected: Option<&str>, label: Option<&str>) {
     let text = format!("{}  {}", label.unwrap_or(tr!("No profile")), egui_phosphor::regular::CARET_DOWN);
-    let resp = ui.add(egui::Button::new(RichText::new(text).size(13.0)).min_size(egui::vec2(240.0, 24.0)));
+    let resp = ui.add(egui::Button::new(RichText::new(text).size(13.0)).min_size(egui::vec2(200.0, 24.0)));
     let search_id = Id::new("mslicer_ai_resin_search");
     egui::Popup::menu(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -161,44 +183,32 @@ fn density_price(app: &mut App, ui: &mut Ui) {
         });
 }
 
-fn button(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).size(12.5)).min_size(egui::vec2(0.0, 22.0)))
-}
-
-fn actions(app: &mut App, ui: &mut Ui, base: Option<Resin>) {
-    if button(ui, tr!("New Profile…")).clicked() {
-        let base = base.unwrap_or_else(|| toml::from_str(resins::PLACEHOLDER).unwrap());
-        let mut name = String::new();
-        Popup::new(tr!("New Resin Profile"), move |app, ui| {
-            ui.label(tr!("Name of the resin (e.g. brand, colour, version):"));
-            ui.add(TextEdit::singleline(&mut name).desired_width(260.0));
-            let mut close = false;
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(tr!("Save"))).clicked() {
-                    let mut r = Resin::from_current(&base, &app.project.slice_config, &app.config.sliced);
-                    r.name = name.trim().to_owned();
-                    r.source = tr!("Own values, saved from mslicer").to_owned();
-                    r.calibrated = false;
-                    let stem = resins::slug(&r.name);
-                    if resins::save(&app.config_dir, &stem, &r).is_ok() {
-                        app.project.resin = Some(stem.clone());
-                        app.config.ui.resin = Some(stem);
-                        ui.ctx().data_mut(|d| d.remove::<Resins>(Id::new(CACHE)));
-                    }
-                    close = true;
+fn new_profile(app: &mut App, base: Option<Resin>) {
+    let base = base.unwrap_or_else(|| toml::from_str(resins::PLACEHOLDER).unwrap());
+    let mut name = String::new();
+    Popup::new(tr!("New Resin Profile"), move |app, ui| {
+        ui.label(tr!("Name of the resin (e.g. brand, colour, version):"));
+        ui.add(TextEdit::singleline(&mut name).desired_width(260.0));
+        let mut close = false;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(tr!("Save"))).clicked() {
+                let mut r = Resin::from_current(&base, &app.project.slice_config, &app.config.sliced);
+                r.name = name.trim().to_owned();
+                r.source = tr!("Own values, saved from mslicer").to_owned();
+                r.calibrated = false;
+                let stem = resins::slug(&r.name);
+                if resins::save(&app.config_dir, &stem, &r).is_ok() {
+                    app.project.resin = Some(stem.clone());
+                    app.config.ui.resin = Some(stem);
+                    ui.ctx().data_mut(|d| d.remove::<Resins>(Id::new(CACHE)));
                 }
-                close |= ui.button(tr!("Cancel")).clicked();
-            });
-            close
-        })
-        .open(&mut app.popup);
-    }
-    if button(ui, tr!("Folder")).on_hover_text(tr!("Open Folder")).clicked() {
-        let _ = open::that(resins::resin_dir(&app.config_dir));
-    }
-    if button(ui, tr!("Reload")).clicked() {
-        reload(ui);
-    }
+                close = true;
+            }
+            close |= ui.button(tr!("Cancel")).clicked();
+        });
+        close
+    })
+    .open(&mut app.popup);
 }
 
 /// Meldet Drucker + Harz an den mslicer-ai MCP-Server (nur bei Änderung).

@@ -64,7 +64,7 @@ impl RibbonTab {
 }
 
 const ASSISTANT_HINT: &str =
-    "Triggered by the assistant (Claude with mslicer-ai). Not yet available from this window.";
+    "Triggered in the chat with Claude, e.g. “check the supports”. The result appears in the card on the right.";
 const SELECT_ONE_HINT: &str = "Select exactly one model first.";
 
 const TAB_ID: &str = "mslicer_ai_ribbon_tab";
@@ -165,17 +165,6 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
         });
         ui.vertical(|ui| {
             flyout_button(ui, icon!("note"), tr!("Notes…"), Flyout::Notes);
-        });
-    });
-
-    group(ui, tr!("Selection"), |ui| {
-        ui.vertical(|ui| {
-            small(ui, icon!("iso"), tr!("Select Models"), "", !app.project.models.is_empty())
-                .clicked()
-                .then(|| run(app, ctx, shortcuts::SELECT_ALL_SHORTCUT));
-            small(ui, icon!("reset"), tr!("Deselect"), "", app.state.selected.has_any())
-                .clicked()
-                .then(|| run(app, ctx, shortcuts::SELECT_NONE_SHORTCUT));
         });
     });
 
@@ -285,26 +274,32 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    group(ui, tr!("Visible Faces"), |ui| {
+        ui.vertical(|ui| {
+            small(ui, icon!("face"), tr!("Set"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
+            small(ui, icon!("reset"), tr!("Reset"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
+        });
+    });
+
     group(ui, tr!("Analysis"), |ui| {
-        let on = app.config.render.overhangs.0;
-        large(ui, icon!("overhang"), tr!("Show Overhangs"), true, on)
+        let state = sliced::islands_state(app);
+        let label = if state == Some(true) { tr!("Islands Detected") } else { tr!("Detect Islands") };
+        large(ui, icon!("island"), label, state == Some(false), state == Some(true))
+            .on_hover_text(tr(sliced::DETECT_ISLANDS_TIP))
+            .on_disabled_hover_text(tr!("Island detection runs on the sliced result. Slice first."))
             .clicked()
-            .then(|| app.config.render.overhangs.0 = !on);
+            .then(|| {
+                sliced::detect_islands(app);
+                app.panels.focus_tab(Tab::Sliced);
+            });
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr!("Max. angle")).size(12.0).weak());
-                ui.add(egui::DragValue::new(&mut app.config.render.overhangs.1).range(0.0..=90.0).suffix("°"));
+                overhang_toggle(app, ui);
+                ui.add(egui::DragValue::new(&mut app.config.render.overhangs.1).range(0.0..=90.0).suffix("°"))
+                    .on_hover_text(tr!("Max. angle"));
             });
-            let state = sliced::islands_state(app);
-            let label = if state == Some(true) { tr!("Islands Detected") } else { tr!("Detect Islands") };
-            small(ui, icon!("island"), label, "", state == Some(false))
-                .on_hover_text(tr(sliced::DETECT_ISLANDS_TIP))
-                .on_disabled_hover_text(tr!("Island detection runs on the sliced result. Slice first."))
-                .clicked()
-                .then(|| {
-                    sliced::detect_islands(app);
-                    app.panels.focus_tab(Tab::Sliced);
-                });
+            small(ui, icon!("suction"), tr!("Suction Cups"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
+            small(ui, icon!("trap"), tr!("Resin Traps"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
         });
     });
 
@@ -342,6 +337,7 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
                     ui.ctx().data_mut(|d| d.insert_temp(pending_id, id));
                 }
             });
+        large(ui, icon!("islands"), tr!("Support Islands"), false, false).on_disabled_hover_text(tr(ASSISTANT_HINT));
     });
 
     group(ui, tr!("Manual"), |ui| {
@@ -351,6 +347,7 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
             .then(|| app.state.tool = if active { Tool::Select } else { Tool::Support });
         let any = app.state.selected_supports.count() > 0;
         ui.vertical(|ui| {
+            small(ui, icon!("move"), tr!("Move"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
             small(ui, icon!("del"), tr!("Delete Selected"), "", any)
                 .on_disabled_hover_text(tr!("Select supports in the 3D view first."))
                 .clicked()
@@ -433,6 +430,11 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
     group(ui, tr!("Check"), |ui| {
         large(ui, icon!("check"), tr!("Check Islands"), false, false)
             .on_disabled_hover_text(tr(ASSISTANT_HINT));
+        ui.vertical(|ui| {
+            overhang_toggle(app, ui);
+            small(ui, icon!("suction"), tr!("Suction Cups"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
+            small(ui, icon!("cavity"), tr!("Cavities"), "", false).on_disabled_hover_text(tr(ASSISTANT_HINT));
+        });
     });
 
     assistant(ui, icon!("claude"), tr!("Review Supports"));
@@ -898,6 +900,14 @@ fn run(app: &mut App, ctx: &Context, s: Shortcut) {
     (s.callback)(app, ctx);
 }
 
+/// Überhänge in der 3D-Ansicht einfärben (Ausrichten › Analyse und Stützen › Prüfen).
+fn overhang_toggle(app: &mut App, ui: &mut Ui) {
+    let on = app.config.render.overhangs.0;
+    if toggle_small(ui, icon!("overhang"), tr!("Overhangs"), on) {
+        app.config.render.overhangs.0 = !on;
+    }
+}
+
 fn single_model(app: &App) -> Option<usize> {
     let id = app.state.selected.single_model()?;
     app.project.models.iter().position(|m| m.id == id)
@@ -961,19 +971,24 @@ pub fn assistant_icon() -> ImageSource<'static> {
 /// Hauptaktion (blau gefüllt), z. B. Slicen.
 fn primary(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool) -> Response {
     let size = vec2(button_width(ui, label), 72.0);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let fill = if !enabled {
-        ACCENT.gamma_multiply(0.25)
-    } else if resp.hovered() {
-        ACCENT.gamma_multiply(1.15)
+    let (rect, resp) = allocate_button(ui, size, enabled);
+    let visuals = ui.visuals().clone();
+    let radius = CornerRadius::same(4);
+    if enabled {
+        let fill = if resp.hovered() { ACCENT.gamma_multiply(1.15) } else { ACCENT };
+        ui.painter().rect_filled(rect, radius, fill);
     } else {
-        ACCENT
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
+        // deaktiviert: grau statt blassblau, damit es nicht aktiv wirkt
+        ui.painter().rect_filled(rect, radius, visuals.widgets.inactive.weak_bg_fill);
+        ui.painter().rect_stroke(rect, radius, visuals.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+    }
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 22.0), Vec2::splat(30.0));
-    Image::new(icon).fit_to_exact_size(Vec2::splat(30.0)).paint_at(ui, icon_rect);
-    let color = if enabled { Color32::WHITE } else { Color32::from_white_alpha(140) };
+    let mut img = Image::new(icon).fit_to_exact_size(Vec2::splat(30.0));
+    if !enabled {
+        img = img.tint(Color32::from_white_alpha(90));
+    }
+    img.paint_at(ui, icon_rect);
+    let color = if enabled { Color32::WHITE } else { visuals.weak_text_color() };
     let mut job = LayoutJob::simple(label.to_owned(), FontId::proportional(12.0), color, size.x - 6.0);
     job.halign = Align::Center;
     let galley = ui.painter().layout_job(job);
@@ -1032,8 +1047,7 @@ fn assistant(ui: &mut Ui, icon: ImageSource<'static>, label: &str) {
 /// Große Schaltfläche: Symbol 30 px, Beschriftung darunter (bis zwei Zeilen).
 fn large(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool, selected: bool) -> Response {
     let size = vec2(button_width(ui, label), 72.0);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let (rect, resp) = allocate_button(ui, size, enabled);
     let visuals = ui.visuals().clone();
     let p = ui.painter();
     let radius = CornerRadius::same(4);
@@ -1055,6 +1069,16 @@ fn large(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool, se
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(pos2(rect.center().x, rect.top() + 41.0), galley, color);
     resp
+}
+
+/// Platz für eine große Schaltfläche. Deaktiviert wird in einem gesperrten Bereich reserviert,
+/// damit die Antwort als deaktiviert gilt und `on_disabled_hover_text` greift.
+fn allocate_button(ui: &mut Ui, size: Vec2, enabled: bool) -> (Rect, Response) {
+    if enabled {
+        ui.allocate_exact_size(size, Sense::click())
+    } else {
+        ui.add_enabled_ui(false, |ui| ui.allocate_exact_size(size, Sense::hover())).inner
+    }
 }
 
 /// Breite einer großen Schaltfläche: mindestens 80 px, sonst so breit, dass kein Wort bricht.
