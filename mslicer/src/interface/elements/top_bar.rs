@@ -73,7 +73,7 @@ pub fn ui(app: &mut App, ctx: &Context) {
 /// Blauer Knopf „Slicen ⌘R“; ohne Modell oder während des Slicens grau und gesperrt.
 fn slice_button(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let enabled = !app.is_slicing() && !app.project.models.is_empty();
-    let key = ctx.format_shortcut(&app.config.keybinds.get(shortcuts::SLICE_SHORTCUT.keybind));
+    let key = short_shortcut(ctx, &app.config.keybinds.get(shortcuts::SLICE_SHORTCUT.keybind));
     let (text, weak) = if enabled {
         (Color32::WHITE, Color32::from_white_alpha(200))
     } else {
@@ -94,6 +94,17 @@ fn slice_button(app: &mut App, ui: &mut Ui, ctx: &Context) {
     };
     if response.clicked() {
         app.slice();
+    }
+}
+
+/// Kürzel wie im Menüband: auf macOS „⌘R“ statt „Cmd+R“, sonst „Ctrl+R“.
+/// egui nimmt die Symbole nur, wenn die Schrift ⌘ ⌥ ⇧ ⌃ alle enthält; vorhanden ist nur ⌘.
+fn short_shortcut(ctx: &Context, shortcut: &egui::KeyboardShortcut) -> String {
+    let m = shortcut.modifiers;
+    if ctx.os().is_mac() && (m.command || m.mac_cmd) && !(m.ctrl || m.shift || m.alt) {
+        format!("⌘{}", shortcut.logical_key.symbol_or_name())
+    } else {
+        ctx.format_shortcut(shortcut)
     }
 }
 

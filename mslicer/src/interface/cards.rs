@@ -216,7 +216,7 @@ fn assistant(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &
                     star(ui, rect.left_center() + vec2(19.0, 0.0), 7.0, ASSIST_YELLOW);
                     let p = ui.painter();
                     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, tr!("Assistant").to_uppercase(), FontId::proportional(11.0), st.title);
-                    let arrow = if collapsed { "▸" } else { "▾" };
+                    let arrow = if collapsed { egui_phosphor::regular::CARET_RIGHT } else { egui_phosphor::regular::CARET_DOWN };
                     p.text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, format!("{}  {arrow}", tab_name(tab)), FontId::proportional(11.0), st.weak);
                     toggle = head.on_hover_cursor(CursorIcon::PointingHand).clicked();
                     if collapsed {
@@ -529,7 +529,7 @@ fn collection_row(app: &mut App, ui: &mut Ui, st: &Style, c: usize, count: usize
     if resp.hovered() {
         ui.painter().rect_filled(rect, 0.0, st.head_bg.gamma_multiply(0.6));
     }
-    let arrow = if coll.collapsed { "▸" } else { "▾" };
+    let arrow = if coll.collapsed { egui_phosphor::regular::CARET_RIGHT } else { egui_phosphor::regular::CARET_DOWN };
     let p = ui.painter();
     p.text(rect.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, format!("{arrow} {}", coll.name), egui::FontId::proportional(12.5), st.value);
     p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, count.to_string(), egui::FontId::proportional(12.0), st.weak);

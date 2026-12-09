@@ -513,14 +513,6 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
                 ui.label(RichText::new(tr!("Anti Aliasing")).size(12.5));
                 slice_config::anti_alias_field(app, ui);
             });
-            small(ui, icon!("remap"), tr!("Exposure Curve"), "", true)
-                .on_hover_text(tr!("Maps grayscale values of anti-aliased edges to the exposure."))
-                .clicked()
-                .then(|| {
-                    Popup::new(tr!("Exposure Curve"), slice_config::exposure_curve)
-                        .close_button(true)
-                        .open(&mut app.popup)
-                });
             variable_layer_height_toggle(app, ui);
             flyout_button(ui, icon!("fix"), tr!("Advanced…"), Flyout::SliceAdvanced);
         });

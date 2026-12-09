@@ -5,7 +5,10 @@ use egui::{Context, Id, ScrollArea, Ui, Window};
 
 use crate::{
     core::App,
-    interface::panels::{notes, slice_config, supports},
+    interface::{
+        panels::{notes, slice_config, supports},
+        popup::Popup,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,6 +66,17 @@ fn slice_advanced(app: &mut App, ui: &mut Ui) {
         ui.end_row();
         ui.label(tr!("Slice Mode"));
         slice_config::mode_combo(app, ui);
+        ui.end_row();
+        ui.label(tr!("Exposure Curve"));
+        let open = ui
+            .button(tr!("Edit…"))
+            .on_hover_text(tr!("Maps grayscale values of anti-aliased edges to the exposure."))
+            .clicked();
+        if open {
+            Popup::new(tr!("Exposure Curve"), slice_config::exposure_curve)
+                .close_button(true)
+                .open(&mut app.popup);
+        }
         ui.end_row();
     });
 
