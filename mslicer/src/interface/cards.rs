@@ -125,6 +125,9 @@ fn card(ctx: &Context, id: &str, pos: Pos2, width: f32, max_height: f32, st: &St
         .order(Order::Middle)
         .constrain(false)
         .show(ctx, |ui| {
+            // Eine Area begrenzt ihren Inhalt sonst auf die Größe des vorigen Frames – die Karte
+            // könnte dann nie wachsen (z. B. beim Reiterwechsel).
+            ui.set_max_size(vec2(width + 2.0, max_height.max(80.0) + 48.0));
             Frame::new()
                 .fill(st.fill)
                 .stroke(Stroke::new(1.0_f32, st.line))
@@ -238,7 +241,8 @@ fn focus_model(app: &App) -> Option<usize> {
     if let Some(id) = app.state.selected.single_model() {
         return app.project.models.iter().position(|m| m.id == id);
     }
-    (app.project.models.len() == 1).then_some(0)
+    // nichts oder mehrere gewählt: erstes Modell (wie im Entwurf stehen die Kennzahlen immer da)
+    (!app.project.models.is_empty()).then_some(0)
 }
 
 // ---------------------------------------------------------------- links: Objekte
