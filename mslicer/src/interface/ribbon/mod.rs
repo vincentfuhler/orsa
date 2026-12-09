@@ -7,8 +7,8 @@
 
 use egui::{
     Align, Align2, Button, Color32, ComboBox, Context, CornerRadius, FontId, Frame, Id, Image,
-    ImageSource, Margin, Rect, Response, RichText, Sense, Stroke, TopBottomPanel, Ui, Vec2, Widget,
-    load::Bytes, pos2, text::LayoutJob, vec2,
+    ImageSource, Margin, Rect, Response, RichText, Sense, Stroke, Theme, TopBottomPanel, Ui, Vec2,
+    Widget, load::Bytes, pos2, text::LayoutJob, vec2,
 };
 use slicer::geometry::bounds::Bounds3D;
 
@@ -26,13 +26,79 @@ use crate::{
     interface::{elements::top_bar::collect_instances, panels::sliced::save_file},
 };
 
+/// Menüband-Symbol; die Bildquelle wird erst beim Zeichnen passend zum Theme gewählt
+/// (`Icon::source`), deshalb nehmen die Helfer `Icon` statt `ImageSource`.
 macro_rules! icon {
     ($name:literal) => {
-        ImageSource::Bytes {
-            uri: concat!("bytes://ribbon/", $name, ".svg").into(),
-            bytes: Bytes::Static(include_bytes!(concat!("icons/", $name, ".svg"))),
+        Icon {
+            uri: concat!("bytes://ribbon/", $name, ".svg"),
+            light_uri: concat!("bytes://ribbon/light/", $name, ".svg"),
+            svg: include_bytes!(concat!("icons/", $name, ".svg")),
         }
     };
+}
+
+/// Ein SVG aus `icons/`. Die Dateien sind für dunklen Grund gezeichnet; im hellen Modus wird
+/// beim ersten Gebrauch eine umgefärbte Variante erzeugt und unter eigener URI gecacht.
+#[derive(Clone, Copy)]
+pub struct Icon {
+    uri: &'static str,
+    light_uri: &'static str,
+    svg: &'static [u8],
+}
+
+impl Icon {
+    pub fn source(self, theme: Theme) -> ImageSource<'static> {
+        match theme {
+            Theme::Dark => ImageSource::Bytes { uri: self.uri.into(), bytes: Bytes::Static(self.svg) },
+            Theme::Light => ImageSource::Bytes { uri: self.light_uri.into(), bytes: Bytes::Static(light_svg(self)) },
+        }
+    }
+
+    /// Bildquelle passend zum Theme von `ui`.
+    pub fn for_ui(self, ui: &Ui) -> ImageSource<'static> {
+        self.source(if ui.visuals().dark_mode { Theme::Dark } else { Theme::Light })
+    }
+}
+
+/// Helle Grautöne (Linien, Flächen für dunklen Grund) → dunkle für hellen Grund. Die dunkle
+/// Plattform-Fläche wird dafür hell, damit sie sich wie im dunklen Modus vom Umriss abhebt.
+/// Akzentfarben (Blau, Gelb, Rot, Grün, Orange) bleiben unverändert.
+const LIGHT_RECOLOR: [(&str, &str); 6] = [
+    ("e8ecf2", "2a3138"),
+    ("dfe6ef", "2a3138"),
+    ("d0d0d0", "2a3138"),
+    ("9aa4b2", "4a525e"),
+    ("8b95a3", "4a525e"),
+    ("4a525e", "c3cad4"),
+];
+
+/// Ersetzt `#rrggbb` gemäß `LIGHT_RECOLOR` in einem Durchgang (keine Ketten-Ersetzung).
+fn recolor_light(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(i) = rest.find('#') {
+        out.push_str(&rest[..=i]);
+        rest = &rest[i + 1..];
+        let hex = rest.get(..6).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+        let mapped = hex.and_then(|h| LIGHT_RECOLOR.iter().find(|(from, _)| from.eq_ignore_ascii_case(h)));
+        if let Some((_, to)) = mapped {
+            out.push_str(to);
+            rest = &rest[6..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn light_svg(icon: Icon) -> &'static [u8] {
+    use std::{collections::HashMap, sync::{Mutex, OnceLock}};
+    static CACHE: OnceLock<Mutex<HashMap<&'static str, &'static [u8]>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    cache.entry(icon.light_uri).or_insert_with(|| {
+        let svg = String::from_utf8_lossy(icon.svg);
+        Box::leak(recolor_light(&svg).into_bytes().into_boxed_slice())
+    })
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -78,7 +144,7 @@ pub fn set_active_tab(ctx: &Context, tab: RibbonTab) {
     ctx.data_mut(|d| d.insert_temp(Id::new(TAB_ID), tab));
 }
 
-fn flyout_button(ui: &mut Ui, icon: ImageSource<'static>, label: &str, flyout: Flyout) {
+fn flyout_button(ui: &mut Ui, icon: Icon, label: &str, flyout: Flyout) {
     let open = flyouts::is_open(ui.ctx(), flyout);
     toggle_small(ui, icon, label, open).then(|| flyouts::toggle(ui.ctx(), flyout));
 }
@@ -509,7 +575,7 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.horizontal(|ui| {
-                ui.add(Image::new(icon!("aa")).fit_to_exact_size(Vec2::splat(16.0)));
+                ui.add(Image::new(icon!("aa").for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0)));
                 ui.label(RichText::new(tr!("Anti Aliasing")).size(12.5));
                 slice_config::anti_alias_field(app, ui);
             });
@@ -856,7 +922,7 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
                 .clicked()
                 .then(|| app.config.ui.theme = if dark { egui::Theme::Light } else { egui::Theme::Dark });
             ui.horizontal(|ui| {
-                ui.add(Image::new(icon!("lang")).fit_to_exact_size(Vec2::splat(16.0)));
+                ui.add(Image::new(icon!("lang").for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0)));
                 ComboBox::from_id_salt("ribbon_language")
                     .width(100.0)
                     .selected_text(app.config.ui.language.native_name())
@@ -935,21 +1001,21 @@ pub(crate) fn open_tool(app: &mut App, name: &'static str, interface: fn(&mut Po
 
 // ---------------------------------------------------------------- Bausteine
 
-pub fn logo() -> ImageSource<'static> {
-    icon!("logo")
+pub fn logo(ui: &Ui) -> ImageSource<'static> {
+    icon!("logo").for_ui(ui)
 }
-pub fn undo() -> ImageSource<'static> {
-    icon!("undo")
+pub fn undo(ui: &Ui) -> ImageSource<'static> {
+    icon!("undo").for_ui(ui)
 }
-pub fn redo() -> ImageSource<'static> {
-    icon!("redo")
+pub fn redo(ui: &Ui) -> ImageSource<'static> {
+    icon!("redo").for_ui(ui)
 }
-pub fn assistant_icon() -> ImageSource<'static> {
-    icon!("claude")
+pub fn assistant_icon(ui: &Ui) -> ImageSource<'static> {
+    icon!("claude").for_ui(ui)
 }
 
 /// Hauptaktion (blau gefüllt), z. B. Slicen.
-fn primary(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool) -> Response {
+fn primary(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
     let size = vec2(button_width(ui, label), 72.0);
     let (rect, resp) = allocate_button(ui, size, enabled);
     let visuals = ui.visuals().clone();
@@ -963,7 +1029,7 @@ fn primary(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool) 
         ui.painter().rect_stroke(rect, radius, visuals.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
     }
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 22.0), Vec2::splat(30.0));
-    let mut img = Image::new(icon).fit_to_exact_size(Vec2::splat(30.0));
+    let mut img = Image::new(icon.for_ui(ui)).fit_to_exact_size(Vec2::splat(30.0));
     if !enabled {
         img = img.tint(Color32::from_white_alpha(90));
     }
@@ -1028,13 +1094,13 @@ fn group(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
 /// Eintrag der Gruppe „Assistent“: Beschriftung und Beispielsatz für den Chat (`{model}` wird
 /// durch den Namen des gewählten bzw. ersten Modells ersetzt).
 struct Prompt {
-    icon: ImageSource<'static>,
+    icon: Icon,
     label: &'static str,
     sentence: &'static str,
 }
 
 impl Prompt {
-    fn new(icon: ImageSource<'static>, label: &'static str, sentence: &'static str) -> Self {
+    fn new(icon: Icon, label: &'static str, sentence: &'static str) -> Self {
         Self { icon, label, sentence }
     }
 
@@ -1058,7 +1124,7 @@ fn assistant(app: &App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
     let model = cards::focus_model(app).map(|i| app.project.models[i].name.clone());
     let model = model.as_deref();
     group(ui, tr!("Assistant"), |ui| {
-        let r = large(ui, main.icon.clone(), main.label, model.is_some(), false);
+        let r = large(ui, main.icon, main.label, model.is_some(), false);
         prompt_response(ui, r, &main, model);
         if more.is_empty() {
             return;
@@ -1066,7 +1132,7 @@ fn assistant(app: &App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
         ui.vertical(|ui| {
             let shown = if more.len() > ASSIST_ROWS { ASSIST_ROWS - 1 } else { more.len() };
             for p in &more[..shown] {
-                let r = small(ui, p.icon.clone(), p.label, "", model.is_some());
+                let r = small(ui, p.icon, p.label, "", model.is_some());
                 prompt_response(ui, r, p, model);
             }
             let rest = &more[shown..];
@@ -1079,7 +1145,7 @@ fn assistant(app: &App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
             let mut copied = None;
             egui::Popup::menu(&resp).show(|ui| {
                 for p in rest {
-                    let image = Image::new(p.icon.clone()).fit_to_exact_size(Vec2::splat(16.0));
+                    let image = Image::new(p.icon.for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0));
                     let text = p.text(model);
                     if ui.add(Button::image_and_text(image, RichText::new(p.label).size(12.5))).on_hover_text(&text).clicked() {
                         copied = Some(text);
@@ -1241,7 +1307,7 @@ impl StepFacts {
 }
 
 /// Große Schaltfläche: Symbol 30 px, Beschriftung darunter (bis zwei Zeilen).
-fn large(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool, selected: bool) -> Response {
+fn large(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bool) -> Response {
     let size = vec2(button_width(ui, label), 72.0);
     let (rect, resp) = allocate_button(ui, size, enabled);
     let visuals = ui.visuals().clone();
@@ -1254,7 +1320,7 @@ fn large(ui: &mut Ui, icon: ImageSource<'static>, label: &str, enabled: bool, se
         p.rect_filled(rect, radius, visuals.widgets.hovered.weak_bg_fill);
     }
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 22.0), Vec2::splat(30.0));
-    let mut img = Image::new(icon).fit_to_exact_size(Vec2::splat(30.0));
+    let mut img = Image::new(icon.for_ui(ui)).fit_to_exact_size(Vec2::splat(30.0));
     if !enabled {
         img = img.tint(Color32::from_white_alpha(110));
     }
@@ -1288,8 +1354,8 @@ fn button_width(ui: &Ui, label: &str) -> f32 {
 }
 
 /// Kleine Zeile: Symbol 16 px, Text, optional Tastenkürzel.
-fn small(ui: &mut Ui, icon: ImageSource<'static>, label: &str, key: &str, enabled: bool) -> Response {
-    let image = Image::new(icon).fit_to_exact_size(Vec2::splat(16.0));
+fn small(ui: &mut Ui, icon: Icon, label: &str, key: &str, enabled: bool) -> Response {
+    let image = Image::new(icon.for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0));
     let mut button = Button::image_and_text(image, RichText::new(label).size(12.5)).frame_when_inactive(false);
     if !key.is_empty() {
         button = button.shortcut_text(RichText::new(key).size(11.5));
@@ -1297,8 +1363,8 @@ fn small(ui: &mut Ui, icon: ImageSource<'static>, label: &str, key: &str, enable
     ui.add_enabled(enabled, button)
 }
 
-fn toggle_small(ui: &mut Ui, icon: ImageSource<'static>, label: &str, on: bool) -> bool {
-    let image = Image::new(icon).fit_to_exact_size(Vec2::splat(16.0));
+fn toggle_small(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> bool {
+    let image = Image::new(icon.for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0));
     ui.add(Button::image_and_text(image, RichText::new(label).size(12.5)).selected(on).frame_when_inactive(on))
         .clicked()
 }
@@ -1345,5 +1411,20 @@ mod tests {
     fn prompt_fills_model_name() {
         let p = Prompt::new(icon!("claude"), "Check Hold", "Check the hold of the supports of {model}");
         assert_eq!(p.text("island_hook.stl"), "Check the hold of the supports of island_hook.stl");
+    }
+
+    #[test]
+    fn light_icons_recolored() {
+        let svg = r##"<path fill="#E8ECF2" stroke="#9aa4b2"/><path fill="#4a525e" stroke="#5b9bf0"/>"##;
+        assert_eq!(
+            recolor_light(svg),
+            r##"<path fill="#2a3138" stroke="#4a525e"/><path fill="#c3cad4" stroke="#5b9bf0"/>"##
+        );
+        let icon = icon!("plate");
+        let ImageSource::Bytes { uri, bytes } = icon.source(Theme::Light) else { panic!() };
+        assert_eq!(uri, "bytes://ribbon/light/plate.svg");
+        let light = std::str::from_utf8(bytes.as_ref()).unwrap();
+        assert!(!light.contains("#9aa4b2") && light.contains("#9fb6d8"));
+        assert!(std::ptr::eq(light_svg(icon), light_svg(icon)), "gecacht");
     }
 }

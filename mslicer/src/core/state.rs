@@ -55,6 +55,11 @@ pub struct UiState {
     pub preview_offset: Vector2<f32>,
     pub preview_scale: f32,
     pub layer_count: (usize, u8),
+    /// mslicer-ai: Assistent-Bereich in der Schichtansicht eingeklappt – gilt nur bis zum
+    /// Verlassen der Schichtansicht (`None` außerhalb; die 3D-Einstellung bleibt unberührt).
+    pub layers_assistant_collapsed: Option<bool>,
+    /// mslicer-ai: zuletzt gesehener Vorschlag des Assistenten (Zähler, Schichtansicht)
+    pub layers_tip_serial: u64,
 
     pub preview_mode: PreviewMode,
     pub last_preview_interact: Option<Instant>,

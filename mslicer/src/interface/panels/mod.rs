@@ -101,18 +101,14 @@ fn scene_switch(app: &mut App, ctx: &Context, rect: Rect, result: bool) {
             Frame::popup(ui.style()).inner_margin(2.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    // gewähltes Segment: weiße, kräftige Schrift auf blauem Grund
-                    let text = |on: bool, s: &str| {
-                        let t = egui::RichText::new(s);
-                        if on { t.strong().color(egui::Color32::WHITE) } else { t }
-                    };
+                    // gewähltes Segment: Farben zentral aus theme.rs (visuals.selection)
                     let model = current == Scene::Model;
-                    ui.selectable_label(model, text(model, "3D"))
+                    ui.selectable_label(model, "3D")
                         .clicked()
                         .then(|| app.panels.scene = Scene::Model);
                     ui.add_enabled_ui(result, |ui| {
                         let layers = current == Scene::Layers;
-                        ui.selectable_label(layers, text(layers, tr!("Layers")))
+                        ui.selectable_label(layers, tr!("Layers"))
                             .on_disabled_hover_text(tr!("Slice first to see the layers."))
                             .clicked()
                             .then(|| app.panels.scene = Scene::Layers);

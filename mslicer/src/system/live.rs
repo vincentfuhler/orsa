@@ -239,6 +239,10 @@ pub struct Live {
     supports: Option<usize>,
     cards: std::collections::HashMap<String, Card>,
     tips: std::collections::HashMap<String, Tip>,
+    /// Zähler neuer Vorschläge (Schichtansicht klappt den Assistent-Bereich dann auf)
+    tip_serial: u64,
+    /// Reiter des letzten neuen Vorschlags
+    tip_tab: String,
 }
 
 impl Live {
@@ -278,6 +282,8 @@ impl Live {
             supports: None,
             cards: Default::default(),
             tips: Default::default(),
+            tip_serial: 0,
+            tip_tab: String::new(),
         })
     }
 
@@ -302,6 +308,11 @@ impl Live {
     /// Vorschlag des Assistenten für einen Reiter, falls vorhanden.
     pub fn tip(&self, tab: &str) -> Option<&Tip> {
         self.tips.get(tab)
+    }
+
+    /// Zähler, der mit jedem neuen Vorschlag steigt, und der Reiter dieses Vorschlags.
+    pub fn last_tip(&self) -> (u64, &str) {
+        (self.tip_serial, &self.tip_tab)
     }
 
     /// Ergebnis-Karte des Assistenten für einen Reiter – nur solange dessen Modelle noch in der
@@ -445,11 +456,13 @@ pub fn process(app: &mut App, _ctx: &Context) {
             }
             Message::Status(text, level) => app.live.as_mut().unwrap().push_log_level(text, level),
             Message::Tip(tab, tip) => {
-                let tips = &mut app.live.as_mut().unwrap().tips;
+                let live = app.live.as_mut().unwrap();
                 if tip.title.is_empty() && tip.text.is_empty() {
-                    tips.remove(&tab);
+                    live.tips.remove(&tab);
                 } else {
-                    tips.insert(tab, tip);
+                    live.tip_serial += 1;
+                    live.tip_tab = tab.clone();
+                    live.tips.insert(tab, tip);
                 }
             }
             Message::Card(tab, card) => {

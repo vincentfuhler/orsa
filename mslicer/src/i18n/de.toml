@@ -533,3 +533,6 @@
 "Slice result loaded:" = "Slice-Ergebnis geladen:"
 "Scene updated" = "Szene aktualisiert"
 "objects" = "Objekte"
+"Click to enter a layer number, drag to scroll. Keys: Up/Down, Page Up/Down, Home/End." = "Klicken, um eine Schichtnummer einzugeben, ziehen zum Blättern. Tasten: Pfeil hoch/runter, Bild hoch/runter, Pos1/Ende."
+"Drag or scroll to change the layer" = "Ziehen oder Mausrad zum Blättern durch die Schichten"
+"Details" = "Details"

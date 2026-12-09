@@ -12,7 +12,7 @@ use common::{misc::separate_thousands, units::Centimeter};
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, DragValue, FontId,
     Frame, Id, Label, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
-    Stroke, TextEdit, Theme, Ui, Widget, pos2, text::CCursorRange, vec2,
+    Stroke, TextEdit, Theme, Ui, Widget, pos2, text::{CCursorRange, LayoutJob}, vec2,
 };
 use egui_phosphor::regular::{CUBE_TRANSPARENT, EYE_SLASH, TRASH_SIMPLE};
 
@@ -46,6 +46,8 @@ pub(crate) const SLICED_BAR: f32 = 34.0;
 /// Platz rechts für die Ergebnis-Karte samt Abständen (Fenster „Schicht-Details“ steht links daneben)
 pub(crate) const RIGHT_CARD_SPACE: f32 = MARGIN + RIGHT_WIDTH + 2.0 + GAP;
 const LOG_SHOWN: usize = 5;
+/// Zeilen je Protokolleintrag im Assistent-Bereich (danach „…“)
+const LOG_ROWS: usize = 2;
 const ASSIST_YELLOW: Color32 = Color32::from_rgb(0xe7, 0xaf, 0x00);
 const PRINT_TARGET: &str = "mslicer_ai_print_target";
 
@@ -87,7 +89,7 @@ fn style(theme: Theme) -> Style {
             title: Color32::from_rgb(60, 66, 76),
             label: Color32::from_rgb(80, 88, 100),
             value: Color32::from_rgb(15, 18, 24),
-            weak: Color32::from_rgb(110, 118, 130),
+            weak: Color32::from_rgb(92, 100, 112), // wie theme LIGHT.text_weak: ≥ 4,5 : 1 gegen fill/head_bg/inset
             warn: Color32::from_rgb(176, 120, 0),
             ok: Color32::from_rgb(46, 125, 50),
             active_bg: Color32::from_rgb(236, 241, 248),
@@ -124,26 +126,64 @@ pub(crate) fn deg3(r: [f32; 3]) -> String {
     r.map(|x| format!("{:.0}°", x.round() + 0.0).replace('-', "−")).join(" / ")
 }
 
-/// Pro Frame aus der 3D-Ansicht: Tastenkürzel für Modelle, die Karten und der Assistent-Bereich.
-/// `gizmo` ist nur in der 3D-Ansicht gesetzt (sonst Schichtansicht mit Leiste am unteren Rand).
+/// Pro Frame aus der Szene: Tastenkürzel für Modelle, die Karten und der Assistent-Bereich.
+/// `gizmo` ist nur in der 3D-Ansicht gesetzt; ohne ist es die Schichtansicht (Leiste am unteren
+/// Rand, Schichtregler rechts): dort keine Objekte-Karte, Ergebnis kompakt und der
+/// Assistent-Bereich vorübergehend eingeklappt.
 pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
     keybinds(app, ctx);
     let tab = ribbon::active_tab(ctx);
     let st = style(app.config.ui.theme);
-    let bottom = MARGIN + if gizmo { 0.0 } else { SLICED_BAR };
+    let layers = !gizmo;
+    let bottom = MARGIN + if layers { SLICED_BAR } else { 0.0 };
+    let collapsed = assistant_collapsed(app, tab, layers);
     // zuerst der Assistent-Bereich: seine Höhe begrenzt die Objekte-Karte darüber
     let ui_cfg = &app.config.ui;
     let assist_h = if ui_cfg.assistant && ui_cfg.assistant_card && app.live.is_some() {
-        assistant(app, ctx, viewport, tab, &st, bottom) + GAP
+        let (height, toggle) = assistant(app, ctx, viewport, tab, &st, bottom, collapsed);
+        if toggle {
+            match &mut app.state.layers_assistant_collapsed {
+                Some(c) if layers => *c ^= true,
+                _ => app.config.ui.assistant_collapsed ^= true,
+            }
+        }
+        height + GAP
     } else {
         0.0
     };
-    if app.config.ui.objects_card {
+    if app.config.ui.objects_card && !layers {
         objects(app, ctx, viewport, tab, &st, bottom + assist_h);
     }
     if app.config.ui.result_card {
         result(app, ctx, viewport, tab, &st, gizmo, bottom);
     }
+}
+
+/// Eingeklappt? In 3D die gespeicherte Einstellung. In der Schichtansicht ein vorübergehender
+/// Zustand: anfangs eingeklappt, auf bei einem neuen Vorschlag zum aktiven Reiter, manuell
+/// umschaltbar bis zum Verlassen der Schichtansicht.
+fn assistant_collapsed(app: &mut App, tab: RibbonTab, layers: bool) -> bool {
+    let state = &mut app.state;
+    if !layers {
+        state.layers_assistant_collapsed = None;
+        return app.config.ui.assistant_collapsed;
+    }
+    let (serial, tip_tab) = app.live.as_ref().map(|l| l.last_tip()).unwrap_or((0, ""));
+    let collapsed = match state.layers_assistant_collapsed {
+        Some(c) => c,
+        None => {
+            state.layers_tip_serial = serial;
+            true
+        }
+    };
+    let collapsed = if serial != state.layers_tip_serial {
+        state.layers_tip_serial = serial;
+        collapsed && tip_tab != tab_key(tab)
+    } else {
+        collapsed
+    };
+    state.layers_assistant_collapsed = Some(collapsed);
+    collapsed
 }
 
 // ---------------------------------------------------------------- unten links: Assistent
@@ -187,13 +227,13 @@ fn star(ui: &Ui, center: Pos2, r: f32, color: Color32) {
 }
 
 /// Assistent-Bereich: Kopf (einklappbar), Verbindung, Protokoll, ggf. Vorschlag.
-/// Liefert die gezeichnete Höhe.
-fn assistant(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Style, bottom: f32) -> f32 {
+/// Liefert die gezeichnete Höhe und ob der Kopf angeklickt wurde (Ein-/Ausklappen).
+#[allow(clippy::too_many_arguments)]
+fn assistant(app: &App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Style, bottom: f32, collapsed: bool) -> (f32, bool) {
     let Some(live) = app.live.as_ref() else {
-        return 0.0;
+        return (0.0, false);
     };
     let st = *st;
-    let collapsed = app.config.ui.assistant_collapsed;
     let mut toggle = false;
     let pos = pos2(viewport.left() + MARGIN, viewport.bottom() - bottom);
     let area = Area::new(Id::new("mslicer_ai_assistant"))
@@ -265,7 +305,7 @@ fn assistant(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &
                                 ui.painter().text(r.left_center(), Align2::LEFT_CENTER, &e.time, FontId::proportional(12.0), st.weak);
                                 let (r, _) = ui.allocate_exact_size(vec2(6.0, 16.0), Sense::hover());
                                 ui.painter().circle_filled(r.center(), 3.0, color);
-                                ui.add(Label::new(RichText::new(&e.text).size(12.0).color(st.value)).wrap());
+                                log_text(ui, &st, &e.text);
                             });
                         }
                     });
@@ -303,10 +343,43 @@ fn assistant(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &
             let r = frame.response.rect;
             ui.painter().hline(r.x_range(), r.top() + 1.0, Stroke::new(2.0_f32, ASSIST_YELLOW));
         });
-    if toggle {
-        app.config.ui.assistant_collapsed ^= true;
+    (area.response.rect.height(), toggle)
+}
+
+/// Protokolleintrag: Dateipfade auf den Dateinamen gekürzt, höchstens [`LOG_ROWS`] Zeilen
+/// (dann „…“); der volle Text steht im Tooltip.
+fn log_text(ui: &mut Ui, st: &Style, text: &str) {
+    let short = short_paths(text);
+    let mut job = LayoutJob::simple(short.to_string(), FontId::proportional(12.0), st.value, ui.available_width());
+    job.wrap.max_rows = LOG_ROWS;
+    job.wrap.overflow_character = Some('…');
+    let (pos, galley, response) = Label::new(job).wrap().selectable(false).layout_in_ui(ui);
+    let cut = galley.elided || short != text;
+    ui.painter().galley(pos, galley, st.value);
+    if cut {
+        response.on_hover_text(text);
     }
-    area.response.rect.height()
+}
+
+/// Ersetzt Dateipfade („/Users/…/teil.stl“, „C:\…\teil.stl“, „~/…“) durch den Dateinamen.
+fn short_paths(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['/', '\\']) {
+        return text.into();
+    }
+    let words: Vec<String> = text.split(' ').map(short_path).collect();
+    words.join(" ").into()
+}
+
+fn short_path(word: &str) -> String {
+    let core = word.trim_matches(|c: char| "\"'`()[]{}<>,;:!?.«»„“”‚‘’".contains(c));
+    let sep = |c: char| c == '/' || c == '\\';
+    let rooted = core.starts_with(['/', '~', '.', '\\']) || core.get(1..3).is_some_and(|x| x == ":\\" || x == ":/");
+    let is_path = !core.contains("://") && core.contains(sep) && (rooted || core.matches(sep).count() >= 2);
+    let name = core.rsplit(sep).find(|x| !x.is_empty());
+    match name {
+        Some(name) if is_path => word.replacen(core, name, 1),
+        _ => word.to_owned(),
+    }
 }
 
 // ---------------------------------------------------------------- Rahmen und Bausteine
@@ -885,7 +958,7 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
                 RibbonTab::Model => mesh_result(app, ui, &st),
                 RibbonTab::Orient => orient_result(app, ui, &st),
                 RibbonTab::Supports => supports_result(app, ui, &st),
-                RibbonTab::Slice => slice_result(app, ui, &st),
+                RibbonTab::Slice => slice_result(app, ui, &st, !with_gizmo),
                 RibbonTab::Print => print_result(app, ui, &st),
                 RibbonTab::Tools => tools_result(app, ui, &st),
                 RibbonTab::View => view_result(app, ui, &st),
@@ -998,7 +1071,12 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
     block(ui, st, tr!("Inspection"), "", Tone::Weak, |ui| row(ui, st, tr!("Islands"), islands, tone));
 }
 
-fn slice_result(app: &mut App, ui: &mut Ui, st: &Style) {
+/// `compact` (Schichtansicht): oben nur Druckzeit, Harz, Schichten und Fehler, der Rest
+/// (Dichte, Belichtung, Quelle, Kosten, Dauer) im einklappbaren Abschnitt „Details“.
+fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
+    if compact {
+        return slice_result_compact(app, ui, st);
+    }
     let resin = resin::current(ui, app);
     let cfg = &app.project.slice_config;
     let exposure = format!(
@@ -1042,6 +1120,86 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style) {
         }
         None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
     });
+}
+
+fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
+    let resin = resin::current(ui, app);
+    let summary = sliced::summary(app);
+    let printer = slice_config::printer_name(app);
+    let sliced = &app.config.sliced;
+    let (resin_name, resin_tone) = match &resin {
+        Some((_, r)) => (r.name.clone(), if r.calibrated { Tone::Normal } else { Tone::Warn }),
+        None => (tr!("No resin selected").to_owned(), Tone::Warn),
+    };
+    block(ui, st, &printer, "", Tone::Weak, |ui| match &summary {
+        Some(s) if !s.vector => {
+            let volume = s.volume_ml;
+            row(ui, st, tr!("Print Time"), &s.print_time, Tone::Normal);
+            row(ui, st, tr!("Resin"), &resin_name, resin_tone);
+            row(ui, st, tr!("Resin Usage"), &format!("{} ml · {} g", de(volume, 1), de(volume * sliced.resin_density, 1)), Tone::Normal);
+            row(ui, st, tr!("Layers"), &s.layers.to_string(), Tone::Normal);
+            let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (format!("{} {}", s.defect_layers, tr!("layers")), Tone::Warn) };
+            row(ui, st, tr!("Slicing Errors"), &text, tone);
+        }
+        Some(_) => {
+            row(ui, st, tr!("Resin"), &resin_name, resin_tone);
+            row(ui, st, tr!("Vector result"), tr!("see layer preview"), Tone::Weak);
+        }
+        None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
+    });
+
+    fold(ui, st, "mslicer_ai_result_details", tr!("Details"), |ui| {
+        let cfg = &app.project.slice_config;
+        let exposure = format!(
+            "{} s · {} {} s",
+            de(cfg.exposure_config.exposure_time.raw(), 1),
+            tr!("bottom"),
+            de(cfg.first_exposure_config.exposure_time.raw(), 0)
+        );
+        let (tag, tag_tone) = match &resin {
+            Some((_, r)) if r.calibrated => (tr!("calibrated"), Tone::Ok),
+            _ => (tr!("uncalibrated"), Tone::Warn),
+        };
+        block(ui, st, &resin_name, tag, tag_tone, |ui| {
+            if resin.is_some() {
+                row(ui, st, tr!("Density"), &format!("{} g/ml", de(sliced.resin_density, 2)), Tone::Normal);
+            }
+            row(ui, st, tr!("Exposure"), &exposure, Tone::Normal);
+            match &resin {
+                Some((_, r)) => row(ui, st, tr!("Source"), &r.source, if r.calibrated { Tone::Normal } else { Tone::Warn }),
+                None => note(ui, st, tr!("Choose a resin under Slice › Resin.")),
+            }
+        });
+        if let Some(s) = &summary {
+            block(ui, st, tr!("Slice Result"), "", Tone::Weak, |ui| {
+                ui.scope(|ui| row(ui, st, tr!("Duration"), &duration_text(s), Tone::Normal)).response.on_hover_text(&s.speed);
+                if !s.vector {
+                    let cost = s.volume_ml * sliced.resin_cost / 1000.0;
+                    row(ui, st, tr!("Cost"), &format!("{} {}", de(cost, 2), sliced.currency.symbol()), Tone::Normal);
+                }
+            });
+        }
+    });
+}
+
+/// Einklappbarer Abschnitt der Ergebnis-Karte (Kopfzeile „▸ DETAILS“, anfangs zu).
+fn fold(ui: &mut Ui, st: &Style, id: &str, title: &str, add: impl FnOnce(&mut Ui)) {
+    let id = Id::new(id);
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let (rect, resp) = ui.allocate_exact_size(vec2(RIGHT_WIDTH, 30.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 0.0, st.head_bg.gamma_multiply(0.6));
+    }
+    let arrow = if open { egui_phosphor::regular::CARET_DOWN } else { egui_phosphor::regular::CARET_RIGHT };
+    let text = format!("{arrow}  {}", title.to_uppercase());
+    ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(11.0), st.title);
+    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(id, !open));
+    }
+    hline(ui, st);
+    if open {
+        add(ui);
+    }
 }
 
 /// „Gesliced in 32 ms“ bzw. „Geladen in …“ (ehemals Kopfzeile der Schichtansicht).
@@ -1202,4 +1360,30 @@ fn view_result(app: &mut App, ui: &mut Ui, st: &Style) {
         row(ui, st, tr!("Design"), theme, Tone::Normal);
         row(ui, st, tr!("Language"), app.config.ui.language.native_name(), Tone::Normal);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interface::theme::contrast;
+
+    #[test]
+    fn log_paths_shortened() {
+        assert_eq!(short_paths("Geladen: /Users/a/Modelle/teil.stl."), "Geladen: teil.stl.");
+        assert_eq!(short_paths("„C:\\Daten\\x.ctb“ gespeichert"), "„x.ctb“ gespeichert");
+        assert_eq!(short_paths("~/out/a.goo"), "a.goo");
+        assert_eq!(short_paths("10 mm/s bei 1/2 Höhe"), "10 mm/s bei 1/2 Höhe");
+        assert_eq!(short_paths("siehe https://x.org/a/b"), "siehe https://x.org/a/b");
+    }
+
+    #[test]
+    fn weak_text_contrast() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let st = style(theme);
+            for bg in [st.fill, st.head_bg, st.inset, st.active_bg] {
+                let c = contrast(st.weak, bg);
+                assert!(c >= 4.5, "{theme:?}: weak {c:.2} < 4.5 gegen {bg:?}");
+            }
+        }
+    }
 }

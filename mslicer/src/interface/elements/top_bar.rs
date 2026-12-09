@@ -40,7 +40,7 @@ pub fn ui(app: &mut App, ctx: &Context) {
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.add(Image::new(ribbon::logo()).fit_to_exact_size(vec2(20.0, 20.0)));
+                ui.add(Image::new(ribbon::logo(ui)).fit_to_exact_size(vec2(20.0, 20.0)));
                 ui.label(RichText::new("mslicer-ai").strong().size(14.0));
                 ui.separator();
                 file_menu(app, ui, ctx);
@@ -180,10 +180,10 @@ fn history_buttons(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let redo_tip = format!("{} ({})", tr!("Redo"), fmt(app, &shortcuts::REDO_SHORTCUT));
 
     let icon = |src| Button::image(Image::new(src).fit_to_exact_size(vec2(16.0, 16.0))).frame_when_inactive(false);
-    if ui.add_enabled(app.history.can_undo(), icon(ribbon::undo())).on_hover_text(undo_tip).clicked() {
+    if ui.add_enabled(app.history.can_undo(), icon(ribbon::undo(ui))).on_hover_text(undo_tip).clicked() {
         (shortcuts::UNDO_SHORTCUT.callback)(app, ctx);
     }
-    if ui.add_enabled(app.history.can_redo(), icon(ribbon::redo())).on_hover_text(redo_tip).clicked() {
+    if ui.add_enabled(app.history.can_redo(), icon(ribbon::redo(ui))).on_hover_text(redo_tip).clicked() {
         (shortcuts::REDO_SHORTCUT.callback)(app, ctx);
     }
     ui.add_enabled_ui(app.history.can_undo() || app.history.can_redo(), |ui| {
@@ -210,7 +210,7 @@ fn assistant_status(app: &App, ui: &mut Ui) {
         (tr!("Assistant disconnected"), ui.visuals().weak_text_color())
     };
     ui.label(RichText::new(text).color(color).size(12.5));
-    ui.add(Image::new(ribbon::assistant_icon()).fit_to_exact_size(vec2(14.0, 14.0)));
+    ui.add(Image::new(ribbon::assistant_icon(ui)).fit_to_exact_size(vec2(14.0, 14.0)));
 }
 
 fn help_menu(app: &mut App, ui: &mut Ui) {

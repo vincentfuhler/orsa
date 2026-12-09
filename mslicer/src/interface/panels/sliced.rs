@@ -9,9 +9,11 @@ use std::{
 };
 
 use egui::{
-    Align, Align2, Button, CollapsingHeader, Color32, ComboBox, Context, CursorIcon, DragValue,
-    Frame, Grid, Id, Image, ImageSource, Layout, ProgressBar, Rect, ScrollArea, Sense, Slider, StrokeKind, Ui, Vec2, Widget,
-    load::SizedTexture, pos2, style::HandleShape, vec2,
+    Align, Align2, Area, Button, CollapsingHeader, Color32, ComboBox, Context, CornerRadius,
+    CursorIcon, DragValue, Event, FontId, Frame, Grid, Id, Image, ImageSource, Key, LayerId,
+    Layout, Margin, Modifiers, MouseWheelUnit, Order, ProgressBar, Rect, Response, ScrollArea,
+    Sense, Slider, StrokeKind, Ui, Vec2, Widget, load::SizedTexture, pos2, style::HandleShape,
+    text_edit::TextEditState, vec2,
 };
 use egui_phosphor::regular::{
     ARROW_CLOCKWISE, ARROW_COUNTER_CLOCKWISE, CARET_DOWN, CARET_UP, CLOCK, CORNERS_IN, DROP,
@@ -82,7 +84,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
         if let Some(result) = slice_operation.result().as_mut() {
 
             if mem::take(&mut result.fresh) {
-                app.state.preview_layer = 1;
+                // mslicer-ai: oberste Schicht mit Modell zeigen statt Schicht 1
+                app.state.preview_layer = top_layer(&result.inner);
                 app.state.last_preview_layer = 0;
                 app.state.preview_offset = Vector2::zeros();
                 app.state.preview_scale = 1.0;
@@ -109,12 +112,15 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                 app.config.sliced.sidebar = false;
             }
 
-            // mslicer-ai: Schicht-Details als Fenster statt Seitenleiste (Schalter in der Schichtleiste),
-            // anfangs rechts unten über der Szene, links neben der Ergebnis-Karte
+            // mslicer-ai: Schichtregler rechts (links neben der Ergebnis-Karte)
+            let slider_rect = slider_rect(view_rect, app.config.ui.result_card);
+
+            // mslicer-ai: Schicht-Details als Fenster statt Seitenleiste (nur auf Klick in der
+            // Schichtleiste), anfangs rechts unten links neben Schichtregler und Beschriftung
             if result.inner.as_raster().is_some() && app.config.sliced.sidebar {
                 let mut open = true;
                 let corner = pos2(
-                    view_rect.right() - cards::RIGHT_CARD_SPACE,
+                    slider_rect.left() - HANDLE_LABEL_SPACE,
                     view_rect.bottom() - cards::SLICED_BAR - cards::MARGIN,
                 );
                 egui::Window::new(tr!("Layer Details"))
@@ -144,18 +150,27 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
             match &mut result.inner {
                 GenericSliceResult::Raster(raster) => {
+                    let slice_height = result.config.slice_height.get::<Milimeter>();
+                    layer_keys(&mut app.state, ctx);
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                         let state = &mut app.state;
                         ui.horizontal(|ui| {
-                            let layer_digits = state.layer_count.1 as usize;
+                            // Schichtzahl: anklicken zum Eingeben, ziehen zum Blättern
+                            ui.spacing_mut().item_spacing.x = 4.0;
                             DragValue::new(&mut state.preview_layer)
                                 .range(1..=state.layer_count.0)
-                                .custom_formatter(|n, _| {
-                                    format!("{:0>layer_digits$}/{}", n, state.layer_count.0)
-                                })
-                                .ui(ui);
-                            state.preview_layer += ui.button(crate::i18n::tr(CARET_UP)).clicked() as usize;
-                            state.preview_layer -= ui.button(crate::i18n::tr(CARET_DOWN)).clicked() as usize;
+                                .speed(0.25)
+                                .ui(ui)
+                                .on_hover_text(tr!("Click to enter a layer number, drag to scroll. Keys: Up/Down, Page Up/Down, Home/End."));
+                            let z = layer_z(raster, state.preview_layer, slice_height);
+                            ui.label(format!("/ {} · {}", state.layer_count.0, mm(z)));
+                            if ui.small_button(CARET_UP).clicked() {
+                                state.preview_layer += 1;
+                            }
+                            if ui.small_button(CARET_DOWN).clicked() {
+                                state.preview_layer = state.preview_layer.saturating_sub(1);
+                            }
+                            ui.spacing_mut().item_spacing.x = 8.0;
 
                             ui.separator();
                             if ui.button(cat!(CORNERS_IN, tr!(" Reset View"))).clicked() {
@@ -200,6 +215,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                             &app.config.sliced,
                         );
                     });
+
+                    layer_scrubber(&mut app.state, ctx, slider_rect, raster, slice_height);
                 }
                 GenericSliceResult::Vector(_) => {
                     ui.add_space(8.0);
@@ -254,8 +271,6 @@ fn slice_preview(
     let rotation = sliced.rotation.to_radians();
 
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        layer_slider(state, ui, result);
-
         let available_size = ui.available_size() - Vec2::new(5.0, 5.0);
         let [width, height] = *platform.as_ref();
 
@@ -330,15 +345,152 @@ fn slice_preview(
     });
 }
 
-fn layer_slider(state: &mut UiState, ui: &mut egui::Ui, result: &mut RasterSliceResult) {
-    ui.spacing_mut().slider_width = ui.available_size().y;
+/// mslicer-ai: Breite der Spalte des Schichtreglers (Regler samt Hintergrund)
+const SLIDER_WIDTH: f32 = 30.0;
+/// Platz links vom Regler für die Beschriftung am Griff („312 / 620 · 15,60 mm“)
+const HANDLE_LABEL_SPACE: f32 = 150.0;
+/// oben frei für den Umschalter „3D | Schichten“ (8 px Abstand + ~40 px Höhe + Lücke)
+const SWITCH_SPACE: f32 = 56.0;
 
-    let layer_count = state.layer_count.0;
+/// Spalte des Schichtreglers: rechts in der Szene, links neben der Ergebnis-Karte, zwischen dem
+/// Umschalter oben und der Schichtleiste unten.
+fn slider_rect(view: Rect, result_card: bool) -> Rect {
+    let right = view.right() - if result_card { cards::RIGHT_CARD_SPACE } else { cards::MARGIN };
+    let bottom = view.bottom() - cards::SLICED_BAR - cards::MARGIN;
+    let top = (view.top() + SWITCH_SPACE).min(bottom - 80.0);
+    Rect::from_min_max(pos2(right - SLIDER_WIDTH, top), pos2(right, bottom))
+}
+
+/// Höchste Schicht mit Modell (sonst die letzte), 1-basiert.
+fn top_layer(result: &GenericSliceResult) -> usize {
+    let layers = result.layers();
+    match result {
+        GenericSliceResult::Raster(raster) => (raster.layers.iter())
+            .rposition(|l| l.area > 0)
+            .map_or(layers, |i| i + 1),
+        _ => layers,
+    }
+    .max(1)
+}
+
+/// Höhe der Schicht (1-basiert) in mm: z der Schicht, sonst Schichthöhe × Nummer.
+fn layer_z(raster: &RasterSliceResult, layer: usize, slice_height: f32) -> f32 {
+    (raster.layers.get(layer.wrapping_sub(1)))
+        .map(|l| l.height.get::<Milimeter>())
+        .filter(|z| *z > 0.0)
+        .unwrap_or(slice_height * layer as f32)
+}
+
+/// „15,60 mm“ (Dezimalzeichen nach Sprache).
+fn mm(z: f32) -> String {
+    let text = format!("{z:.2} mm");
+    match crate::i18n::language() {
+        crate::i18n::Language::German => text.replace('.', ","),
+        crate::i18n::Language::English => text,
+    }
+}
+
+/// Blättern mit der Tastatur, solange die Schichtansicht aktiv ist und kein Textfeld den Fokus
+/// hat: ↑/↓ ±1, Bild↑/↓ ±10, Pos1/Ende erste/letzte Schicht. Läuft vor den Widgets, damit ein
+/// fokussierter Regler dieselbe Taste nicht noch einmal auswertet.
+fn layer_keys(state: &mut UiState, ctx: &Context) {
+    let focused = ctx.memory(|m| m.focused());
+    if focused.is_some_and(|id| TextEditState::load(ctx, id).is_some()) {
+        return;
+    }
+    let count = state.layer_count.0.max(1) as i64;
+    let mut layer = state.preview_layer as i64;
+    ctx.input_mut(|i| {
+        let mut key = |key: Key| i.count_and_consume_key(Modifiers::NONE, key) as i64;
+        layer += key(Key::ArrowUp) - key(Key::ArrowDown);
+        layer += 10 * (key(Key::PageUp) - key(Key::PageDown));
+        if key(Key::Home) > 0 {
+            layer = 1;
+        }
+        if key(Key::End) > 0 {
+            layer = count;
+        }
+    });
+    state.preview_layer = layer.clamp(1, count) as usize;
+}
+
+/// mslicer-ai: senkrechter Schichtregler über der Szene (rechts), mit Beschriftung am Griff.
+/// Das Mausrad blättert, solange der Zeiger über dem Regler steht (über der Szene zoomt es).
+fn layer_scrubber(state: &mut UiState, ctx: &Context, rect: Rect, result: &mut RasterSliceResult, slice_height: f32) {
+    let id = Id::new("mslicer_ai_layer_slider");
+    Area::new(id)
+        .order(Order::Middle)
+        .fixed_pos(rect.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            let visuals = ui.visuals();
+            let frame = Frame::new()
+                .fill(visuals.panel_fill.gamma_multiply(0.9))
+                .stroke(visuals.widgets.noninteractive.bg_stroke)
+                .corner_radius(CornerRadius::same(3))
+                .inner_margin(Margin::symmetric(0, 6));
+            frame.show(ui, |ui| {
+                ui.set_width(SLIDER_WIDTH);
+                ui.vertical_centered(|ui| {
+                    let (slider, handle) = layer_slider(state, ui, result, rect.height() - 14.0);
+
+                    // Mausrad über dem Regler: eine Schicht je Raste (Trackpad: je ~20 px)
+                    if slider.contains_pointer() {
+                        let acc_id = id.with("scroll");
+                        let mut acc = ui.data(|d| d.get_temp::<f32>(acc_id)).unwrap_or(0.0);
+                        ui.input_mut(|i| {
+                            for event in &i.events {
+                                if let Event::MouseWheel { unit, delta, .. } = event {
+                                    acc += match unit {
+                                        MouseWheelUnit::Point => delta.y / 20.0,
+                                        MouseWheelUnit::Line => delta.y,
+                                        MouseWheelUnit::Page => delta.y * 10.0,
+                                    };
+                                }
+                            }
+                            i.smooth_scroll_delta = Vec2::ZERO;
+                            i.raw_scroll_delta = Vec2::ZERO;
+                        });
+                        let steps = acc.trunc();
+                        ui.data_mut(|d| d.insert_temp(acc_id, acc - steps));
+                        let layer = state.preview_layer as i64 + steps as i64;
+                        state.preview_layer = layer.clamp(1, state.layer_count.0.max(1) as i64) as usize;
+                    }
+
+                    // Beschriftung links am Griff, auf eigener Ebene (fängt keine Maus ab)
+                    let z = layer_z(result, state.preview_layer, slice_height);
+                    let text = format!("{} / {} · {}", state.preview_layer, state.layer_count.0, mm(z));
+                    let painter = ctx.layer_painter(LayerId::new(Order::Middle, id.with("label")));
+                    let visuals = ui.visuals();
+                    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), visuals.strong_text_color());
+                    let size = galley.size() + vec2(12.0, 6.0);
+                    let y = handle.clamp(rect.top() + size.y / 2.0, rect.bottom() - size.y / 2.0);
+                    let label = Rect::from_center_size(pos2(rect.left() - 6.0 - size.x / 2.0, y), size);
+                    painter.rect(
+                        label,
+                        CornerRadius::same(3),
+                        visuals.panel_fill,
+                        visuals.widgets.noninteractive.bg_stroke,
+                        StrokeKind::Inside,
+                    );
+                    painter.galley(label.min + vec2(6.0, 3.0), galley, visuals.strong_text_color());
+                });
+            });
+        });
+}
+
+/// Senkrechter Regler über alle Schichten mit Markierungen (Inseln); liefert die Antwort des
+/// Reglers und die y-Lage des Griffs.
+fn layer_slider(state: &mut UiState, ui: &mut egui::Ui, result: &mut RasterSliceResult, height: f32) -> (Response, f32) {
+    ui.spacing_mut().slider_width = height;
+
+    let layer_count = state.layer_count.0.max(1);
     let slider = Slider::new(&mut state.preview_layer, 1..=layer_count)
         .vertical()
         .handle_shape(HandleShape::Rect { aspect_ratio: 1.0 })
         .show_value(false)
-        .ui(ui);
+        .ui(ui)
+        .on_hover_text(tr!("Drag or scroll to change the layer"));
 
     let painter = ui.painter_at(slider.rect);
     let slice = slider.rect.height() / layer_count as f32;
@@ -348,15 +500,16 @@ fn layer_slider(state: &mut UiState, ui: &mut egui::Ui, result: &mut RasterSlice
     let handle_r = slider.rect.width() / 2.5;
     let height = slider.rect.height() - 2.0 * handle_r;
     let pos = |t: f32| slider.rect.center_bottom() - Vec2::Y * (handle_r + height * t);
+    let steps = layer_count.saturating_sub(1).max(1) as f32;
 
-    let slider_t = (state.preview_layer - 1) as f32 / (layer_count - 1) as f32;
+    let slider_t = (state.preview_layer.clamp(1, layer_count) - 1) as f32 / steps;
     let handle_inner_r = handle_r - visuals.fg_stroke.width;
     let handle_t = (handle_inner_r + visuals.expansion) / height;
 
     let annotations = result.annotations.lock();
     for i in 0..layer_count {
         if annotations.contains(i) {
-            let t = i as f32 / (layer_count.saturating_sub(1)) as f32;
+            let t = i as f32 / steps;
             let width = if (slider_t - t).abs() < handle_t {
                 handle_inner_r * 2.0 + visuals.expansion
             } else {
@@ -380,6 +533,8 @@ fn layer_slider(state: &mut UiState, ui: &mut egui::Ui, result: &mut RasterSlice
         visuals.fg_stroke,
         StrokeKind::Inside,
     );
+    let handle = pos(slider_t).y;
+    (slider, handle)
 }
 
 /// mslicer-ai: Kennzahlen des aktuellen Slice-Ergebnisses für die Ergebnis-Karte.
