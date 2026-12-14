@@ -36,11 +36,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slicer::geometry::mesh::Mesh;
 
-use super::live::LiveRole;
+use super::live::{LiveRole, Placement};
 use crate::core::{
     App,
     project::model::ModelId,
     resins::{self, Resin},
+    visible_faces,
 };
 
 /// Anfrage des Listener-Threads an die UI.
@@ -49,12 +50,18 @@ pub enum Query {
     ExportModel { name: Option<String> },
     ListResins,
     SelectResin { name: String },
+    /// Chat-Block „Sichtflächen wählen“ zeigen (Antwort sofort; das Ergebnis kommt mit „Fertig“
+    /// als Chat-Nachricht bzw. über `visible_faces`)
+    PickVisibleFaces { question: Option<String>, name: Option<String> },
+    /// gespeicherte Sichtflächen eines Modells
+    VisibleFaces { name: Option<String> },
 }
 
 /// Antwort der UI. Das Schreiben der STL übernimmt der Listener-Thread ([`finish`]).
 pub enum Reply {
     Json(Value),
-    Export { name: String, mesh: Mesh },
+    /// `id`: Modell-ID (für `replaces` in `scene`), `regions`: Sichtflächen
+    Export { name: String, mesh: Mesh, id: u32, regions: Vec<Vec<u32>> },
 }
 
 /// Aktion hinter einer Antwortoption eines `tip` (die App führt sie beim Klick selbst aus).
@@ -63,6 +70,9 @@ pub enum Reply {
 pub enum TipAction {
     /// Harzprofil wählen (Dateiname ohne Endung oder Anzeigename)
     SelectResin(String),
+    /// Sichtflächen in der 3D-Ansicht wählen (Modell-ID, sonst das gewählte Modell); die
+    /// Antwort an Claude kommt mit „Fertig“
+    PickVisibleFaces(Option<u32>),
 }
 
 static CTX: OnceLock<Context> = OnceLock::new();
@@ -103,7 +113,8 @@ pub fn models(app: &App) -> Vec<ModelEntry> {
         if live.is_some_and(|i| i.role != LiveRole::Model) {
             continue;
         }
-        let origin = if live.is_some() {
+        // ein vom Assistenten nur gedrehtes Original (`replaces`) bleibt ein eigenes Modell
+        let origin = if live.is_some_and(|i| !i.linked) {
             "assistant"
         } else if m.file.is_some() {
             "file"
@@ -165,11 +176,76 @@ pub fn pick(models: &[ModelEntry], name: Option<&str>) -> Result<usize, String> 
     }
 }
 
-fn export(app: &App, name: Option<&str>) -> Result<Reply, String> {
+fn export(app: &mut App, name: Option<&str>) -> Result<Reply, String> {
     let all = models(app);
     let entry = &all[pick(&all, name)?];
     let model = app.project.models.iter().find(|m| m.id == entry.id).ok_or("Modell nicht mehr vorhanden")?;
-    Ok(Reply::Export { name: entry.name.clone(), mesh: model.mesh.clone() })
+    let reply = Reply::Export {
+        name: entry.name.clone(),
+        mesh: model.mesh.clone(),
+        id: model.id.raw(),
+        regions: model.visible_faces.clone(),
+    };
+    // Lage beim Export merken: Szenen mit `replaces` drehen/verschieben dieses Modell relativ dazu
+    let placement = Placement::of(&model.mesh);
+    if let Some(live) = app.live.as_mut() {
+        live.remember_export(entry.id, placement);
+    }
+    Ok(reply)
+}
+
+/// Gewähltes Modell (wie `export_model`) samt Index in `app.project.models`.
+fn find_model(app: &App, name: Option<&str>) -> Result<(String, usize), String> {
+    let all = models(app);
+    let entry = &all[pick(&all, name)?];
+    let index = app.project.models.iter().position(|m| m.id == entry.id).ok_or("Modell nicht mehr vorhanden")?;
+    Ok((entry.name.clone(), index))
+}
+
+/// Sichtflächen eines Modells: je Region Dreiecks-Indizes, Richtung (oben, vorne, …), mittlere
+/// Normale und Fläche in der aktuellen Lage in mslicer. `picking`: Wahl läuft noch.
+fn visible_faces(app: &App, name: Option<&str>) -> Result<Value, String> {
+    let (name, index) = find_model(app, name)?;
+    let model = &app.project.models[index];
+    let r3 = |x: f32| (x * 1000.0).round() / 1000.0;
+    let regions: Vec<Value> = model
+        .visible_faces
+        .iter()
+        .map(|faces| {
+            let (n, area) = visible_faces::mean_normal(&model.mesh, faces);
+            json!({
+                "side": visible_faces::Side::of(&n).label(),
+                "normal": [r3(n.x), r3(n.y), r3(n.z)],
+                "area_mm2": (area * 10.0).round() / 10.0,
+                "faces": faces,
+            })
+        })
+        .collect();
+    let picking = app.state.face_pick.as_ref().is_some_and(|p| p.model == model.id);
+    Ok(json!({
+        "name": name,
+        "id": model.id.raw(),
+        "triangles": model.mesh.face_count(),
+        "picking": picking,
+        "regions": regions,
+    }))
+}
+
+/// Chat-Block „Sichtflächen wählen“ mit „In der 3D-Ansicht wählen“ (startet den Wahlmodus) und
+/// „Keine“ (geht als Antwort an Claude).
+fn ask_visible_faces(app: &mut App, question: Option<&str>, name: Option<&str>) -> Result<Value, String> {
+    let (name, index) = find_model(app, name)?;
+    let model = &app.project.models[index];
+    let (id, regions) = (model.id.raw(), model.visible_faces.len());
+    let text = question
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .unwrap_or(tr!("Click the faces that should look good – Claude keeps supports off them."));
+    let options = vec![tr!("Choose in 3D View").to_owned(), tr!("None").to_owned()];
+    let actions = vec![Some(TipAction::PickVisibleFaces(Some(id))), None];
+    app.assistant_chat.push_tip("orient", tr!("Choose Visible Faces"), tr!("Question"), text, options, actions);
+    app.config.ui.assistant_collapsed = false;
+    Ok(json!({"model": name, "id": id, "regions": regions}))
 }
 
 /// Zielpfad der exportierten STL: Temp-Verzeichnis, Dateiname aus dem Modellnamen.
@@ -225,10 +301,10 @@ pub fn write_stl(path: &Path, mesh: &Mesh) -> Result<usize> {
 pub fn finish(reply: Reply) -> Result<Value> {
     match reply {
         Reply::Json(v) => Ok(v),
-        Reply::Export { name, mesh } => {
+        Reply::Export { name, mesh, id, regions } => {
             let path = export_path(&name);
             let triangles = write_stl(&path, &mesh)?;
-            Ok(json!({"path": path, "name": name, "triangles": triangles}))
+            Ok(json!({"path": path, "name": name, "triangles": triangles, "id": id, "visible_faces": regions}))
         }
     }
 }
@@ -304,6 +380,10 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
         Query::ListModels => Ok(Reply::Json(json!({"models": models(app)}))),
         Query::ExportModel { name } => export(app, name.as_deref()),
         Query::ListResins => Ok(Reply::Json(list_resins(app))),
+        Query::PickVisibleFaces { question, name } => {
+            ask_visible_faces(app, question.as_deref(), name.as_deref()).map(Reply::Json)
+        }
+        Query::VisibleFaces { name } => visible_faces(app, name.as_deref()).map(Reply::Json),
         Query::SelectResin { name } => {
             let (stem, resin) = select_resin(app, &name)?;
             let text = format!("{} {}", tr!("Resin selected:"), resin.name);
@@ -329,6 +409,9 @@ pub fn run_action(app: &mut App, action: TipAction) {
                 app.assistant_chat.push_system(err);
             }
         },
+        TipAction::PickVisibleFaces(model) => {
+            crate::interface::face_pick::start(app, model.map(ModelId::from_raw), None);
+        }
     }
 }
 

@@ -38,6 +38,9 @@ pub struct Model {
     pub exposure: u8,
     pub hidden: bool,
     pub ui: ModelUi,
+    /// mslicer-ai: Sichtflächen als Regionen sortierter Dreiecks-Indizes (siehe
+    /// [`crate::core::visible_faces`]).
+    pub visible_faces: Vec<Vec<u32>>,
 
     // Not serialized
     pub warnings: MeshWarnings,
@@ -87,6 +90,7 @@ impl Model {
             hidden: false,
             exposure: 255,
             ui: ModelUi::default(),
+            visible_faces: Vec::new(),
 
             warnings: MeshWarnings::empty(),
             buffers: None,
@@ -177,6 +181,8 @@ impl Model {
         self.mesh.update_transformation_matrix();
 
         self.file = file;
+        // anderes Netz: Dreiecks-Indizes passen nicht mehr
+        self.visible_faces.clear();
         self.warnings = MeshWarnings::empty();
         self.bvh = None;
         self.half_edge = None;
@@ -325,6 +331,7 @@ impl Clone for Model {
             color: self.color,
             hidden: self.hidden,
             ui: self.ui.clone(),
+            visible_faces: self.visible_faces.clone(),
 
             exposure: self.exposure,
 

@@ -15,7 +15,7 @@ use wgpu::{
 };
 
 use crate::{
-    core::{App, config::render::RenderStyle, project::model::ModelId, state::Tool},
+    core::{App, config::render::RenderStyle, project::model::ModelId, state::Tool, visible_faces},
     include_shader,
     render::{
         Gcx, VERTEX_BUFFER_LAYOUT,
@@ -47,6 +47,8 @@ struct Uniforms {
     overhang_angle: f32,
     id: u32,
     selected: Vector2<u32>, // start, length
+    /// mslicer-ai: Bereiche der Sichtflächen (start, length) im selben Speicherpuffer
+    visible: Vector2<u32>,
 }
 
 impl BasePass {
@@ -304,7 +306,7 @@ impl BaseResources {
         gcx: &Gcx,
         app: &mut App,
         layout: &BindGroupLayout,
-        mut callback: impl FnMut(&mut App, &Gcx, ModelId) -> Vec<(Uniforms, Vec<[u32; 2]>)>,
+        mut callback: impl FnMut(&mut App, &Gcx, ModelId) -> Vec<(Uniforms, Vec<[u32; 2]>, Vec<[u32; 2]>)>,
     ) {
         self.uniform_offsets.clear();
 
@@ -321,9 +323,11 @@ impl BaseResources {
             model.get_buffers(&gcx.device);
             model.supports.get_buffers(&gcx.device);
 
-            for (mut uniform, selected) in callback(app, gcx, model_id) {
+            for (mut uniform, selected, visible) in callback(app, gcx, model_id) {
                 uniform.selected = Vector2::new(selected_words.len(), selected.len()).cast();
                 selected_words.extend_from_slice(&selected);
+                uniform.visible = Vector2::new(selected_words.len(), visible.len()).cast();
+                selected_words.extend_from_slice(&visible);
 
                 let offset = uniform_buffer.write(&uniform);
                 self.uniform_offsets.push(offset.unwrap() as u32);
@@ -371,18 +375,26 @@ impl BaseResources {
                 overhang_angle,
                 id: model.id.raw(),
                 selected: Vector2::zeros(),
+                visible: Vector2::zeros(),
             };
 
+            // mslicer-ai: im Sichtflächen-Modus das Dreieck unter dem Zeiger wie beim Ausrichten
+            let picking = app.state.face_pick.as_ref().filter(|p| p.model == model.id);
             let mut selected = Selected::default();
-            if app.state.tool == Tool::Orient
+            if (app.state.tool == Tool::Orient || picking.is_some())
                 && let Some(hover) = app.state.hovered_geometry
                 && !hover.support
                 && hover.model == model.id
             {
                 selected.set_selected(hover.face);
             }
+            let visible = match picking {
+                Some(p) => visible_faces::ranges(&p.regions),
+                None if app.config.render.visible_faces => visible_faces::ranges(&model.visible_faces),
+                None => Vec::new(),
+            };
 
-            let mut out = vec![(base.clone(), selected.into_inner())];
+            let mut out = vec![(base.clone(), selected.into_inner(), visible)];
 
             if model.supports.get_buffers(&gcx.device).is_some() {
                 let (mesh, support_faces) = model.supports.mesh().as_ref().unwrap();
@@ -401,7 +413,7 @@ impl BaseResources {
                     selected.set_selected_range(support_faces[&support]);
                 }
 
-                out.push((uniform, selected.into_inner()));
+                out.push((uniform, selected.into_inner(), Vec::new()));
             }
 
             out
@@ -436,6 +448,7 @@ impl BaseResources {
                 overhang_angle: f32::from_bits(0xFFFFFFFF),
                 id: 0,
                 selected: Vector2::zeros(),
+                visible: Vector2::zeros(),
             };
 
             let selected = Selected::default().into_inner();

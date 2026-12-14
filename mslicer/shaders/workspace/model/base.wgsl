@@ -8,6 +8,8 @@ const STYLE_RENDERED: u32 = 2;
 const SELECTED_COLOR: vec3f = vec3f(0.2, 0.2, 1.0);
 const OOB_COLOR: vec3f = vec3f(1.0, 0.0, 0.0);
 const OVERHANG_COLOR: vec3f = vec3f(0.67, 0.65, 0.38);
+// mslicer-ai: Sichtflächen (kräftiges Türkis, auf hellem und dunklem Grund gut sichtbar)
+const VISIBLE_COLOR: vec3f = vec3f(0.0, 0.68, 0.84);
 
 struct Context {
     transform: mat4x4f,
@@ -17,7 +19,8 @@ struct Context {
     render_style: u32,
     overhang_angle: f32,
     id: u32,
-    selected: vec2u
+    selected: vec2u,
+    visible: vec2u
 }
 
 struct VertexOutput {
@@ -69,7 +72,8 @@ fn render(is_front: bool, in: VertexOutput, index: u32, normal: vec3f) -> vec4f 
                 color = mix(color, OVERHANG_COLOR, 1.0 - smoothstep(0, ctx.overhang_angle, acos(-normal.z)));
             }
 
-            color = select(color, SELECTED_COLOR, is_selected(index));
+            color = select(color, VISIBLE_COLOR, in_ranges(index, ctx.visible));
+            color = select(color, SELECTED_COLOR, in_ranges(index, ctx.selected));
             color = select(vec3f(.5), color, is_front);
             color = select(color, OOB_COLOR, outside_build_volume(in.world_position));
 
@@ -81,11 +85,20 @@ fn render(is_front: bool, in: VertexOutput, index: u32, normal: vec3f) -> vec4f 
     }
 }
 
-// todo: binary search :hmm:
-fn is_selected(face: u32) -> bool {
-    for (var i = ctx.selected.x; i < ctx.selected.y; i++) {
-        let range = selected[i];
-        if (face >= range.x && face < range.y) { return true; }
+// Bereiche `span` = (start, Anzahl) in `selected`, sortiert und ohne Überlappung: binäre Suche.
+fn in_ranges(face: u32, span: vec2u) -> bool {
+    var lo = span.x;
+    var hi = span.x + span.y;
+    while (lo < hi) {
+        let mid = (lo + hi) / 2u;
+        let range = selected[mid];
+        if (face < range.x) {
+            hi = mid;
+        } else if (face >= range.y) {
+            lo = mid + 1u;
+        } else {
+            return true;
+        }
     }
 
     return false;

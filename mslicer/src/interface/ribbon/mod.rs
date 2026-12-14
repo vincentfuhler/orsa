@@ -874,6 +874,9 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
             let on = app.config.render.overhangs.0;
             toggle_small(ui, icon!("overhang"), tr!("Color Overhangs"), on)
                 .then(|| app.config.render.overhangs.0 = !on);
+            let on = app.config.render.visible_faces;
+            toggle_small(ui, icon!("face"), tr!("Visible Faces"), on)
+                .then(|| app.config.render.visible_faces = !on);
         });
     });
     group(ui, tr!("Guides"), |ui| {
@@ -1091,11 +1094,17 @@ struct Prompt {
     icon: Icon,
     label: &'static str,
     sentence: &'static str,
+    /// startet direkt den Sichtflächen-Modus in der 3D-Ansicht (statt den Satz zu senden)
+    pick: bool,
 }
 
 impl Prompt {
     fn new(icon: Icon, label: &'static str, sentence: &'static str) -> Self {
-        Self { icon, label, sentence }
+        Self { icon, label, sentence, pick: false }
+    }
+
+    fn picking(self) -> Self {
+        Self { pick: true, ..self }
     }
 
     fn text(&self, model: &str) -> String {
@@ -1136,7 +1145,7 @@ fn prompts(tab: RibbonTab) -> Option<(Prompt, Vec<Prompt>)> {
         RibbonTab::Orient => (
             p(icon!("suggest"), tr!("Suggest Orientation"), tr!("Suggest an orientation for {model}")),
             vec![
-                p(icon!("face"), tr!("Set Visible Faces"), tr!("Set the visible faces of {model}")),
+                p(icon!("face"), tr!("Set Visible Faces"), tr!("Set the visible faces of {model}")).picking(),
                 p(icon!("suction"), tr!("Suction Cups & Resin Traps"), tr!("Check {model} for suction cups and resin traps")),
             ],
         ),
@@ -1184,6 +1193,7 @@ fn assistant_group(app: &mut App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
     };
     let enabled = model.is_some() && !matches!(mode, PromptMode::Busy);
     let mut chosen: Option<(String, bool)> = None;
+    let mut pick = false;
     group(ui, tr!("Assistant"), |ui| {
         let r = large(ui, main.icon, main.label, enabled, false);
         prompt_response(app, ui, r, &main, model, mode, &mut chosen);
@@ -1193,6 +1203,12 @@ fn assistant_group(app: &mut App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
         ui.vertical(|ui| {
             let shown = if more.len() > ASSIST_ROWS { ASSIST_ROWS - 1 } else { more.len() };
             for p in &more[..shown] {
+                if p.pick {
+                    // lokal, geht auch ohne Chat und während Claude arbeitet
+                    let r = small(ui, p.icon, p.label, "", model.is_some());
+                    pick |= pick_response(r).clicked();
+                    continue;
+                }
                 let r = small(ui, p.icon, p.label, "", enabled);
                 prompt_response(app, ui, r, p, model, mode, &mut chosen);
             }
@@ -1213,7 +1229,11 @@ fn assistant_group(app: &mut App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
                     let image = Image::new(p.icon.for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0));
                     let text = p.text(model);
                     if ui.add(Button::image_and_text(image, RichText::new(p.label).size(12.5))).on_hover_text(&text).clicked() {
-                        picked = Some((text, ui.input(|i| i.modifiers.alt)));
+                        if p.pick {
+                            pick = true;
+                        } else {
+                            picked = Some((text, ui.input(|i| i.modifiers.alt)));
+                        }
                     }
                 }
             });
@@ -1226,6 +1246,9 @@ fn assistant_group(app: &mut App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
             copied_feedback(ui.ctx(), &resp);
         });
     });
+    if pick {
+        crate::interface::face_pick::start(app, None, None);
+    }
     if let Some((text, alt)) = chosen {
         if alt {
             chat::put_in_field(app, &text);
@@ -1234,6 +1257,12 @@ fn assistant_group(app: &mut App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
             chat::send(app, &ctx, &text, true);
         }
     }
+}
+
+/// Tooltip des Eintrags „Sichtflächen festlegen“.
+fn pick_response(resp: Response) -> Response {
+    resp.on_hover_text(tr!("Click the faces in the 3D view that should look good – Claude keeps supports off them."))
+        .on_disabled_hover_text(tr!("Add a model first."))
 }
 
 /// Tooltip gesperrter Knöpfe während eines Laufs: „Claude arbeitet: <Auftrag>“.

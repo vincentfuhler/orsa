@@ -35,9 +35,18 @@
 //! das Harz selbst und schickt das Label als Antwort.
 //!
 //! Anfragen an den Zustand der App beantwortet die UI im nächsten Frame mit `ok <json>`:
-//! `list_models`, `export_model` (`name` optional; schreibt das Modell als STL ins Temp-Verzeichnis),
-//! `list_resins`, `select_resin` (`name`) – Einzelheiten in [`super::live_query`]. Lesen darf jeder
-//! Client, `select_resin` nur der Besitzer.
+//! `list_models`, `export_model` (`name` optional; schreibt das Modell als STL ins Temp-Verzeichnis,
+//! liefert `id` und `visible_faces`), `list_resins`, `select_resin` (`name`), `visible_faces`
+//! (`name` optional) und `pick_visible_faces` (`question`, `name` optional: Chat-Block
+//! „Sichtflächen wählen“; das Ergebnis kommt mit „Fertig“ als Chat-Nachricht) – Einzelheiten in
+//! [`super::live_query`]. Lesen darf jeder Client, `select_resin` und `pick_visible_faces` nur der
+//! Besitzer.
+//!
+//! Ein Szenen-Modell mit `"replaces": <id aus export_model>` ist das Original des Nutzers: Die App
+//! legt keine Kopie an, sondern dreht das Original relativ zu seiner Lage beim Export
+//! (`rotation_deg`) und hebt es wie das Szenen-Netz an (Verlaufseintrag, ⌘Z); seine XY-Lage bleibt,
+//! die übrigen Objekte (Stützen, Marker) werden mitverschoben. Passt das Netz nicht (andere
+//! Dreieckszahl/Maße, Skalierung geändert), erscheint wie bisher eine Kopie.
 //!
 //! Absender und Schreibsperre: Clients senden zuerst `{"cmd":"hello","client":"<kennung>","pid":N}`
 //! (ohne hello heißt der Client „unbekannt“). Mehrere Verbindungen sind möglich, aber nur der
@@ -48,6 +57,7 @@
 //! `mslicer-chat` beginnt (der eingebaute Chat), übernimmt beim hello automatisch.
 
 use std::{
+    collections::{HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
@@ -69,15 +79,16 @@ use common::{
 };
 use egui::Context;
 use mesh_format::{Format, load_mesh};
-use nalgebra::{Vector2, Vector3};
+use nalgebra::{Rotation3, Vector2, Vector3};
 use serde::Deserialize;
-use slicer::geometry::mesh::Mesh;
+use slicer::geometry::{bounds::Bounds3D, mesh::Mesh};
 use tracing::{info, warn};
 
 use super::live_query::{self, Query, Reply, TipAction};
 use crate::{
     core::{
         App,
+        history::ModelAction,
         project::model::{Model, ModelId},
     },
     task::{LoadSliced, MeshAnalysis},
@@ -143,6 +154,18 @@ enum Command {
     ListResins,
     SelectResin {
         name: String,
+    },
+    /// Chat-Block „Sichtflächen wählen“ (schreibend, Antwort sofort)
+    PickVisibleFaces {
+        #[serde(default)]
+        question: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// gespeicherte Sichtflächen eines Modells (lesend)
+    VisibleFaces {
+        #[serde(default)]
+        name: Option<String>,
     },
     Sliced {
         path: PathBuf,
@@ -250,6 +273,33 @@ struct SceneModel {
     color: Option<[f32; 3]>,
     #[serde(default)]
     role: Option<String>,
+    /// Modell-ID aus `export_model`: dieses Objekt ist das (gedrehte) Original
+    #[serde(default)]
+    replaces: Option<u32>,
+}
+
+/// Ein Objekt einer Szene des Assistenten (Netz in Plattform-Koordinaten).
+#[derive(Clone)]
+struct SceneObject {
+    name: String,
+    mesh: Mesh,
+    color: Option<[f32; 3]>,
+    role: LiveRole,
+    replaces: Option<u32>,
+}
+
+/// Lage eines Modells (Position, Drehung in Bogenmaß, Skalierung), z. B. beim Export.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub position: Vector3<f32>,
+    pub rotation: Vector3<f32>,
+    pub scale: Vector3<f32>,
+}
+
+impl Placement {
+    pub fn of(mesh: &Mesh) -> Self {
+        Self { position: mesh.position(), rotation: mesh.rotation(), scale: mesh.scale() }
+    }
 }
 
 /// Rolle eines Live-Objekts in der Szene des Assistenten.
@@ -283,6 +333,8 @@ pub struct LiveModelInfo {
     pub supports: Option<usize>,
     /// zugehöriges Modell (für `Supports`: das Objekt mit Rolle `Model` derselben Szene)
     pub owner: Option<ModelId>,
+    /// eigenes Modell des Nutzers, das der Assistent nur dreht/verschiebt (`replaces`)
+    pub linked: bool,
 }
 
 /// Nachricht vom Listener an die UI. `from` ist die Kennung des sendenden Clients.
@@ -290,7 +342,7 @@ enum Message {
     Scene {
         title: Option<String>,
         platform: Option<Platform>,
-        models: Vec<(String, Mesh, Option<[f32; 3]>, LiveRole)>,
+        models: Vec<SceneObject>,
         rotation_deg: Option<[f32; 3]>,
         supports: Option<usize>,
         from: String,
@@ -423,6 +475,12 @@ pub struct Live {
     cards: std::collections::HashMap<String, Card>,
     /// aktuelle und vorige Szene des Assistenten („Vorige Szene“)
     memory: SceneMemory,
+    /// Lage beim letzten `export_model` je Modell (Grundlage für `replaces`)
+    exports: HashMap<ModelId, Placement>,
+    /// eigenes Modell, das die aktuelle Szene an Stelle einer Kopie dreht (`replaces`)
+    linked: Option<ModelId>,
+    /// vom Assistenten schon platzierte Modelle (folgen dann jeder Szene, auch ohne Stützen)
+    placed: HashSet<ModelId>,
 }
 
 /// Der Live-Kanal ließ sich nicht starten.
@@ -513,6 +571,9 @@ impl Live {
             supports: None,
             cards: Default::default(),
             memory: Default::default(),
+            exports: HashMap::new(),
+            linked: None,
+            placed: HashSet::new(),
         })
     }
 
@@ -563,12 +624,21 @@ impl Live {
     /// Ergebnis-Karte des Assistenten für einen Reiter – nur solange dessen Modelle noch in der
     /// Szene sind (sonst passt sie nicht mehr zum Angezeigten).
     pub fn card(&self, tab: &str, app: &App) -> Option<&Card> {
-        let shown = self.models.iter().any(|id| app.project.models.iter().any(|m| m.id == *id));
+        let shown = self.models.iter().chain(&self.linked).any(|id| app.project.models.iter().any(|m| m.id == *id));
         self.cards.get(tab).filter(|c| shown && !c.blocks.is_empty())
     }
 
     /// Angaben des Assistenten zu einem Live-Objekt (`None` für eigene Modelle des Nutzers).
     pub fn model_info(&self, id: ModelId) -> Option<LiveModelInfo> {
+        if self.linked == Some(id) {
+            return Some(LiveModelInfo {
+                role: LiveRole::Model,
+                rotation_deg: self.rotation_deg,
+                supports: self.supports,
+                owner: None,
+                linked: true,
+            });
+        }
         let i = self.models.iter().position(|m| *m == id)?;
         let role = self.roles.get(i).copied().unwrap_or(LiveRole::Other);
         let owner = match role {
@@ -577,7 +647,8 @@ impl Live {
                 .iter()
                 .zip(&self.roles)
                 .find(|(_, r)| **r == LiveRole::Model)
-                .map(|(m, _)| *m),
+                .map(|(m, _)| *m)
+                .or(self.linked),
             _ => None,
         };
         Some(LiveModelInfo {
@@ -585,7 +656,14 @@ impl Live {
             rotation_deg: self.rotation_deg,
             supports: self.supports,
             owner,
+            linked: false,
         })
+    }
+
+    /// Lage von Modell `id` beim Export an den Assistenten merken (`export_model`).
+    pub fn remember_export(&mut self, id: ModelId, placement: Placement) {
+        self.exports.insert(id, placement);
+        self.placed.remove(&id);
     }
 
     /// Eintrag ins Protokoll (z. B. Harz vom Assistenten gewählt).
@@ -680,7 +758,11 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         match &cmd {
             Command::Hello { client, .. } => Some(c.hello(conn.id, client)),
             // lesende Anfragen darf jeder Client stellen
-            Command::Status { .. } | Command::ListModels | Command::ExportModel { .. } | Command::ListResins => None,
+            Command::Status { .. }
+            | Command::ListModels
+            | Command::ExportModel { .. }
+            | Command::ListResins
+            | Command::VisibleFaces { .. } => None,
             _ => Some(c.check_write(conn.id)),
         }
     };
@@ -711,6 +793,11 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         Command::ExportModel { ref name } => Some(Query::ExportModel { name: name.clone() }),
         Command::ListResins => Some(Query::ListResins),
         Command::SelectResin { ref name } => Some(Query::SelectResin { name: name.clone() }),
+        Command::PickVisibleFaces { ref question, ref name } => Some(Query::PickVisibleFaces {
+            question: question.clone(),
+            name: name.clone(),
+        }),
+        Command::VisibleFaces { ref name } => Some(Query::VisibleFaces { name: name.clone() }),
         _ => None,
     };
     if let Some(query) = query {
@@ -721,7 +808,9 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         | Command::ListModels
         | Command::ExportModel { .. }
         | Command::ListResins
-        | Command::SelectResin { .. } => unreachable!("oben beantwortet"),
+        | Command::SelectResin { .. }
+        | Command::PickVisibleFaces { .. }
+        | Command::VisibleFaces { .. } => unreachable!("oben beantwortet"),
         Command::Scene {
             title,
             platform,
@@ -736,8 +825,13 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
                     .with_context(|| format!("open {}", m.path.display()))?;
                 let des = ReaderDeserializer::new(BufReader::new(file));
                 let mesh = load_mesh(des, Format::Stl, &Progress::new())?;
-                let role = LiveRole::parse(m.role.as_deref());
-                loaded.push((m.name, Mesh::new_boxed(mesh.verts, mesh.faces), m.color, role));
+                loaded.push(SceneObject {
+                    name: m.name,
+                    mesh: Mesh::new_boxed(mesh.verts, mesh.faces),
+                    color: m.color,
+                    role: LiveRole::parse(m.role.as_deref()),
+                    replaces: m.replaces,
+                });
             }
             Message::Scene {
                 title,
@@ -786,7 +880,7 @@ fn ask_ui(tx: &Sender<Message>, query: Query) -> Result<String> {
 struct SceneData {
     title: Option<String>,
     platform: Option<Platform>,
-    models: Vec<(String, Mesh, Option<[f32; 3]>, LiveRole)>,
+    models: Vec<SceneObject>,
     rotation_deg: Option<[f32; 3]>,
     supports: Option<usize>,
 }
@@ -920,7 +1014,8 @@ fn remember_current(live: &mut Live) {
 
 /// „Vorige Szene“: stellt die Szene vor der letzten Änderung des Assistenten samt ihren Karten
 /// wieder her (ein Schritt); die ersetzte Szene wird zur vorigen, ein zweiter Aufruf geht also
-/// wieder vor.
+/// wieder vor. Drehte die ersetzte Szene ein eigenes Modell (`replaces`) und die wiederhergestellte
+/// nicht, kehrt es in seine Lage beim Export zurück.
 pub fn restore_previous_scene(app: &mut App) {
     let Some(live) = app.live.as_mut() else {
         return;
@@ -931,16 +1026,119 @@ pub fn restore_previous_scene(app: &mut App) {
     let current = live.memory.current.take();
     let current_cards = std::mem::replace(&mut live.cards, cards);
     live.memory.previous = Some((current, current_cards));
+    let was_linked = live.linked;
     match scene {
         Some(scene) => apply_scene(app, scene),
-        None => remove_live_models(app),
+        None => {
+            remove_live_models(app);
+        }
+    }
+    if let Some(id) = was_linked
+        && app.live.as_ref().unwrap().linked != Some(id)
+    {
+        restore_export_placement(app, id);
     }
     let text = tr!("Previous scene restored");
     app.assistant_chat.push_system(text);
     app.live.as_mut().unwrap().push_log(text);
 }
 
-/// Ersetzt die Live-Modelle durch `scene` und merkt sie als aktuelle Szene.
+/// Setzt ein eigenes Modell auf seine Lage beim Export zurück (mit Verlaufseintrag).
+fn restore_export_placement(app: &mut App, id: ModelId) {
+    let live = app.live.as_mut().unwrap();
+    let Some(base) = live.exports.get(&id).copied() else {
+        return;
+    };
+    live.placed.remove(&id);
+    let platform = app.project.slice_config.platform_size;
+    let Some(model) = app.project.models.iter_mut().find(|m| m.id == id) else {
+        return;
+    };
+    let old = (model.mesh.position(), model.mesh.rotation());
+    if old == (base.position, base.rotation) {
+        return;
+    }
+    model.set_rotation(&platform, base.rotation);
+    model.set_position(&platform, base.position);
+    app.history.track_model(id, ModelAction::Transform(old.0, old.1));
+}
+
+/// Ergebnis von [`place_linked`].
+#[derive(Debug, PartialEq)]
+struct Linked {
+    /// Verschiebung der übrigen Szenen-Objekte (Stützen, Marker) zur Lage des Modells
+    shift: Vector3<f32>,
+    /// Lage vorher, falls geändert (für den Verlauf)
+    before: Option<(Vector3<f32>, Vector3<f32>)>,
+    /// Drehung geändert (dann „Alles anzeigen“)
+    rotated: bool,
+}
+
+/// Dreht und verschiebt ein eigenes Modell so, wie der Assistent es in seiner Szene zeigt
+/// (`sent`: Netz der Szene in Plattform-Koordinaten, `rotation_deg`: Drehung relativ zur Lage beim
+/// Export `base`, R = Rz·Ry·Rx). Die XY-Mitte des Modells bleibt, wo sie ist; die Höhe kommt aus
+/// der Szene (Anhebung durch Stützen). Ohne Stützen und ohne neue Drehung bleibt ein noch nicht
+/// platziertes Modell unverändert (nur geladen). `None`, wenn das nicht passt (anderes Netz,
+/// Skalierung seit dem Export geändert, ungleichmäßige Skalierung mit Drehung) – dann zeigt die
+/// App wie bisher eine Kopie.
+fn place_linked(
+    model: &mut Model,
+    base: Placement,
+    sent: &Mesh,
+    rotation_deg: Option<[f32; 3]>,
+    has_supports: bool,
+    placed: bool,
+    platform: &Vector3<Milimeters>,
+) -> Option<Linked> {
+    if model.mesh.face_count() != sent.face_count() {
+        return None;
+    }
+    let scale = model.mesh.scale();
+    if (scale - base.scale).abs().max() > 1e-5 {
+        return None;
+    }
+    let r = rotation_deg.unwrap_or_default().map(f32::to_radians);
+    let turn = Rotation3::from_euler_angles(r[0], r[1], r[2]);
+    let uniform = (scale.x - scale.y).abs() <= 1e-6 * scale.x.abs() && (scale.x - scale.z).abs() <= 1e-6 * scale.x.abs();
+    if turn.angle() > 1e-6 && !uniform {
+        return None;
+    }
+    let r0 = base.rotation;
+    let (rx, ry, rz) = (turn * Rotation3::from_euler_angles(r0.x, r0.y, r0.z)).euler_angles();
+    let rotation = Vector3::new(rx, ry, rz);
+    let old = (model.mesh.position(), model.mesh.rotation());
+    let current = Rotation3::from_euler_angles(old.1.x, old.1.y, old.1.z);
+    let rotated = current.angle_to(&Rotation3::from_euler_angles(rx, ry, rz)) > 1e-4;
+    let target = Bounds3D::from_mesh(sent);
+
+    if rotated || has_supports || placed {
+        let center = model.bounds.center();
+        model.set_rotation(platform, rotation);
+        let b = model.bounds.clone();
+        let delta = Vector3::new(center.x - b.center().x, center.y - b.center().y, target.min.z - b.min.z);
+        model.set_position(platform, model.mesh.position() + delta);
+        // Probe: gleiche Maße wie das Netz des Assistenten, sonst passt die Drehung nicht
+        let (have, want) = (model.bounds.size(), target.size());
+        if (have - want).abs().max() > 0.05 + 0.005 * want.max() {
+            model.set_rotation(platform, old.1);
+            model.set_position(platform, old.0);
+            return None;
+        }
+    }
+    let b = &model.bounds;
+    let shift = Vector3::new(
+        b.center().x - target.center().x,
+        b.center().y - target.center().y,
+        b.min.z - target.min.z,
+    );
+    let now = (model.mesh.position(), model.mesh.rotation());
+    let moved = (now.0 - old.0).abs().max() > 1e-5 || (now.1 - old.1).abs().max() > 1e-6;
+    Some(Linked { shift, before: moved.then_some(old), rotated })
+}
+
+/// Ersetzt die Live-Modelle durch `scene` und merkt sie als aktuelle Szene. Ein Objekt mit
+/// `replaces` (Modell-ID aus `export_model`) wird nicht als Kopie angelegt: Das Original wird
+/// gedreht/verschoben ([`place_linked`]), die übrigen Objekte folgen ihm.
 fn apply_scene(app: &mut App, scene: SceneData) {
     app.live.as_mut().unwrap().memory.current = Some(scene.clone());
     let SceneData { title, platform, models, rotation_deg, supports } = scene;
@@ -954,9 +1152,39 @@ fn apply_scene(app: &mut App, scene: SceneData) {
     let before = live_model_key(app);
     remove_live_models(app);
     let platform_size = app.project.slice_config.platform_size;
+
+    // eigenes Modell an Stelle einer Kopie?
+    let has_supports = models.iter().any(|o| o.role == LiveRole::Supports);
+    let mut linked: Option<(ModelId, Linked)> = None;
+    for obj in models.iter().filter(|o| o.role == LiveRole::Model) {
+        let Some(id) = obj.replaces.map(ModelId::from_raw) else { continue };
+        let live = app.live.as_ref().unwrap();
+        let (Some(base), placed) = (live.exports.get(&id).copied(), live.placed.contains(&id)) else {
+            continue;
+        };
+        let Some(model) = app.project.models.iter_mut().find(|m| m.id == id) else { continue };
+        if let Some(result) = place_linked(model, base, &obj.mesh, rotation_deg, has_supports, placed, &platform_size) {
+            if let Some((pos, rot)) = result.before {
+                app.history.track_model(id, ModelAction::Transform(pos, rot));
+                app.live.as_mut().unwrap().placed.insert(id);
+            }
+            linked = Some((id, result));
+            break;
+        }
+    }
+
     let mut ids = Vec::new();
     let mut roles = Vec::new();
-    for (name, mesh, color, role) in models {
+    for obj in models {
+        let SceneObject { name, mut mesh, color, role, .. } = obj;
+        let shift = match &linked {
+            Some(_) if role == LiveRole::Model => continue, // das Original steht schon da
+            Some((_, l)) => l.shift,
+            None => Vector3::zeros(),
+        };
+        if shift != Vector3::zeros() {
+            mesh.set_position(mesh.position() + shift);
+        }
         let mut model = Model::from_mesh(mesh).with_name(name);
         model = match color {
             Some([r, g, b]) => model.with_color(LinearRgb::new(r, g, b)),
@@ -968,16 +1196,21 @@ fn apply_scene(app: &mut App, scene: SceneData) {
         roles.push(role);
         app.project.models.push(model);
     }
-    // neues Modell gleich auswählen: das mit Rolle „model“, sonst das erste
+    // Modell gleich auswählen: das eigene (verknüpfte), sonst das mit Rolle „model“, sonst das erste
     let pick = roles.iter().position(|r| *r == LiveRole::Model).unwrap_or(0);
-    if let Some(&id) = ids.get(pick) {
+    if let Some(id) = linked.as_ref().map(|(id, _)| *id).or_else(|| ids.get(pick).copied()) {
         app.state.selected.clear();
         app.state.selected.model_clicked(id, false);
     }
     let live = app.live.as_mut().unwrap();
     live.models = ids;
     live.roles = roles;
-    if live_model_key(app).is_some_and(|key| before.as_ref() != Some(&key)) {
+    live.linked = linked.as_ref().map(|(id, _)| *id);
+    let view_all = match &linked {
+        Some((_, l)) => l.rotated,
+        None => live_model_key(app).is_some_and(|key| before.as_ref() != Some(&key)),
+    };
+    if view_all {
         app.state.pending_view_all = true;
     }
     let live = app.live.as_mut().unwrap();
@@ -993,17 +1226,20 @@ fn apply_scene(app: &mut App, scene: SceneData) {
 fn live_model_key(app: &App) -> Option<(String, usize, [i64; 6])> {
     let live = app.live.as_ref()?;
     let pick = live.roles.iter().position(|r| *r == LiveRole::Model).unwrap_or(0);
-    let id = *live.models.get(pick)?;
+    let id = live.linked.or_else(|| live.models.get(pick).copied())?;
     let model = app.project.models.iter().find(|m| m.id == id)?;
     let (min, max) = (model.bounds.min, model.bounds.max);
     let q = |x: f32| (x * 100.0).round() as i64;
     Some((model.name.clone(), model.mesh.face_count(), [q(min.x), q(min.y), q(min.z), q(max.x), q(max.y), q(max.z)]))
 }
 
+/// Entfernt die Live-Objekte des Assistenten; ein verknüpftes eigenes Modell bleibt (in seiner
+/// Lage – zurück mit ⌘Z bzw. „Vorige Szene“).
 fn remove_live_models(app: &mut App) {
     let live = app.live.as_mut().unwrap();
     let ids = std::mem::take(&mut live.models);
     live.roles.clear();
+    live.linked = None;
     live.rotation_deg = None;
     live.supports = None;
     app.project.models.retain(|m| !ids.contains(&m.id));
@@ -1132,6 +1368,14 @@ mod tests {
                                 seen.push(format!("select {name}"));
                                 Ok(Reply::Json(serde_json::json!({"id": name})))
                             }
+                            Query::PickVisibleFaces { question, name } => {
+                                seen.push(format!("pick {question:?} {name:?}"));
+                                Ok(Reply::Json(serde_json::json!({"model": "Hook", "regions": 0})))
+                            }
+                            Query::VisibleFaces { name } => {
+                                seen.push(format!("faces {name:?}"));
+                                Ok(Reply::Json(serde_json::json!({"regions": [{"faces": [4, 5], "side": "vorne"}]})))
+                            }
                         };
                         reply.send(r).unwrap();
                     }
@@ -1156,6 +1400,14 @@ mod tests {
         let tip = r#"{"cmd":"tip","tab":"slice","title":"Harz?","options":["Wie eingestellt",
             {"label":"Elegoo Grau","action":{"select_resin":"elegoo-grau"}},{"label":"Nur Text"}]}"#;
         assert_eq!(handle(tip, &tx, &clients, &mut a).unwrap(), None);
+        // Sichtflächen: wählen lassen nur der Besitzer, lesen jeder
+        let pick = r#"{"cmd":"pick_visible_faces","question":"Welche Seiten sollen schön werden?"}"#;
+        assert!(handle(pick, &tx, &clients, &mut b).is_err());
+        let picked = handle(pick, &tx, &clients, &mut a).unwrap().unwrap();
+        assert!(picked.contains("Hook"), "{picked}");
+        let faces = handle(r#"{"cmd":"visible_faces","name":"Hook"}"#, &tx, &clients, &mut b).unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&faces).unwrap();
+        assert_eq!(v["regions"][0]["faces"], serde_json::json!([4, 5]));
         drop(tx);
         let seen = ui.join().unwrap();
         assert_eq!(seen[0], "list_models");
@@ -1165,5 +1417,65 @@ mod tests {
             seen[3],
             r#"tip ["Wie eingestellt", "Elegoo Grau", "Nur Text"] [None, Some(SelectResin("elegoo-grau")), None]"#
         );
+        assert_eq!(seen[4], r#"pick Some("Welche Seiten sollen schön werden?") None"#);
+        assert_eq!(seen[5], r#"faces Some("Hook")"#);
+    }
+
+    fn cube_mesh(size: f32) -> Mesh {
+        let verts = [
+            [0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.],
+            [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.],
+        ]
+        .map(|[x, y, z]| Vector3::new(x * 2.0, y, z * 3.0) * size)
+        .to_vec();
+        let faces = vec![
+            [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+            [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+        ];
+        Mesh::new(verts, faces)
+    }
+
+    /// Szene des Assistenten mit `replaces`: das Original wird gedreht (R = Rz·Ry·Rx relativ zur
+    /// Lage beim Export), seine XY-Mitte bleibt, die Höhe folgt der Szene; Stützen folgen über
+    /// `shift`. Ohne Drehung und Stützen bleibt es unverändert.
+    #[test]
+    fn linked_model_follows_scene() {
+        let platform = Vector3::new(200.0, 120.0, 220.0).map(Milimeters::new);
+        // Quader 20 × 10 × 30, liegt bei x = 40 auf der Plattform
+        let mut model = Model::from_mesh(cube_mesh(10.0));
+        model.set_position(&platform, Vector3::new(30.0, -5.0, 0.0));
+        let base = Placement::of(&model.mesh);
+        let center = model.bounds.center();
+
+        // nur geladen: Szene zeigt das Netz zentriert, ohne Drehung → nichts ändert sich
+        let mut sent = cube_mesh(10.0);
+        sent.set_position(Vector3::new(-10.0, -5.0, 0.0));
+        let r = place_linked(&mut model, base, &sent, Some([0.0; 3]), false, false, &platform).unwrap();
+        assert_eq!(r.before, None);
+        assert!(!r.rotated);
+        assert!((r.shift - Vector3::new(40.0, 0.0, 0.0)).norm() < 1e-4, "{:?}", r.shift);
+
+        // um X um 90° gedreht und 5 mm angehoben (Stützen): Maße 20 × 30 × 10
+        let mut sent = Mesh::new(
+            cube_mesh(10.0).vertices().iter().map(|v| Rotation3::from_euler_angles(90f32.to_radians(), 0.0, 0.0) * v).collect(),
+            cube_mesh(10.0).faces().to_vec(),
+        );
+        let b = Bounds3D::from_mesh(&sent);
+        sent.set_position(Vector3::new(-b.center().x, -b.center().y, 5.0 - b.min.z));
+        let r = place_linked(&mut model, base, &sent, Some([90.0, 0.0, 0.0]), true, false, &platform).unwrap();
+        assert!(r.rotated);
+        assert_eq!(r.before, Some((base.position, base.rotation)));
+        let size = model.bounds.size();
+        assert!((size - Vector3::new(20.0, 30.0, 10.0)).norm() < 1e-3, "{size:?}");
+        assert!((model.bounds.center().xy() - center.xy()).norm() < 1e-3);
+        assert!((model.bounds.min.z - 5.0).abs() < 1e-4);
+        assert!((r.shift - Vector3::new(40.0, 0.0, 0.0)).norm() < 1e-3, "{:?}", r.shift);
+
+        // passt nicht (andere Drehung als das Netz) → unverändert, Kopie
+        let before = Placement::of(&model.mesh);
+        assert!(place_linked(&mut model, base, &sent, Some([0.0, 90.0, 0.0]), true, true, &platform).is_none());
+        assert_eq!(Placement::of(&model.mesh), before);
+        // anderes Netz
+        assert!(place_linked(&mut model, base, &Mesh::new(vec![], vec![]), None, false, false, &platform).is_none());
     }
 }

@@ -36,6 +36,7 @@ pub mod resins;
 pub mod selected;
 pub mod slice;
 pub mod state;
+pub mod visible_faces;
 
 pub struct App {
     // Core

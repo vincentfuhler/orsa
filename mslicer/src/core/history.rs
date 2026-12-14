@@ -97,6 +97,10 @@ pub enum ModelAction {
     RelativeExposure(u8),
     Collection(Option<CollectionId>),
     Move(usize, Option<CollectionId>),
+    /// mslicer-ai: Lage und Drehung zusammen (Ausrichtung durch den Assistenten)
+    Transform(Vector3<f32>, Vector3<f32>),
+    /// mslicer-ai: Sichtflächen (Regionen aus Dreiecks-Indizes)
+    VisibleFaces(Vec<Vec<u32>>),
 }
 
 impl History {
@@ -330,6 +334,8 @@ impl ModelAction {
             Self::RelativeExposure(_) => ActionDescription::new(tr!("Changed Model Exposure")),
             Self::Collection(_) => ActionDescription::new(tr!("Changed Model Collection")),
             Self::Move(..) => ActionDescription::new(tr!("Moved Model")),
+            Self::Transform(..) => ActionDescription::new(tr!("Oriented by Assistant")),
+            Self::VisibleFaces(_) => ActionDescription::new(tr!("Changed Visible Faces")),
         }
     }
 
@@ -363,6 +369,15 @@ impl ModelAction {
             }
             Self::Collection(collection) => {
                 Self::Collection(mem::replace(&mut model.collection, collection))
+            }
+            Self::Transform(position, rotation) => {
+                let old = (model.mesh.position(), model.mesh.rotation());
+                model.set_rotation(platform_size, rotation);
+                model.set_position(platform_size, position);
+                Self::Transform(old.0, old.1)
+            }
+            Self::VisibleFaces(regions) => {
+                Self::VisibleFaces(mem::replace(&mut model.visible_faces, regions))
             }
             Self::Move(index, collection) => {
                 let current_index = app.project.models.iter().position(|x| x.id == model_id)?;

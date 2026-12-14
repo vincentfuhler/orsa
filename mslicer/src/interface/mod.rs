@@ -8,6 +8,7 @@ pub mod cards;
 pub mod chat;
 pub mod components;
 pub mod elements;
+pub mod face_pick;
 pub mod flyouts;
 pub mod keybinds;
 pub mod panels;

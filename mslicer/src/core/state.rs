@@ -31,6 +31,8 @@ pub struct UiState {
     // support stuff
     pub workspace: WorkspaceHover,
     pub hovered_geometry: Option<GeometryHit>,
+    /// mslicer-ai: Wahlmodus „Sichtflächen“ (Klicks markieren Flächen statt zu wählen)
+    pub face_pick: Option<crate::core::visible_faces::FacePick>,
 
     // selections
     pub select_start: Option<Vec2>,

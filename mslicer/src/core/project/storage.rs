@@ -52,6 +52,10 @@ const MSAI_MAGIC: &[u8] = b"MSAI-RESIN";
 /// mslicer-ai: Kennung des optionalen Abschnitts mit der Session-ID des Claude-Chats
 /// (gleiche Länge wie [`MSAI_MAGIC`], damit ältere Builds ihn sauber überspringen).
 const MSAI_CHAT_MAGIC: &[u8] = b"MSAI-CHATS";
+/// mslicer-ai: Abschnitt mit den Sichtflächen der Modelle (Regionen aus Dreiecks-Indizes, siehe
+/// [`crate::core::visible_faces::encode`]). Steht als letzter Abschnitt in der Datei, damit
+/// ältere Builds (die bei unbekannter Kennung aufhören zu lesen) die anderen noch finden.
+const MSAI_VISIBLE_MAGIC: &[u8] = b"MSAI-VISFC";
 const DESCRIPTION: &str = concatcp!(
     "Saved by mslicer v",
     crate::VERSION,
@@ -212,6 +216,16 @@ impl Project {
             ser.write_u32_be(session.len() as u32);
             ser.write_bytes(session.as_bytes());
         }
+        let visible: Vec<(u32, &[Vec<u32>])> = (self.models.iter().enumerate())
+            .filter(|(_, m)| !m.visible_faces.is_empty())
+            .map(|(i, m)| (i as u32, m.visible_faces.as_slice()))
+            .collect();
+        if !visible.is_empty() {
+            let bytes = crate::core::visible_faces::encode(&visible);
+            ser.write_bytes(MSAI_VISIBLE_MAGIC);
+            ser.write_u32_be(bytes.len() as u32);
+            ser.write_bytes(&bytes);
+        }
         progress.set_finished();
     }
 
@@ -246,7 +260,7 @@ impl Project {
             .map(|_| Arc::new(deserialize_mesh_inner(des, &progress)))
             .collect::<Vec<_>>();
 
-        let models = (models.into_iter())
+        let mut models: Vec<Model> = (models.into_iter())
             .map(|x| {
                 let mesh = meshes[x.mesh as usize].clone();
                 x.into_model(mesh)
@@ -267,6 +281,17 @@ impl Project {
         let mut session_id = None;
         while des.size().saturating_sub(des.pos()) >= MSAI_MAGIC.len() + 4 {
             let magic = des.read_bytes(MSAI_MAGIC.len()).into_owned();
+            if magic == MSAI_VISIBLE_MAGIC {
+                let len = des.read_u32_be() as usize;
+                let bytes = des.read_bytes(len).into_owned();
+                for (index, regions) in crate::core::visible_faces::decode(&bytes) {
+                    if let Some(model) = models.get_mut(index as usize) {
+                        let count = model.mesh.face_count();
+                        model.visible_faces = crate::core::visible_faces::sanitize(regions, count);
+                    }
+                }
+                continue;
+            }
             let target = if magic == MSAI_MAGIC {
                 &mut resin
             } else if magic == MSAI_CHAT_MAGIC {
@@ -385,6 +410,33 @@ mod msai_tests {
             let back = Project::deserialize(&mut des, Progress::new()).unwrap();
             assert_eq!(back.resin, resin);
         }
+    }
+
+    /// Sichtflächen überstehen Speichern/Laden; Dateien ohne Abschnitt laden wie bisher.
+    #[test]
+    fn visible_faces_roundtrip() {
+        let verts = vec![
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        ];
+        let faces = vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]];
+        let mut a = Model::from_mesh(Mesh::new(verts.clone(), faces.clone())).with_name("A".into());
+        a.visible_faces = vec![vec![1], vec![2, 3]];
+        let b = Model::from_mesh(Mesh::new(verts, faces)).with_name("B".into());
+        let project = Project {
+            resin: Some("harz".into()),
+            models: vec![b, a],
+            ..Default::default()
+        };
+        let mut ser = DynamicSerializer::new();
+        project.serialize(&mut ser, Progress::new());
+        let bytes = ser.into_inner();
+        let back = Project::deserialize(&mut SliceDeserializer::new(&bytes), Progress::new()).unwrap();
+        assert!(back.models[0].visible_faces.is_empty());
+        assert_eq!(back.models[1].visible_faces, vec![vec![1], vec![2, 3]]);
+        assert_eq!(back.resin.as_deref(), Some("harz"));
     }
 
     #[test]

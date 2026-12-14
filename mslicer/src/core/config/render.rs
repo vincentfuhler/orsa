@@ -25,6 +25,8 @@ pub struct RenderConfig {
     pub bounding_box: DebugRender,
     pub overhangs: (bool, f32),
     pub basis_size: f32,
+    /// mslicer-ai: Sichtflächen der Modelle einfärben
+    pub visible_faces: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -151,6 +153,7 @@ impl Default for RenderConfig {
             normals: DebugRender::new().with_color(SRgb::new(0.5, 0.5, 1.0)),
             bounding_box: DebugRender::new().with_color(SRgb::new(1.0, 0.5, 1.0)),
             basis_size: 100.0,
+            visible_faces: true,
         }
     }
 }

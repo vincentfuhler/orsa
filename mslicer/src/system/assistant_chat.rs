@@ -1442,6 +1442,25 @@ impl AssistantChat {
         }
     }
 
+    /// Aktion hinter Option `choice` des Vorschlags `index` (falls er noch offen ist).
+    pub fn tip_action(&self, index: usize, choice: &str) -> Option<TipAction> {
+        match self.entries.get(index) {
+            Some(ChatEntry::Tip { options, actions, answer: None, .. }) => {
+                let i = options.iter().position(|o| o == choice)?;
+                actions.get(i).cloned().flatten()
+            }
+            _ => None,
+        }
+    }
+
+    /// Setzt bzw. löscht die angezeigte Antwort eines Vorschlags, ohne eine Aktion auszulösen
+    /// (Sichtflächen: „wird gewählt …“, Ergebnis, bei Abbruch wieder offen).
+    pub fn set_tip_answer(&mut self, index: usize, text: Option<String>) {
+        if let Some(ChatEntry::Tip { answer, .. }) = self.entries.get_mut(index) {
+            *answer = text;
+        }
+    }
+
     /// Ausstehende Aktionen angeklickter Antwortoptionen (leert die Liste).
     pub fn take_tip_actions(&mut self) -> Vec<TipAction> {
         std::mem::take(&mut self.tip_actions)

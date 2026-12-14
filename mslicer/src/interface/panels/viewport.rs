@@ -70,7 +70,10 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
         app.state.support_preview = None;
     }
 
-    if response.clicked() && !is_moving {
+    // mslicer-ai: im Sichtflächen-Modus markieren Klicks Flächen (Kamera bleibt)
+    if response.clicked() && !is_moving && app.state.face_pick.is_some() {
+        crate::interface::face_pick::click(app);
+    } else if response.clicked() && !is_moving {
         match app.state.tool {
             Tool::Select => {
                 if let Some(hover) = app.state.hovered_geometry {
@@ -127,7 +130,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     paint_area_selection(painter, app, &rect, px);
     let gizmo = app.config.render.basis_size;
     crate::interface::theme::axis_gizmo(ui, &mut app.camera, rect, gizmo, app.config.ui.theme);
-    tool_keys_and_hint(app, ui, &rect);
+    if app.state.face_pick.is_some() {
+        crate::interface::face_pick::overlay(app, ctx, rect);
+    } else {
+        tool_keys_and_hint(app, ui, &rect);
+    }
     crate::interface::cards::ui(app, ctx, rect, true);
 
     // Can't just use `response.contains_pointer()` since the hover overlay can

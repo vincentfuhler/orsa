@@ -635,9 +635,19 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
                     deg3([r.x, r.y, r.z])
                 }
             };
+            let visible = match m.visible_faces.len() {
+                0 => "–".to_owned(),
+                n => {
+                    let sides = crate::core::visible_faces::sides(&m.mesh, &m.visible_faces);
+                    let mut labels: Vec<&str> = sides.iter().map(|s| s.label()).collect();
+                    labels.dedup();
+                    format!("{n} ({})", labels.join(", "))
+                }
+            };
             vec![
                 (tr!("Rotation"), rotation),
                 (tr!("Height"), format!("{} mm", de(size.z, 1))),
+                (tr!("Visible Faces"), visible),
             ]
         }
         RibbonTab::Supports => vec![
@@ -697,6 +707,10 @@ fn model_menu(app: &mut App, ui: &mut Ui, i: usize, delete: &mut Option<ModelId>
         history_tracked_model((editing, ui, &mut app.history), (id, || ModelAction::RelativeExposure(model.exposure)));
         editing.then(|| model.exposure = (value * 2.55).round() as u8);
     });
+    if ui.button(tr!("Set Visible Faces")).on_hover_text(tr!("Click the faces in the 3D view that should look good – Claude keeps supports off them.")).clicked() {
+        crate::interface::face_pick::start(app, Some(id), None);
+        ui.close();
+    }
     ui.separator();
     if ui.button(tr!("Duplicate")).clicked() {
         app.state.selected.model_clicked(id, false);

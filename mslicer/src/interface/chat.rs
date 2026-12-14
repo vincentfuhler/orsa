@@ -34,9 +34,10 @@ use egui_phosphor::regular::{
 };
 
 use crate::{
-    core::App,
+    core::{App, project::model::ModelId},
     interface::{
         cards::{self, ASSIST_YELLOW},
+        face_pick,
         ribbon::{self, RibbonTab},
         shortcuts,
         theme::ACCENT,
@@ -47,6 +48,7 @@ use crate::{
             short_tool_name,
         },
         live::{self, Live, LogLevel},
+        live_query::TipAction,
     },
 };
 
@@ -785,6 +787,12 @@ fn history(app: &mut App, ui: &mut Ui) {
                 send(app, &ctx, &text, false);
             }
             Act::Answer(index, choice, title) => {
+                // „In der 3D-Ansicht wählen“: Wahlmodus starten; die Nachricht an Claude
+                // folgt erst mit „Fertig“
+                if let Some(TipAction::PickVisibleFaces(model)) = app.assistant_chat.tip_action(index, &choice) {
+                    face_pick::start(app, model.map(ModelId::from_raw), Some(index));
+                    continue;
+                }
                 let text = format!("{choice} ({}: {title})", tr!("Suggestion"));
                 if send(app, &ctx, &text, false) {
                     app.assistant_chat.answer_tip(index, &choice);
