@@ -998,9 +998,6 @@ pub fn undo(ui: &Ui) -> ImageSource<'static> {
 pub fn redo(ui: &Ui) -> ImageSource<'static> {
     icon!("redo").for_ui(ui)
 }
-pub fn assistant_icon(ui: &Ui) -> ImageSource<'static> {
-    icon!("claude").for_ui(ui)
-}
 
 /// Hauptaktion (blau gefüllt), z. B. Slicen.
 fn primary(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {

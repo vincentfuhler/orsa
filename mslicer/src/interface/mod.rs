@@ -34,4 +34,6 @@ pub fn ui(app: &mut App, ctx: &Context) {
     CentralPanel::default()
         .frame(Frame::NONE)
         .show(ctx, |ui| panels::scene(app, ui, ctx));
+    // mslicer-ai: Ziehrand der Chat-Leiste nach der Szene, damit er über der 3D-Ansicht liegt
+    chat::resize_edge(ctx);
 }

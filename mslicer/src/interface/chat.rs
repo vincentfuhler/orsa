@@ -2,10 +2,11 @@
 //! Claude-Code-CLI (Backend: [`crate::system::assistant_chat`]).
 //!
 //! - Angedockt rechts (`SidePanel`, 300 px bis 50 % des Fensters, Breite als Anteil des Fensters
-//!   in der Konfiguration, Standard 1/3);
+//!   in der Konfiguration, Standard 1/3; Ziehrand links mit Akzentkante, siehe [`resize_edge`]);
 //!   die Szene wird schmaler, die Karten bleiben in der Szene. Eingeklappt ein 36-px-Streifen mit
 //!   Stern, Punkt für Ungelesenes und Drehsymbol während eines Laufs. ⌘J klappt auf und zu.
-//! - Kopf: Status-Pille (prüft … / nicht verbunden / verbunden · Abo / arbeitet), Hinweis zum
+//! - Kopf: Status-Pille als einzige Statusangabe (prüft … / nicht angemeldet / verbunden /
+//!   arbeitet …); Live-Kanal nur, wenn eine andere Sitzung übernehmen will. Hinweis zum
 //!   Abo-Limit, Stopp, Menü „…“ (Neue Unterhaltung, Vorige Szene, …).
 //! - Verbinden (G9d): mslicer prüft die Anmeldung selbst (`claude auth status`: beim Start, beim
 //!   Aufklappen, wenn das Fenster den Fokus zurückbekommt, alle 3 s solange die Karte sichtbar
@@ -24,11 +25,11 @@ use egui::{
     Align, Align2, Button, CentralPanel, CollapsingHeader, Color32, Context, CornerRadius,
     CursorIcon, FontId, Frame, Id, Key, KeyboardShortcut, Label, Layout, Margin, Modifiers,
     OpenUrl, Rect, RichText, ScrollArea, Sense, SidePanel, Spinner, Stroke, TextEdit,
-    TopBottomPanel, Ui, containers::panel::PanelState, pos2, vec2,
+    TopBottomPanel, Ui, UiBuilder, LayerId, pos2, vec2,
 };
 use egui_phosphor::regular::{
-    ARROW_DOWN, ARROW_RIGHT, ARROW_UP, CARET_DOWN, CARET_RIGHT, CHECK, CHECK_CIRCLE, COPY,
-    CROSSHAIR_SIMPLE, DOTS_THREE, NUMBER_CIRCLE_ONE, NUMBER_CIRCLE_THREE, NUMBER_CIRCLE_TWO,
+    ARROW_DOWN, ARROW_RIGHT, ARROW_UP, CARET_DOWN, CARET_RIGHT, CHECK, COPY,
+    CROSSHAIR_SIMPLE, DOTS_THREE,
     PLUGS_CONNECTED, STOP, X,
 };
 
@@ -58,6 +59,9 @@ const AUTH_POLL: Duration = Duration::from_secs(3);
 /// Durchmesser des runden Senden-/Abbrechen-Knopfs
 const SEND_SIZE: f32 = 28.0;
 const STRIP_WIDTH: f32 = 36.0;
+/// Ziehrand der Leiste: Id-Zusatz und halbe Greifbreite (px)
+const EDGE_ID: &str = "__edge";
+const EDGE_GRAB: f32 = 6.0;
 /// Das Eingabefeld wächst bis zu so vielen Zeilen, dann scrollt es.
 const INPUT_ROWS: f32 = 6.0;
 const INPUT_ID: &str = "mslicer_ai_chat_input";
@@ -321,26 +325,27 @@ fn panel_width(frac: f32, total: f32) -> f32 {
     (frac.min(MAX_FRAC) * total).clamp(MIN_WIDTH, (total * MAX_FRAC).max(MIN_WIDTH))
 }
 
-/// Die Leiste. Ihre Breite kommt in jedem Frame aus `chat_width_frac`, nicht aus dem Rechteck,
-/// das egui sich vom letzten Frame merkt: Dieses wuchs mit überbreitem Inhalt (das Eingabefeld
-/// war um seinen Innenrand breiter als die Leiste) Frame für Frame bis zum Maximum von 50 % –
-/// die Leiste „sprang zurück“. Nur während des Ziehens bestimmt egui die Breite; sie wird dann
-/// als Anteil der Fensterbreite gespeichert.
+/// Die Leiste. Ihre Breite kommt in jedem Frame aus `chat_width_frac` (`exact_width`), nicht aus
+/// dem Rechteck, das egui sich vom letzten Frame merkt: Dieses wuchs mit überbreitem Inhalt Frame
+/// für Frame bis zum Maximum von 50 % – die Leiste „sprang zurück“. Gezogen wird am eigenen
+/// Ziehrand ([`resize_edge`]); seine Antwort aus diesem Frame setzt die Breite hier ohne Verzug.
 fn panel(app: &mut App, ctx: &Context) {
     let id = Id::new(PANEL_ID);
-    let total = ctx.content_rect().width();
+    let content = ctx.content_rect();
+    let total = content.width();
     let max = (total * MAX_FRAC).max(MIN_WIDTH);
-    let width = panel_width(app.config.ui.chat_width_frac, total);
-    let resize = ctx.read_response(id.with("__resize"));
-    let dragging = resize.as_ref().is_some_and(|r| r.dragged());
-    if !dragging {
-        let rect = Rect::from_min_size(pos2(total - width, 0.0), vec2(width, 1.0));
-        ctx.data_mut(|d| d.insert_persisted(id, PanelState { rect }));
+    if total > 0.0
+        && let Some(edge) = ctx.read_response(id.with(EDGE_ID))
+        && edge.dragged()
+        && let Some(pointer) = edge.interact_pointer_pos()
+    {
+        let w = (content.right() - pointer.x).clamp(MIN_WIDTH, max);
+        app.config.ui.chat_width_frac = (w / total).min(MAX_FRAC);
     }
+    let width = panel_width(app.config.ui.chat_width_frac, total);
     let resp = SidePanel::right(id)
-        .resizable(true)
-        .default_width(width)
-        .width_range(MIN_WIDTH..=max)
+        .resizable(false)
+        .exact_width(width)
         .frame(Frame::new().fill(ctx.style().visuals.panel_fill))
         .show(ctx, |ui| {
             TopBottomPanel::top("mslicer_ai_chat_head")
@@ -363,14 +368,39 @@ fn panel(app: &mut App, ctx: &Context) {
                 }))
                 .show_inside(ui, |ui| history(app, ui));
         });
-    // Breite aus dem Zeiger wie in egui (das Rechteck des Inhalts kann breiter sein)
-    let pointer = resize.and_then(|r| r.interact_pointer_pos());
-    if dragging
-        && total > 0.0
-        && let Some(pointer) = pointer
-    {
-        let w = (resp.response.rect.right() - pointer.x).clamp(MIN_WIDTH, max);
-        app.config.ui.chat_width_frac = (w / total).min(MAX_FRAC);
+    ctx.data_mut(|d| d.insert_temp(id.with(EDGE_ID), Some(resp.response.rect)));
+}
+
+/// Ziehrand am linken Rand der Leiste. Wird nach der Szene aufgerufen
+/// ([`crate::interface::ui`]): egui gibt einen Zug dem zuletzt angemeldeten Widget unter dem
+/// Zeiger. Der eingebaute Rand von `SidePanel` liegt unter der 3D-Ansicht (diese sieht Klick und
+/// Zug über die ganze Fläche) – auf deren Seite drehte ein Zug am Rand die Kamera statt die
+/// Leiste zu verbreitern. Greifbar ± [`EDGE_GRAB`] px, bei Berührung eine Kante in Akzentfarbe
+/// und der Ziehcursor.
+pub fn resize_edge(ctx: &Context) {
+    let id = Id::new(PANEL_ID).with(EDGE_ID);
+    // nur in Frames, in denen die Leiste gezeigt wurde
+    let Some(panel) = ctx.data_mut(|d| d.remove_temp::<Option<Rect>>(id)).flatten() else {
+        return;
+    };
+    if !panel.is_positive() {
+        return;
+    }
+    let x = panel.left();
+    let grab = ctx.style().interaction.resize_grab_radius_side.max(EDGE_GRAB);
+    let rect = Rect::from_x_y_ranges(x - grab..=x + grab, panel.y_range());
+    let ui = Ui::new(
+        ctx.clone(),
+        id.with("ui"),
+        UiBuilder::new().layer_id(LayerId::background()).max_rect(rect),
+    );
+    let resp = ui.interact(rect, id, Sense::drag());
+    if resp.hovered() || resp.dragged() {
+        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+        let width = if resp.dragged() { 3.0 } else { 2.0 };
+        // Kante innen an der Leiste, über der Szene und dem Inhalt der Leiste
+        let line = x + 0.5 * width;
+        ui.painter().vline(line, panel.y_range(), Stroke::new(width, ACCENT));
     }
 }
 
@@ -445,36 +475,27 @@ fn header(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    // Live-Kanal: wer die Szene steuert, ggf. wer übernehmen möchte
-    if let Some(live) = app.live.as_ref() {
-        let owner = live.owner();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let color = if owner.is_some() { ok_color(ui) } else { weak };
-            let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 4.0, color);
-            let text = match &owner {
-                Some(o) if o.starts_with(live::CHAT_CLIENT_PREFIX) => {
-                    tr!("Chat connected").to_owned()
-                }
-                Some(o) => format!("{} {o}", tr!("connected to")),
-                None if live.connected() => tr!("connected").to_owned(),
-                None => tr!("waiting for connection").to_owned(),
+    // Live-Kanal nur, wenn er den Nutzer betrifft: eine andere Sitzung möchte die Szene steuern
+    // bzw. steuert sie und hält den Chat davon ab. Im Normalbetrieb (der Chat steuert, oder es ist
+    // noch niemand verbunden) keine eigene Zeile – den Status trägt allein die Pille.
+    if let Some(live) = app.live.as_ref()
+        && let Some(client) = live.pending_client()
+    {
+        ui.horizontal_wrapped(|ui| {
+            let warn = crate::interface::theme::warn_text_for(ui.visuals());
+            let text = if client.starts_with(live::CHAT_CLIENT_PREFIX) {
+                let owner = live.owner().unwrap_or_default();
+                format!("{} ({owner}) –", tr!("Another session controls the scene"))
+            } else {
+                format!("{client} {}", tr!("wants to take over the scene –"))
             };
-            let resp = ui.add(Label::new(RichText::new(text).size(12.0).color(weak)).truncate());
-            resp.on_hover_ui(|ui| live_tooltip(ui, live));
+            ui.label(RichText::new(text).size(12.0).color(warn))
+                .on_hover_ui(|ui| live_tooltip(ui, live));
+            ui.small_button(tr!("Take Over"))
+                .on_hover_text(tr!("Gives this session the right to change the scene."))
+                .clicked()
+                .then(|| action = Some(HeadAction::TakeOver(client.clone())));
         });
-        if let Some(client) = live.pending_client() {
-            ui.horizontal_wrapped(|ui| {
-                let warn = crate::interface::theme::warn_text_for(ui.visuals());
-                let text = format!("{client} {}", tr!("wants to take over the scene –"));
-                ui.label(RichText::new(text).size(12.0).color(warn));
-                ui.small_button(tr!("Take Over"))
-                    .on_hover_text(tr!("Gives this session the right to change the scene."))
-                    .clicked()
-                    .then(|| action = Some(HeadAction::TakeOver(client.clone())));
-            });
-        }
     }
 
     if let Some(hint) = setup_hint(chat) {
@@ -510,19 +531,21 @@ fn header(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Status-Pille im Kopf: grau „prüft …“, gelb „nicht verbunden“, grün „verbunden · Abo“, blau
-/// „arbeitet“. Die Farbe trägt der Punkt, der Text bleibt in Textfarbe (Kontrast).
+/// Status-Pille im Kopf – die einzige Statusangabe des Assistenten (die Titelzeile zeigt keinen
+/// eigenen): grau „prüft …“, gelb „nicht installiert“ / „nicht angemeldet“, grün „verbunden“,
+/// blau „arbeitet …“. Die Farbe trägt der Punkt, der Text bleibt in Textfarbe (Kontrast).
 fn status_pill(ui: &mut Ui, chat: &AssistantChat) {
     let weak = ui.visuals().weak_text_color();
     let (text, color) = if chat.is_busy() {
-        (tr!("working"), ACCENT)
+        (tr!("working …"), ACCENT)
     } else {
         match chat.connection() {
             Connection::Checking => (tr!("checking …"), weak),
-            Connection::Missing | Connection::SignedOut { .. } | Connection::ApiKey(_) => {
-                (tr!("not connected"), ASSIST_YELLOW)
+            Connection::Missing => (tr!("not installed"), ASSIST_YELLOW),
+            Connection::SignedOut { .. } | Connection::ApiKey(_) => {
+                (tr!("not signed in"), ASSIST_YELLOW)
             }
-            Connection::Connected => (tr!("connected · subscription"), ok_color(ui)),
+            Connection::Connected => (tr!("connected"), ok_color(ui)),
             Connection::Unknown => (tr!("ready"), weak),
         }
     };
@@ -822,7 +845,8 @@ fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &
             ui.add_space(4.0);
 
             // 1. installiert
-            step(ui, NUMBER_CIRCLE_ONE, installed, |ui| {
+            let first = if installed { StepState::Done } else { StepState::Active };
+            step(ui, 1, first, |ui| {
                 let mut title = tr!("Claude Code is installed").to_owned();
                 if let Some(version) = chat.cli_version().filter(|_| installed) {
                     title = format!("{title} ({version})");
@@ -843,7 +867,12 @@ fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &
 
             // 2. anmelden
             let signed_in = conn == Connection::Connected;
-            step(ui, NUMBER_CIRCLE_TWO, signed_in, |ui| {
+            let second = match (signed_in, installed) {
+                (true, _) => StepState::Done,
+                (false, true) => StepState::Active,
+                (false, false) => StepState::Open,
+            };
+            step(ui, 2, second, |ui| {
                 ui.add(Label::new(RichText::new(tr!("Sign in with your Claude account")).size(12.5).strong()).wrap());
                 if !installed || signed_in {
                     return;
@@ -888,7 +917,8 @@ fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &
             });
 
             // 3. automatische Prüfung
-            step(ui, NUMBER_CIRCLE_THREE, signed_in, |ui| {
+            let third = if signed_in { StepState::Done } else { StepState::Open };
+            step(ui, 3, third, |ui| {
                 ui.add(Label::new(RichText::new(tr!("mslicer checks the connection")).size(12.5).strong()).wrap());
                 ui.horizontal_wrapped(|ui| {
                     if chat.auth_checking() {
@@ -919,19 +949,59 @@ fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &
         });
 }
 
-/// Schritt der Verbinden-Karte: Nummer bzw. grünes Häkchen links, Inhalt rechts.
-fn step(ui: &mut Ui, number: &str, done: bool, add: impl FnOnce(&mut Ui)) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepState {
+    Open,
+    Active,
+    Done,
+}
+
+/// Durchmesser der Schritt-Symbole der Verbinden-Karte
+const STEP_ICON: f32 = 18.0;
+
+/// Schritt der Verbinden-Karte: Symbol links (offen / aktiv / erledigt), Inhalt rechts.
+fn step(ui: &mut Ui, number: u8, state: StepState, add: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
-        let (icon, color) = match done {
-            true => (CHECK_CIRCLE, ok_color(ui)),
-            false => (number, ui.visuals().weak_text_color()),
-        };
-        ui.label(RichText::new(icon).size(16.0).color(color));
+        let (rect, _) = ui.allocate_exact_size(vec2(STEP_ICON, STEP_ICON), Sense::hover());
+        step_icon(ui, rect, number, state);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             add(ui)
         });
     });
+}
+
+/// Schritt-Symbol, selbst gezeichnet statt Phosphor-Ziffernglyphe (NUMBER_CIRCLE_THREE kam
+/// abgeschnitten und schwarz): offen = grauer Ring mit Nummer, aktiv = Ring und Nummer in
+/// Akzentfarbe, erledigt = grüne Scheibe mit Häkchen. Alle gleich groß, Farben aus den Visuals.
+fn step_icon(ui: &Ui, rect: Rect, number: u8, state: StepState) {
+    let painter = ui.painter();
+    let c = rect.center();
+    let r = rect.width() / 2.0 - 1.0;
+    let dark = ui.visuals().dark_mode;
+    match state {
+        StepState::Done => {
+            painter.circle_filled(c, r, ok_color(ui));
+            let fg = if dark { Color32::from_gray(20) } else { Color32::WHITE };
+            let pts = vec![
+                c + vec2(-0.45 * r, 0.02 * r),
+                c + vec2(-0.12 * r, 0.36 * r),
+                c + vec2(0.46 * r, -0.34 * r),
+            ];
+            painter.line(pts, Stroke::new(1.8_f32, fg));
+        }
+        StepState::Active | StepState::Open => {
+            let color = match state {
+                // helleres Blau im dunklen Modus (Kontrast ≥ 3 : 1 gegen den Kartengrund)
+                StepState::Active if dark => Color32::from_rgb(96, 170, 238),
+                StepState::Active => ACCENT,
+                _ => ui.visuals().weak_text_color(),
+            };
+            painter.circle_stroke(c, r - 0.5, Stroke::new(1.5_f32, color));
+            let font = FontId::proportional(11.0);
+            painter.text(c, Align2::CENTER_CENTER, number.to_string(), font, color);
+        }
+    }
 }
 
 /// Fehler, die die Verbinden-Karte erklärt (CLI fehlt, nicht angemeldet, API-Schlüssel).

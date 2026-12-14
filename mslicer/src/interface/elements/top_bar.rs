@@ -29,9 +29,9 @@ const LINK_REPORT_BUG: &str = "https://github.com/connorslade/mslicer/issues/new
 
 /// mslicer-ai: Titelzeile (ersetzt die klassische Menüzeile). Enthält nur, was nicht ins
 /// Menüband gehört: Datei-Menü (Projekt), Rückgängig/Wiederholen, Projektname,
-/// Assistent-Status, Hintergrundaufgaben, Hilfe, Einstellungen sowie rechts „Slicen“ (aus
+/// Hintergrundaufgaben, Hilfe, Einstellungen sowie rechts „Slicen“ (aus
 /// jedem Reiter erreichbar). Alles andere, auch die Druckerwahl (Slicen › Drucker), steht im
-/// Menüband.
+/// Menüband. Den Assistent-Status zeigt allein der Kopf der Chat-Leiste.
 pub fn ui(app: &mut App, ctx: &Context) {
     shortcuts::handle(app, ctx);
 
@@ -63,7 +63,6 @@ pub fn ui(app: &mut App, ctx: &Context) {
                         .then(|| crate::interface::settings::toggle(ctx));
                     help_menu(app, ui);
                     tasks_button(app, ctx, ui);
-                    assistant_status(app, ui);
                     ui.take_available_width();
                 });
             });
@@ -197,20 +196,6 @@ fn history_buttons(app: &mut App, ui: &mut Ui, ctx: &Context) {
         .on_hover_text(tr!("History"));
     });
     ui.spacing_mut().item_spacing.x = 6.0;
-}
-
-fn assistant_status(app: &App, ui: &mut Ui) {
-    if !app.config.ui.assistant {
-        return;
-    }
-    let Some(live) = &app.live else { return };
-    let (text, color) = if live.connected() {
-        (tr!("Assistant connected"), ui.visuals().text_color())
-    } else {
-        (tr!("Assistant disconnected"), ui.visuals().weak_text_color())
-    };
-    ui.label(RichText::new(text).color(color).size(12.5));
-    ui.add(Image::new(ribbon::assistant_icon(ui)).fit_to_exact_size(vec2(14.0, 14.0)));
 }
 
 fn help_menu(app: &mut App, ui: &mut Ui) {
