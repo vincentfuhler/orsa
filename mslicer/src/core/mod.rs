@@ -96,6 +96,7 @@ impl App {
             assistant_chat: crate::system::assistant_chat::AssistantChat::new(
                 config.ui.assistant_cli.clone(),
                 config.ui.assistant_cwd.clone(),
+                config.ui.assistant_model.clone(),
                 None,
             ),
             config,
