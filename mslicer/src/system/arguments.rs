@@ -14,7 +14,8 @@ use crate::{
 pub struct Args {
     pub open: OpenInto,
     pub install: bool,
-    /// mslicer-ai: Live-Kanal für externe Steuerung öffnen (siehe `system::live`).
+    /// mslicer-ai: Live-Kanal für externe Steuerung öffnen (siehe `system::live`); mit
+    /// eingeschaltetem Assistenten startet er ohnehin, das Flag braucht es nur bei Assistent aus.
     pub live: bool,
 }
 

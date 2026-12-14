@@ -8,7 +8,7 @@
 //!
 //! Nur Information und wenige Aktionen – Einstellungen stehen im Menüband.
 
-use common::{misc::separate_thousands, units::Centimeter};
+use common::units::Centimeter;
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, DragValue, FontId,
     Frame, Id, Label, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
@@ -207,6 +207,47 @@ fn short_path(word: &str) -> String {
         Some(name) if is_path => word.replacen(core, name, 1),
         _ => word.to_owned(),
     }
+}
+
+/// Kürzt `text` in der Mitte mit „…“, bis er (gemessen mit der Schrift `font`) in `max_width`
+/// passt; Anfang und Ende samt Dateiendung bleiben („AxxSolder_SDC02…ausrichtung.stl“).
+pub(crate) fn elide_middle(ui: &Ui, text: &str, font: &FontId, max_width: f32) -> String {
+    let painter = ui.painter();
+    elide_middle_with(text, max_width, |s| {
+        painter.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE).size().x
+    })
+}
+
+/// [`elide_middle`] mit beliebiger Breitenmessung (testbar ohne Schriften).
+fn elide_middle_with(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() || measure(text) <= max_width {
+        return text.to_owned();
+    }
+    // Dateiendung („.stl“) möglichst ganz behalten
+    let ext = text
+        .rfind('.')
+        .map(|p| text[p..].chars().count())
+        .filter(|&n| n <= 8 && n < chars.len())
+        .unwrap_or(0);
+    let build = |n: usize| {
+        let tail = (n / 2).max(ext.min(n));
+        let mut out: String = chars[..n - tail].iter().collect();
+        out.push('…');
+        out.extend(&chars[chars.len() - tail..]);
+        out
+    };
+    // größte Zeichenzahl, die passt (n = 0 ergibt nur „…“)
+    let (mut lo, mut hi) = (0, chars.len() - 1);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if measure(&build(mid)) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    build(lo)
 }
 
 // ---------------------------------------------------------------- Rahmen und Bausteine
@@ -520,8 +561,9 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         p.rect_filled(rect, 0.0, st.head_bg.gamma_multiply(0.6));
     }
 
+    let mut tooltip = None;
     let model = &mut app.project.models[i];
-    let faces = format!("{} {}", separate_thousands(model.mesh.face_count()), tr!("triangles"));
+    let faces = format!("{} {}", crate::i18n::thousands(model.mesh.face_count()), tr!("triangles"));
     let right = p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, &faces, egui::FontId::proportional(11.5), st.weak);
 
     let name_rect = Rect::from_min_max(pos2(rect.left() + left, rect.top()), pos2(right.left() - 8.0, rect.bottom()));
@@ -531,9 +573,15 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
             name = format!("{EYE_SLASH} {name}");
         }
         let color = if model.hidden { st.weak } else { st.value };
-        let galley = ui.painter().layout(name, egui::FontId::proportional(12.5), color, name_rect.width());
+        // einzeilig, in der Mitte gekürzt; voller Name im Tooltip
+        let font = egui::FontId::proportional(12.5);
+        let short = elide_middle(ui, &name, &font, name_rect.width());
+        let galley = ui.painter().layout_no_wrap(short.clone(), font, color);
         let y = name_rect.center().y - galley.size().y / 2.0;
         ui.painter().with_clip_rect(name_rect).galley(pos2(name_rect.left(), y), galley, color);
+        if short != name {
+            tooltip = Some(name);
+        }
     } else {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name_rect.shrink2(vec2(0.0, 3.0))));
         let text_edit = TextEdit::singleline(&mut model.name).desired_width(name_rect.width()).show(&mut child);
@@ -549,6 +597,10 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         history_tracked_model((editing, &mut child, &mut app.history), (id, || ModelAction::Name(model.name.clone())));
     }
 
+    let resp = match tooltip {
+        Some(name) => resp.on_hover_text(name),
+        None => resp,
+    };
     if resp.clicked() {
         app.state.selected.model_clicked(id, ui.input(|x| x.modifiers.shift));
     }
@@ -832,7 +884,7 @@ fn mesh_result(app: &mut App, ui: &mut Ui, st: &Style) {
     let size = m.bounds.size();
     let longest = size.x.max(size.y).max(size.z);
     block(ui, st, tr!("Topology"), if defective { tr!("defective") } else { tr!("ok") }, if defective { Tone::Warn } else { Tone::Ok }, |ui| {
-        row(ui, st, tr!("Triangles"), &separate_thousands(m.mesh.face_count()), Tone::Normal);
+        row(ui, st, tr!("Triangles"), &crate::i18n::thousands(m.mesh.face_count()), Tone::Normal);
         let (state, tone) = if defective { (tr!("repair recommended"), Tone::Warn) } else { (tr!("no defects found"), Tone::Normal) };
         row(ui, st, tr!("Condition"), state, tone);
         row(ui, st, tr!("Outside the build volume"), if oob { tr!("yes") } else { tr!("no") }, if oob { Tone::Warn } else { Tone::Normal });
@@ -1201,6 +1253,21 @@ mod tests {
         assert_eq!(short_paths("~/out/a.goo"), "a.goo");
         assert_eq!(short_paths("10 mm/s bei 1/2 Höhe"), "10 mm/s bei 1/2 Höhe");
         assert_eq!(short_paths("siehe https://x.org/a/b"), "siehe https://x.org/a/b");
+    }
+
+    #[test]
+    fn middle_elision() {
+        // jedes Zeichen 1 px breit
+        let w = |s: &str| s.chars().count() as f32;
+        let name = "AxxSolder_SDC02_Halter_Variante_mit_ausrichtung.stl";
+        assert_eq!(elide_middle_with(name, 100.0, w), name);
+        let short = elide_middle_with(name, 31.0, w);
+        assert_eq!(short, "AxxSolder_SDC02…ausrichtung.stl");
+        assert_eq!(short.chars().count(), 31);
+        // sehr schmal: Endung bleibt
+        assert_eq!(elide_middle_with(name, 6.0, w), "A….stl");
+        assert_eq!(elide_middle_with(name, 0.5, w), "…");
+        assert_eq!(elide_middle_with("", 0.0, w), "");
     }
 
     #[test]

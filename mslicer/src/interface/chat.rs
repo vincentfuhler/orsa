@@ -95,15 +95,22 @@ pub struct ChatUi {
 
 // ---------------------------------------------------------------- Schnittstelle
 
-/// Kann der Chat Nachrichten senden? Nein ohne CLI, ohne Anmeldung oder bei API-Abrechnung –
-/// dann kopieren die Assistenten-Knöpfe ihren Satz wie bisher.
-pub fn usable(chat: &AssistantChat) -> bool {
-    chat.can_send() && !matches!(chat.status(), ChatStatus::Error(ChatError::WorkingDir(_)))
+/// Kann der Chat Nachrichten senden? Nein ohne CLI, ohne Anmeldung, bei API-Abrechnung oder
+/// ohne Live-Kanal (Claudes Ergebnisse kämen nicht an) – dann kopieren die Assistenten-Knöpfe
+/// ihren Satz wie bisher.
+pub fn usable(app: &App) -> bool {
+    let chat = &app.assistant_chat;
+    chat.can_send()
+        && !matches!(chat.status(), ChatStatus::Error(ChatError::WorkingDir(_)))
+        && live::blocked(app).is_none()
 }
 
 /// Schickt `text` (mit Bezug, falls nicht entfernt) an Claude und klappt die Leiste auf.
 /// `via_button` = über einen Assistenten-Knopf (Zusatz „über Knopf“ im Verlauf).
 pub fn send(app: &mut App, ctx: &Context, text: &str, via_button: bool) -> bool {
+    if live::blocked(app).is_some() {
+        return false; // kein Lauf ins Leere
+    }
     let full = match active_reference(app, ctx) {
         Some(r) => format!("{} {}", r.prefix(), text.trim()),
         None => text.to_owned(),
@@ -414,6 +421,8 @@ enum HeadAction {
     Collapse,
     Stop,
     TakeOver(String),
+    /// Live-Kanal erneut starten
+    RetryLive,
 }
 
 fn header(app: &mut App, ui: &mut Ui) {
@@ -426,7 +435,7 @@ fn header(app: &mut App, ui: &mut Ui) {
         let (r, _) = ui.allocate_exact_size(vec2(16.0, 20.0), Sense::hover());
         cards::star(ui, r.center(), 7.0, ASSIST_YELLOW);
         ui.label(RichText::new("Claude").strong().size(14.0));
-        status_pill(ui, chat);
+        status_pill(ui, chat, live::blocked(app).is_some());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let menu = ui
@@ -475,6 +484,11 @@ fn header(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    if let Some(err) = live::blocked(app) {
+        ui.add_space(4.0);
+        live_blocked(ui, err, &mut action);
+    }
+
     // Live-Kanal nur, wenn er den Nutzer betrifft: eine andere Sitzung möchte die Szene steuern
     // bzw. steuert sie und hält den Chat davon ab. Im Normalbetrieb (der Chat steuert, oder es ist
     // noch niemand verbunden) keine eigene Zeile – den Status trägt allein die Pille.
@@ -519,6 +533,9 @@ fn header(app: &mut App, ui: &mut Ui) {
         Some(HeadAction::Logs(on)) => app.config.ui.logs = on,
         Some(HeadAction::Collapse) => app.config.ui.assistant_collapsed = true,
         Some(HeadAction::Stop) => app.assistant_chat.cancel(),
+        Some(HeadAction::RetryLive) => {
+            live::connect(app);
+        }
         Some(HeadAction::TakeOver(client)) => {
             if let Some(live) = app.live.as_mut()
                 && live.take_over(&client)
@@ -531,13 +548,54 @@ fn header(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Block im Kopf, solange der Live-Kanal nicht läuft: Claudes Ergebnisse kämen in mslicer nicht
+/// an, Senden ist gesperrt. Erklärung, „Erneut versuchen“ und der Fehlertext unter „Technische
+/// Details“.
+fn live_blocked(ui: &mut Ui, err: &live::LiveError, action: &mut Option<HeadAction>) {
+    let warn = crate::interface::theme::warn_text_for(ui.visuals());
+    let weak = ui.visuals().weak_text_color();
+    let (head, hint) = if err.in_use {
+        (
+            tr!("Claude's results can't be shown – another mslicer instance is probably already running."),
+            tr!("Close the other instance and try again."),
+        )
+    } else {
+        (
+            tr!("Claude's results can't be shown – the live display could not be started."),
+            tr!("Try again; the technical details say what went wrong."),
+        )
+    };
+    Frame::new()
+        .stroke(Stroke::new(1.0_f32, warn))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add(Label::new(RichText::new(head).size(12.0).color(warn)).wrap());
+            ui.add(Label::new(RichText::new(hint).size(12.0).color(weak)).wrap());
+            if ui.button(tr!("Try Again")).clicked() {
+                *action = Some(HeadAction::RetryLive);
+            }
+            CollapsingHeader::new(RichText::new(tr!("Technical details")).size(11.5).color(weak))
+                .id_salt("mslicer_ai_chat_live_error")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.add(Label::new(RichText::new(&err.detail).monospace().size(11.0).color(weak)).wrap());
+                });
+        });
+}
+
 /// Status-Pille im Kopf – die einzige Statusangabe des Assistenten (die Titelzeile zeigt keinen
-/// eigenen): grau „prüft …“, gelb „nicht installiert“ / „nicht angemeldet“, grün „verbunden“,
-/// blau „arbeitet …“. Die Farbe trägt der Punkt, der Text bleibt in Textfarbe (Kontrast).
-fn status_pill(ui: &mut Ui, chat: &AssistantChat) {
+/// eigenen): grau „prüft …“, gelb „nicht installiert“ / „nicht angemeldet“ / „keine Anzeige“
+/// (Live-Kanal fehlt), grün „verbunden“, blau „arbeitet …“. Die Farbe trägt der Punkt, der Text
+/// bleibt in Textfarbe (Kontrast).
+fn status_pill(ui: &mut Ui, chat: &AssistantChat, live_blocked: bool) {
     let weak = ui.visuals().weak_text_color();
     let (text, color) = if chat.is_busy() {
         (tr!("working …"), ACCENT)
+    } else if live_blocked {
+        (tr!("no display"), ASSIST_YELLOW)
     } else {
         match chat.connection() {
             Connection::Checking => (tr!("checking …"), weak),
@@ -733,6 +791,9 @@ fn history(app: &mut App, ui: &mut Ui) {
                 }
             }
             Act::Retry(text, via_button) => {
+                if live::blocked(app).is_some() {
+                    continue;
+                }
                 app.state.chat.scroll_to_end = true;
                 let _ = app.assistant_chat.send_with(&text, via_button);
             }
@@ -769,7 +830,7 @@ fn history(app: &mut App, ui: &mut Ui) {
 fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let weak = ui.visuals().weak_text_color();
     let model = cards::focus_model(app).map(|i| app.project.models[i].name.clone());
-    let enabled = usable(&app.assistant_chat) && !app.assistant_chat.is_busy();
+    let enabled = usable(app) && !app.assistant_chat.is_busy();
     let chip = |text: &str| {
         Button::new(RichText::new(text).size(12.5))
             .wrap()
@@ -1223,8 +1284,12 @@ fn user_bubble(ui: &mut Ui, text: &str, via_button: bool) {
 /// Systemereignis: kleine graue Zeile mittig.
 fn system_line(ui: &mut Ui, text: &str) {
     let weak = ui.visuals().weak_text_color();
+    let short = file_names(text);
     ui.vertical_centered(|ui| {
-        ui.add(Label::new(RichText::new(text).size(11.0).color(weak)).wrap());
+        let resp = ui.add(Label::new(RichText::new(&*short).size(11.0).color(weak)).wrap());
+        if short != text {
+            resp.on_hover_text(text);
+        }
     });
 }
 
@@ -1258,7 +1323,11 @@ fn error_row(ui: &mut Ui, index: usize, err: &ChatError, retry: Option<(&str, bo
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(Label::new(RichText::new(head).size(12.0).color(red)).wrap());
+            let short = file_names(head);
+            let resp = ui.add(Label::new(RichText::new(&*short).size(12.0).color(red)).wrap());
+            if short != head {
+                resp.on_hover_text(head);
+            }
             if !rest.trim().is_empty() {
                 let weak = ui.visuals().weak_text_color();
                 CollapsingHeader::new(RichText::new(tr!("Technical details")).size(11.5).color(weak))
@@ -1449,12 +1518,21 @@ fn steps_row(ui: &mut Ui, group: &Steps) {
                         .size(12.0)
                         .monospace(),
                 );
-                ui.add(Label::new(RichText::new(step.input).size(11.5).color(weak)).truncate());
+                // Pfade nur als Dateiname; voll im Tooltip
+                let input = file_names(step.input);
+                ui.add(Label::new(RichText::new(&*input).size(11.5).color(weak)).truncate());
             });
+            let mut tip = Vec::new();
+            if file_names(step.input) != step.input {
+                tip.push(step.input);
+            }
             if let Some((content, _)) = step.result
                 && !content.trim().is_empty()
             {
-                row.response.on_hover_text(content);
+                tip.push(content);
+            }
+            if !tip.is_empty() {
+                row.response.on_hover_text(tip.join("\n\n"));
             }
         }
     });
@@ -1593,6 +1671,37 @@ fn is_path(word: &str) -> bool {
     })
 }
 
+/// Kürzt Dateipfade im Fließtext und in Werkzeugeingaben (`{"path":"/Users/…/teil.stl"}`) auf
+/// den Dateinamen; der volle Text gehört in den Tooltip.
+fn file_names(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('/') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut prev: Option<char> = None;
+    while let Some(c) = rest.chars().next() {
+        let boundary = prev.is_none_or(|p| p.is_whitespace() || "\"'`(=:,[{„“«".contains(p));
+        if boundary && (c == '/' || rest.starts_with("~/")) {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || "\"'`,)]}“”»".contains(c))
+                .unwrap_or(rest.len());
+            let core = rest[..end].trim_end_matches(|c: char| ".:;!?".contains(c));
+            if is_path(core) && !core.starts_with("//") {
+                let name = core.rsplit('/').next().unwrap_or(core);
+                out.push_str(name);
+                prev = name.chars().last();
+                rest = &rest[core.len()..];
+                continue;
+            }
+        }
+        out.push(c);
+        prev = Some(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    if out == text { text.into() } else { out.into() }
+}
+
 fn parse_inline(text: &str) -> Vec<Seg> {
     fn flush(out: &mut Vec<Seg>, buf: &mut String, bold: bool) {
         if !buf.is_empty() {
@@ -1713,7 +1822,8 @@ fn model_label(model: Option<&str>) -> String {
 fn input(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let chat = &app.assistant_chat;
-    let enabled = usable(chat);
+    let enabled = usable(app);
+    let blocked = live::blocked(app).is_some();
     let busy = chat.is_busy();
     let weak = ui.visuals().weak_text_color();
     let id = Id::new(INPUT_ID);
@@ -1724,6 +1834,7 @@ fn input(app: &mut App, ui: &mut Ui) {
     let label = reference.label();
     let dismissed = app.state.chat.context_dismissed.as_deref() == Some(label.as_str());
     let hint = match &reference.model {
+        _ if blocked => tr!("Sending is blocked – see above").to_owned(),
         _ if !enabled => tr!("Connect with Claude first").to_owned(),
         Some(model) => tr!("Ask Claude about {model} …").replace("{model}", model),
         None => tr!("Ask Claude about your print …").to_owned(),
@@ -1812,7 +1923,7 @@ fn input(app: &mut App, ui: &mut Ui) {
                         .on_hover_text(tr!("Sent along so Claude knows what you are referring to."))
                         .clicked();
                 } else {
-                    dismiss = reference_chip(ui, &label, chip_w);
+                    dismiss = reference_chip(ui, &reference, chip_w);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (send, stop) = send_button(ui, busy, enabled && !st.input.trim().is_empty());
@@ -1856,8 +1967,21 @@ fn input(app: &mut App, ui: &mut Ui) {
 
 /// Bezug-Chip: Zielscheibe + „<Modell> · <Reiter>“; beim Darüberfahren wird das Symbol zum ×
 /// (Bezug entfernen). `true` = entfernt.
-fn reference_chip(ui: &mut Ui, label: &str, max_width: f32) -> bool {
+fn reference_chip(ui: &mut Ui, reference: &Reference, max_width: f32) -> bool {
     let weak = ui.visuals().weak_text_color();
+    // einzeilig: Modellname in der Mitte gekürzt, der Reiter bleibt ganz
+    let full = reference.label();
+    let label = match &reference.model {
+        Some(model) => {
+            let font = FontId::proportional(11.5);
+            let width = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), weak).size().x;
+            let tab = format!(" · {}", reference.tab);
+            // Innenabstand (14) und Symbol samt Abstand
+            let room = max_width - 14.0 - width(CROSSHAIR_SIMPLE) - 4.0 - width(&tab) - 1.0;
+            format!("{}{tab}", cards::elide_middle(ui, model, &font, room))
+        }
+        None => full.clone(),
+    };
     let hover_id = Id::new(INPUT_ID).with("chip_hover");
     let hovered = ui.data(|d| d.get_temp::<bool>(hover_id)).unwrap_or(false);
     let mut dismiss = false;
@@ -1881,7 +2005,7 @@ fn reference_chip(ui: &mut Ui, label: &str, max_width: f32) -> bool {
                 } else {
                     ui.label(RichText::new(CROSSHAIR_SIMPLE).size(11.5).color(weak));
                 }
-                ui.add(Label::new(RichText::new(label).size(11.5).color(weak)).truncate());
+                ui.add(Label::new(RichText::new(&label).size(11.5).color(weak)).truncate());
             });
         });
     let now = ui.rect_contains_pointer(chip.response.rect);
@@ -1889,8 +2013,12 @@ fn reference_chip(ui: &mut Ui, label: &str, max_width: f32) -> bool {
         ui.data_mut(|d| d.insert_temp(hover_id, now));
         ui.ctx().request_repaint();
     }
-    chip.response
-        .on_hover_text(tr!("Sent along so Claude knows what you are referring to."));
+    let tip = tr!("Sent along so Claude knows what you are referring to.");
+    let tip = match label == full {
+        true => tip.to_owned(),
+        false => format!("{full}\n{tip}"),
+    };
+    chip.response.on_hover_text(tip);
     dismiss
 }
 
@@ -1978,6 +2106,21 @@ mod tests {
         assert_eq!(list_item("- Punkt"), Some(("•".into(), "Punkt")));
         assert_eq!(list_item("12. Schritt"), Some(("12.".into(), "Schritt")));
         assert_eq!(list_item("3D-Ansicht"), None);
+    }
+
+    #[test]
+    fn paths_become_file_names() {
+        assert_eq!(
+            file_names(r#"{"path":"/Users/a/Modelle/teil.stl","scale":1}"#),
+            r#"{"path":"teil.stl","scale":1}"#
+        );
+        assert_eq!(
+            file_names("load_mesh: Fehler – STL lesen: /Users/a/b/x.stl."),
+            "load_mesh: Fehler – STL lesen: x.stl."
+        );
+        assert_eq!(file_names("~/out/a.goo gespeichert"), "a.goo gespeichert");
+        assert_eq!(file_names("10 mm/s bei 1/2 Höhe"), "10 mm/s bei 1/2 Höhe");
+        assert_eq!(file_names("siehe https://x.org/a/b"), "siehe https://x.org/a/b");
     }
 
     #[test]

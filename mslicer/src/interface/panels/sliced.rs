@@ -54,7 +54,7 @@ use crate::{
 };
 use common::{
     container::Run,
-    misc::{IMAGE_FORMATS, human_duration, separate_thousands},
+    misc::{IMAGE_FORMATS, human_duration},
     progress::Progress,
     serde::DynamicSerializer,
     slice::{
@@ -1121,7 +1121,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
             ui.end_row();
 
             ui.label(tr!("Runs"));
-            ui.label(separate_thousands(layer.data.len()));
+            ui.label(crate::i18n::thousands(layer.data.len()));
             ui.end_row();
 
             let memory = (layer.data.len() * mem::size_of::<Run>()) as f32 / 1024.0; // in KiB

@@ -47,6 +47,28 @@ pub fn language() -> Language {
     }
 }
 
+/// Ganze Zahl mit Tausendertrennzeichen nach Oberflächensprache: Deutsch „179.238“,
+/// Englisch „179,238“. Dezimalzahlen mit Komma bleiben davon unberührt.
+pub fn thousands(n: impl TryInto<u64>) -> String {
+    let sep = match language() {
+        Language::German => '.',
+        Language::English => ',',
+    };
+    group_thousands(n.try_into().unwrap_or(u64::MAX), sep)
+}
+
+fn group_thousands(n: u64, sep: char) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(sep);
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn german() -> &'static HashMap<&'static str, &'static str> {
     GERMAN.get_or_init(|| {
         // spätere Kataloge gewinnen: Ribbon-Begriffe (z. B. „Ausrichten“) vor älteren Einträgen
@@ -149,6 +171,16 @@ mod tests {
         missing.sort();
         missing.dedup();
         assert!(missing.is_empty(), "{} fehlende Übersetzungen:\n{}", missing.len(), missing.join("\n"));
+    }
+
+    #[test]
+    fn thousands_grouping() {
+        assert_eq!(group_thousands(0, '.'), "0");
+        assert_eq!(group_thousands(999, '.'), "999");
+        assert_eq!(group_thousands(1000, '.'), "1.000");
+        assert_eq!(group_thousands(179_238, '.'), "179.238");
+        assert_eq!(group_thousands(179_238, ','), "179,238");
+        assert_eq!(group_thousands(12_345_678, ','), "12,345,678");
     }
 
     #[test]

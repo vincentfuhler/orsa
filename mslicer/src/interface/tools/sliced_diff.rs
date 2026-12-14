@@ -1,6 +1,6 @@
 use std::{fs::File, mem, sync::Arc};
 
-use common::{misc::separate_thousands, slice::format::RasterFormat};
+use common::slice::format::RasterFormat;
 use egui::{Button, CollapsingHeader, ComboBox, DragValue, RichText, Ui, vec2};
 use egui_phosphor::regular::{FOLDER_OPEN, INFO, STACK_SIMPLE, SWAP};
 use slicer::util;
@@ -71,7 +71,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
             grid("diff_result").show(ui, |ui| {
                 ui.label(tr!("Differing Voxels"));
                 ui.horizontal(|ui| {
-                    ui.label(separate_thousands(tool.result.voxels()));
+                    ui.label(crate::i18n::thousands(tool.result.voxels()));
                     ui.take_available_width();
                 });
                 ui.end_row();

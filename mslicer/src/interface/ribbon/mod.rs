@@ -790,7 +790,16 @@ fn tools_tab(app: &mut App, ui: &mut Ui) {
         ui.vertical(|ui| {
             let weak = ui.visuals().weak_text_color();
             let (line1, line2) = match &app.live {
-                None => (tr!("Live channel inactive").to_owned(), tr!("Start mslicer with --live").to_owned()),
+                None => match &app.live_error {
+                    Some(err) => (
+                        tr!("Live channel unavailable").to_owned(),
+                        match err.in_use {
+                            true => format!("{} {} {}", tr!("Port"), err.port, tr!("in use")),
+                            false => format!("{} {}", tr!("Port"), err.port),
+                        },
+                    ),
+                    None => (tr!("Live channel inactive").to_owned(), tr!("Start mslicer with --live").to_owned()),
+                },
                 Some(live) if !on => (tr!("Commands are rejected").to_owned(), format!("{} {}", tr!("Port"), live.port())),
                 Some(live) if live.connected() => (tr!("Connected").to_owned(), format!("{} {}", tr!("Port"), live.port())),
                 Some(live) => (tr!("Waiting for connection").to_owned(), format!("{} {}", tr!("Port"), live.port())),
@@ -1166,7 +1175,7 @@ fn assistant_group(app: &mut App, ui: &mut Ui, main: Prompt, more: &[Prompt]) {
     use crate::interface::{cards, chat};
     let model = cards::focus_model(app).map(|i| app.project.models[i].name.clone());
     let model = model.as_deref();
-    let mode = if !chat::usable(&app.assistant_chat) {
+    let mode = if !chat::usable(app) {
         PromptMode::Copy
     } else if app.assistant_chat.is_busy() {
         PromptMode::Busy

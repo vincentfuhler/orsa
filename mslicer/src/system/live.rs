@@ -1,7 +1,12 @@
 //! Live-Kanal für externe Steuerung (mslicer-ai MCP-Server).
 //!
-//! Aktiv nur mit `--live`. Lauscht auf 127.0.0.1:`MSLICER_LIVE_PORT` (Standard 47830).
-//! Protokoll: eine JSON-Nachricht pro Zeile, Antwort `ok` bzw. `err <text>` pro Zeile.
+//! Aktiv mit `--live` oder eingeschaltetem Assistenten (der eingebaute Chat braucht ihn: ohne
+//! Kanal arbeitet Claude, aber in mslicer erscheint nichts). Lauscht auf
+//! 127.0.0.1:`MSLICER_LIVE_PORT` (Standard 47830). Scheitert das Binden (meist: eine andere
+//! mslicer-Instanz hält den Port), merkt sich die App den Fehler ([`LiveError`]); der Chat sperrt
+//! dann das Senden und bietet „Erneut versuchen“ ([`connect`]).
+//! Protokoll: eine JSON-Nachricht pro Zeile, Antwort `ok` (Anfragen: `ok <json>`) bzw. `err <text>`
+//! pro Zeile.
 //!
 //! ```json
 //! {"cmd":"scene","title":"…","platform":{"resolution_px":[15120,6230],"size_mm":[211.68,118.37,220]},
@@ -25,6 +30,14 @@
 //! Titel und Text werden ignoriert. Eine `card` steht in der Ergebnis-Karte ihres Reiters, im
 //! Chat als Verweis. Szene, Slice-Ergebnis, Leeren und Statuszeilen erscheinen als Systemzeilen
 //! im Chat. Die vorige Szene samt Karten bleibt im Speicher („Vorige Szene“ in der Chat-Leiste).
+//! Eine Antwortoption eines `tip` darf statt Text ein Objekt
+//! `{"label":"Elegoo Grau","action":{"select_resin":"elegoo-grau"}}` sein: beim Klick setzt die App
+//! das Harz selbst und schickt das Label als Antwort.
+//!
+//! Anfragen an den Zustand der App beantwortet die UI im nächsten Frame mit `ok <json>`:
+//! `list_models`, `export_model` (`name` optional; schreibt das Modell als STL ins Temp-Verzeichnis),
+//! `list_resins`, `select_resin` (`name`) – Einzelheiten in [`super::live_query`]. Lesen darf jeder
+//! Client, `select_resin` nur der Besitzer.
 //!
 //! Absender und Schreibsperre: Clients senden zuerst `{"cmd":"hello","client":"<kennung>","pid":N}`
 //! (ohne hello heißt der Client „unbekannt“). Mehrere Verbindungen sind möglich, aber nur der
@@ -44,7 +57,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context as _, Result};
@@ -61,6 +74,7 @@ use serde::Deserialize;
 use slicer::geometry::mesh::Mesh;
 use tracing::{info, warn};
 
+use super::live_query::{self, Query, Reply, TipAction};
 use crate::{
     core::{
         App,
@@ -68,6 +82,9 @@ use crate::{
     },
     task::{LoadSliced, MeshAnalysis},
 };
+
+/// Höchstwartezeit des Listener-Threads auf die Antwort der UI.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const DEFAULT_PORT: u16 = 47830;
 
@@ -115,7 +132,17 @@ enum Command {
         text: String,
         /// Antwortknöpfe (leer: „Übernehmen“ / „Verwerfen“)
         #[serde(default)]
-        options: Vec<String>,
+        options: Vec<TipOption>,
+    },
+    /// Anfragen ([`live_query`]): Antwort `ok <json>`
+    ListModels,
+    ExportModel {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    ListResins,
+    SelectResin {
+        name: String,
     },
     Sliced {
         path: PathBuf,
@@ -129,6 +156,27 @@ enum Command {
         #[serde(default)]
         blocks: Vec<CardBlock>,
     },
+}
+
+/// Antwortoption eines `tip`: Text oder `{"label":…,"action":{…}}`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TipOption {
+    Label(String),
+    Action {
+        label: String,
+        #[serde(default)]
+        action: Option<TipAction>,
+    },
+}
+
+impl TipOption {
+    fn split(self) -> (String, Option<TipAction>) {
+        match self {
+            TipOption::Label(label) => (label, None),
+            TipOption::Action { label, action } => (label, action),
+        }
+    }
 }
 
 /// Vom Assistenten gelieferte Ergebnis-Karte (rechte Karte über der 3D-Ansicht).
@@ -158,6 +206,8 @@ pub struct Tip {
     pub kind: String,
     pub text: String,
     pub options: Vec<String>,
+    /// Aktion je Option (parallel zu `options`)
+    pub actions: Vec<Option<TipAction>>,
 }
 
 /// Einstufung eines Protokolleintrags (Farbe des Punkts).
@@ -251,6 +301,8 @@ enum Message {
     Clear { from: String },
     Card(String, Card),
     Tip(String, Tip),
+    /// Anfrage an den Zustand der App; die UI antwortet über den Kanal.
+    Query(Query, Sender<Result<Reply, String>>),
 }
 
 /// Kennung eines Clients ohne `hello`.
@@ -373,20 +425,65 @@ pub struct Live {
     memory: SceneMemory,
 }
 
+/// Der Live-Kanal ließ sich nicht starten.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveError {
+    pub port: u16,
+    /// Adresse belegt – vermutlich läuft schon eine andere mslicer-Instanz.
+    pub in_use: bool,
+    /// Technischer Fehlertext (nur unter „Technische Details“).
+    pub detail: String,
+}
+
+fn bind(port: u16) -> Result<TcpListener, LiveError> {
+    TcpListener::bind(("127.0.0.1", port)).map_err(|err| LiveError {
+        port,
+        in_use: err.kind() == std::io::ErrorKind::AddrInUse,
+        detail: format!("127.0.0.1:{port}: {err}"),
+    })
+}
+
+/// Warum der eingebaute Chat nicht senden darf: Der Live-Kanal läuft nicht, weil er sich nicht
+/// starten ließ – Claudes Ergebnisse kämen in mslicer nicht an. `None`, solange er läuft oder
+/// noch nicht gestartet wurde (das holt [`process`] nach).
+pub fn chat_blocked(running: bool, error: Option<&LiveError>) -> Option<&LiveError> {
+    if running { None } else { error }
+}
+
+/// [`chat_blocked`] für die App.
+pub fn blocked(app: &App) -> Option<&LiveError> {
+    chat_blocked(app.live.is_some(), app.live_error.as_ref())
+}
+
+/// Startet den Live-Kanal (beim Start bzw. „Erneut versuchen“); merkt sich einen Fehler.
+/// `true`, wenn er läuft.
+pub fn connect(app: &mut App) -> bool {
+    if app.live.is_some() {
+        return true;
+    }
+    match Live::start() {
+        Ok(live) => {
+            app.live = Some(live);
+            app.live_error = None;
+            true
+        }
+        Err(err) => {
+            app.live_error = Some(err);
+            false
+        }
+    }
+}
+
 impl Live {
-    /// Startet den Listener-Thread. Fehler (z. B. Port belegt) werden geloggt.
-    pub fn start() -> Option<Self> {
+    /// Startet den Listener-Thread. Fehler (z. B. Port belegt) werden geloggt und geliefert.
+    pub fn start() -> Result<Self, LiveError> {
         let port = std::env::var("MSLICER_LIVE_PORT")
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(DEFAULT_PORT);
-        let listener = match TcpListener::bind(("127.0.0.1", port)) {
-            Ok(l) => l,
-            Err(err) => {
-                warn!("Live link: cannot bind 127.0.0.1:{port}: {err}");
-                return None;
-            }
-        };
+        let listener = bind(port).inspect_err(|err| {
+            warn!("Live link: cannot bind {}", err.detail);
+        })?;
         info!("Live link listening on 127.0.0.1:{port}");
         let (tx, rx) = mpsc::channel();
         let clients = Arc::new(Mutex::new(Clients::default()));
@@ -404,7 +501,7 @@ impl Live {
                 });
             }
         });
-        Some(Self {
+        Ok(Self {
             rx,
             port,
             clients,
@@ -491,6 +588,11 @@ impl Live {
         })
     }
 
+    /// Eintrag ins Protokoll (z. B. Harz vom Assistenten gewählt).
+    pub fn note(&mut self, text: impl Into<String>) {
+        self.push_log(text);
+    }
+
     fn push_log(&mut self, text: impl Into<String>) {
         self.push_log_level(text, LogLevel::Info);
     }
@@ -532,7 +634,8 @@ fn serve(stream: TcpStream, tx: &Sender<Message>, clients: &Mutex<Clients>, id: 
                 continue;
             }
             let reply = match handle(&line, tx, clients, &mut conn) {
-                Ok(()) => "ok".to_string(),
+                Ok(None) => "ok".to_string(),
+                Ok(Some(payload)) => format!("ok {payload}"),
                 Err(err) => format!("err {err:#}"),
             };
             writeln!(writer, "{reply}")?;
@@ -556,7 +659,8 @@ struct Conn {
     rejected: bool,
 }
 
-fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut Conn) -> Result<()> {
+/// Bearbeitet eine Zeile; `Some(json)` ist die Nutzlast einer Anfrage (`ok <json>`).
+fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut Conn) -> Result<Option<String>> {
     let cmd: Result<Command> = serde_json::from_str(line).context("invalid command");
     if !conn.announced {
         conn.announced = true;
@@ -575,7 +679,8 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         let mut c = lock(clients);
         match &cmd {
             Command::Hello { client, .. } => Some(c.hello(conn.id, client)),
-            Command::Status { .. } => None,
+            // lesende Anfragen darf jeder Client stellen
+            Command::Status { .. } | Command::ListModels | Command::ExportModel { .. } | Command::ListResins => None,
             _ => Some(c.check_write(conn.id)),
         }
     };
@@ -595,14 +700,28 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         anyhow::bail!("{BUSY_PREFIX}{owner}");
     }
     if let Command::Hello { .. } = cmd {
-        return Ok(());
+        return Ok(None);
     }
     anyhow::ensure!(
         assistant_enabled(),
         "assistant is switched off in mslicer (Tools > Assistant)"
     );
+    let query = match cmd {
+        Command::ListModels => Some(Query::ListModels),
+        Command::ExportModel { ref name } => Some(Query::ExportModel { name: name.clone() }),
+        Command::ListResins => Some(Query::ListResins),
+        Command::SelectResin { ref name } => Some(Query::SelectResin { name: name.clone() }),
+        _ => None,
+    };
+    if let Some(query) = query {
+        return ask_ui(tx, query).map(Some);
+    }
     let msg = match cmd {
-        Command::Hello { .. } => unreachable!("oben beantwortet"),
+        Command::Hello { .. }
+        | Command::ListModels
+        | Command::ExportModel { .. }
+        | Command::ListResins
+        | Command::SelectResin { .. } => unreachable!("oben beantwortet"),
         Command::Scene {
             title,
             platform,
@@ -635,7 +754,10 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
             let text = if owner { text } else { format!("{from}: {text}") };
             Message::Status(text, LogLevel::parse(level.as_deref()))
         }
-        Command::Tip { tab, title, kind, text, options } => Message::Tip(tab, Tip { title, kind, text, options }),
+        Command::Tip { tab, title, kind, text, options } => {
+            let (options, actions) = options.into_iter().map(TipOption::split).unzip();
+            Message::Tip(tab, Tip { title, kind, text, options, actions })
+        }
         Command::Sliced { path } => {
             anyhow::ensure!(path.exists(), "{} does not exist", path.display());
             Message::Sliced { path, from }
@@ -643,7 +765,20 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         Command::Clear => Message::Clear { from },
         Command::Card { tab, title, blocks } => Message::Card(tab, Card { title, blocks }),
     };
-    tx.send(msg).ok().context("ui closed")
+    tx.send(msg).ok().context("ui closed")?;
+    Ok(None)
+}
+
+/// Schickt eine Anfrage an die UI und wartet auf die Antwort (JSON-Nutzlast).
+fn ask_ui(tx: &Sender<Message>, query: Query) -> Result<String> {
+    let (reply_tx, reply_rx) = mpsc::channel();
+    tx.send(Message::Query(query, reply_tx)).ok().context("ui closed")?;
+    live_query::repaint();
+    let reply = reply_rx
+        .recv_timeout(QUERY_TIMEOUT)
+        .map_err(|_| anyhow::anyhow!("mslicer did not answer in time (window minimised or busy?)"))?
+        .map_err(anyhow::Error::msg)?;
+    Ok(live_query::finish(reply)?.to_string())
 }
 
 /// Szene des Assistenten, wie sie zuletzt geschickt wurde (Meshes teilen sich die Daten).
@@ -666,6 +801,12 @@ struct SceneMemory {
 /// Pro Frame aus `App::update` aufrufen.
 pub fn process(app: &mut App, _ctx: &Context) {
     ASSISTANT_ENABLED.store(app.config.ui.assistant, std::sync::atomic::Ordering::Relaxed);
+    live_query::set_context(_ctx);
+    // Assistent (wieder) eingeschaltet: Kanal starten, einmal – nach einem Fehler erst wieder
+    // über „Erneut versuchen“
+    if app.config.ui.assistant && app.live.is_none() && app.live_error.is_none() {
+        connect(app);
+    }
     let Some(live) = app.live.as_mut() else {
         return;
     };
@@ -674,16 +815,24 @@ pub fn process(app: &mut App, _ctx: &Context) {
     for msg in messages {
         match msg {
             Message::Status(text, level) => {
-                app.assistant_chat.push_system(text.clone());
+                // Meldungen des eigenen Chat-Prozesses (Verbinden, Zwischenstände,
+                // Fehlversuche) stehen im Werkzeugschritt und im Live-Protokoll, nicht als
+                // eigene Zeile im Verlauf
+                if !from_own_chat(&app.live.as_ref().unwrap().clients, &text) {
+                    app.assistant_chat.push_system(text.clone());
+                }
                 app.live.as_mut().unwrap().push_log_level(text, level);
             }
             Message::Tip(tab, tip) => {
                 if !(tip.title.is_empty() && tip.text.is_empty()) {
-                    let Tip { title, kind, text, options } = tip;
-                    app.assistant_chat.push_tip(&tab, &title, &kind, &text, options);
+                    let Tip { title, kind, text, options, actions } = tip;
+                    app.assistant_chat.push_tip(&tab, &title, &kind, &text, options, actions);
                     // eine Rückfrage braucht eine Antwort: eingeklappte Leiste aufklappen
                     app.config.ui.assistant_collapsed = false;
                 }
+            }
+            Message::Query(query, reply) => {
+                let _ = reply.send(live_query::answer(app, query));
             }
             Message::Card(tab, card) => {
                 if !card.blocks.is_empty() {
@@ -696,14 +845,21 @@ pub fn process(app: &mut App, _ctx: &Context) {
                 app.live.as_mut().unwrap().cards.clear();
                 remove_live_models(app);
                 let text = format!("{} {from}", tr!("Scene cleared by"));
-                app.assistant_chat.push_system(text.clone());
+                app.assistant_chat.push_system(match is_chat(&from) {
+                    true => tr!("Scene cleared").to_owned(),
+                    false => text.clone(),
+                });
                 app.live.as_mut().unwrap().push_log(text);
             }
             Message::Sliced { path, from } => {
                 let name = path.file_name().map(|x| x.to_string_lossy().into_owned());
                 app.tasks.add(LoadSliced::new(path));
-                let text = format!("{} {} ({} {from})", tr!("Slice result loaded:"), name.unwrap_or_default(), tr!("sent by"));
-                app.assistant_chat.push_system(text.clone());
+                let name = name.unwrap_or_default();
+                let text = format!("{} {name} ({} {from})", tr!("Slice result loaded:"), tr!("sent by"));
+                app.assistant_chat.push_system(match is_chat(&from) {
+                    true => format!("{} {name}", tr!("Slice result loaded:")),
+                    false => text.clone(),
+                });
                 app.live.as_mut().unwrap().push_log(text);
             }
             Message::Scene {
@@ -719,11 +875,40 @@ pub fn process(app: &mut App, _ctx: &Context) {
                 remember_current(app.live.as_mut().unwrap());
                 apply_scene(app, scene);
                 let text = format!("{} {from} ({count} {})", tr!("Scene updated by"), tr!("objects"));
-                app.assistant_chat.push_system(text.clone());
+                app.assistant_chat.push_system(match is_chat(&from) {
+                    true => format!("{} ({count} {})", tr!("Scene updated"), tr!("objects")),
+                    false => text.clone(),
+                });
                 app.live.as_mut().unwrap().push_log(text);
             }
         }
     }
+}
+
+/// Kennung des eingebauten Chats („mslicer-chat…“)?
+fn is_chat(client: &str) -> bool {
+    client.starts_with(CHAT_CLIENT_PREFIX)
+}
+
+/// Statuszeile, die vom eigenen Chat-Prozess stammt bzw. nur ihn betrifft: „Verbunden:/Getrennt:
+/// mslicer-chat“, „mslicer-chat: …“ (als Nicht-Besitzer) oder ungekennzeichnet, solange der Chat
+/// Besitzer ist. Ablehnungen fremder Sitzungen („will übernehmen“) zählen nicht dazu.
+fn from_own_chat(clients: &Mutex<Clients>, text: &str) -> bool {
+    for event in [tr!("Connected:"), tr!("Disconnected:")] {
+        if let Some(name) = text.strip_prefix(event) {
+            return is_chat(name.trim_start());
+        }
+    }
+    if text.starts_with(tr!("Rejected:")) {
+        return false;
+    }
+    if is_chat(text) {
+        return true;
+    }
+    let c = lock(clients);
+    // Statuszeilen anderer Clients tragen „<Kennung>: “ vorn
+    let foreign = c.conns.iter().any(|(_, n)| text.starts_with(&format!("{n}: ")));
+    !foreign && c.owner_name().is_some_and(|o| is_chat(&o))
 }
 
 /// Merkt die aktuelle Szene samt Karten als vorige (vor einer neuen Szene oder dem Leeren).
@@ -868,6 +1053,26 @@ mod tests {
         assert_eq!(c.pending, None);
     }
 
+    /// Port belegt → `in_use`; der Chat ist gesperrt, solange der Kanal nicht läuft.
+    #[test]
+    fn bind_error_and_chat_block() {
+        let other = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = other.local_addr().unwrap().port();
+        let err = bind(port).unwrap_err();
+        assert!(err.in_use, "{err:?}");
+        assert_eq!(err.port, port);
+        assert!(err.detail.contains(&port.to_string()), "{err:?}");
+
+        assert_eq!(chat_blocked(false, Some(&err)), Some(&err));
+        assert_eq!(chat_blocked(true, Some(&err)), None);
+        assert_eq!(chat_blocked(false, None), None);
+        assert_eq!(chat_blocked(true, None), None);
+
+        // andere Instanz beendet → „Erneut versuchen“ gelingt
+        drop(other);
+        assert!(bind(port).is_ok());
+    }
+
     #[test]
     fn handle_rejects_second_client() {
         let clients = Mutex::new(Clients::default());
@@ -896,5 +1101,69 @@ mod tests {
         assert!(logs.iter().any(|t| t.ends_with(": hallo") && t.starts_with('B')), "{logs:?}");
         // Ablehnung nur einmal je Verbindung protokolliert
         assert_eq!(logs.iter().filter(|t| t.contains(" B ")).count(), 1, "{logs:?}");
+    }
+
+    /// Anfragen: die UI antwortet über den Kanal, der Client bekommt `ok <json>`; lesen darf
+    /// jeder, `select_resin` nur der Besitzer. `tip`-Optionen als Text oder mit Aktion.
+    #[test]
+    fn queries_and_tip_actions() {
+        let clients = Mutex::new(Clients::default());
+        let (tx, rx) = mpsc::channel();
+        let mut a = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
+        let mut b = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
+        handle(r#"{"cmd":"hello","client":"A"}"#, &tx, &clients, &mut a).unwrap();
+        // „UI“: beantwortet Anfragen wie live_query::answer
+        let ui = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for msg in rx {
+                match msg {
+                    Message::Query(q, reply) => {
+                        let r = match q {
+                            Query::ListModels => {
+                                seen.push("list_models".to_owned());
+                                Ok(Reply::Json(serde_json::json!({"models": [{"name": "Hook"}]})))
+                            }
+                            Query::ExportModel { name } => {
+                                seen.push(format!("export {name:?}"));
+                                Err("Mehrere Modelle geöffnet: „A“, „B“".to_owned())
+                            }
+                            Query::ListResins => Ok(Reply::Json(serde_json::json!({"resins": []}))),
+                            Query::SelectResin { name } => {
+                                seen.push(format!("select {name}"));
+                                Ok(Reply::Json(serde_json::json!({"id": name})))
+                            }
+                        };
+                        reply.send(r).unwrap();
+                    }
+                    Message::Tip(_, tip) => {
+                        seen.push(format!("tip {:?} {:?}", tip.options, tip.actions));
+                    }
+                    _ => {}
+                }
+            }
+            seen
+        });
+        let models = handle(r#"{"cmd":"list_models"}"#, &tx, &clients, &mut b).unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&models).unwrap();
+        assert_eq!(v["models"][0]["name"], "Hook");
+        let err = handle(r#"{"cmd":"export_model"}"#, &tx, &clients, &mut a).unwrap_err();
+        assert!(err.to_string().contains("„A“"), "{err}");
+        assert!(handle(r#"{"cmd":"list_resins"}"#, &tx, &clients, &mut b).unwrap().is_some());
+        // nur der Besitzer darf das Harz setzen
+        assert!(handle(r#"{"cmd":"select_resin","name":"x"}"#, &tx, &clients, &mut b).is_err());
+        let sel = handle(r#"{"cmd":"select_resin","name":"grau"}"#, &tx, &clients, &mut a).unwrap().unwrap();
+        assert!(sel.contains("grau"));
+        let tip = r#"{"cmd":"tip","tab":"slice","title":"Harz?","options":["Wie eingestellt",
+            {"label":"Elegoo Grau","action":{"select_resin":"elegoo-grau"}},{"label":"Nur Text"}]}"#;
+        assert_eq!(handle(tip, &tx, &clients, &mut a).unwrap(), None);
+        drop(tx);
+        let seen = ui.join().unwrap();
+        assert_eq!(seen[0], "list_models");
+        assert_eq!(seen[1], "export None");
+        assert_eq!(seen[2], "select grau");
+        assert_eq!(
+            seen[3],
+            r#"tip ["Wie eingestellt", "Elegoo Grau", "Nur Text"] [None, Some(SelectResin("elegoo-grau")), None]"#
+        );
     }
 }

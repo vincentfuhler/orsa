@@ -58,8 +58,10 @@ pub struct App {
     pub popup: PopupManager,
     pub tasks: TaskManager,
 
-    // mslicer-ai Live-Kanal (nur mit --live)
+    // mslicer-ai Live-Kanal (mit --live oder eingeschaltetem Assistenten)
     pub live: Option<crate::system::live::Live>,
+    /// Warum der Live-Kanal nicht läuft (Binden gescheitert, z. B. Port belegt)
+    pub live_error: Option<crate::system::live::LiveError>,
     /// mslicer-ai: eingebauter Claude-Chat über die Claude-Code-CLI
     pub assistant_chat: crate::system::assistant_chat::AssistantChat,
 }
@@ -93,6 +95,7 @@ impl App {
             },
             history: History::default(),
             live: None,
+            live_error: None,
             assistant_chat: crate::system::assistant_chat::AssistantChat::new(
                 config.ui.assistant_cli.clone(),
                 config.ui.assistant_cwd.clone(),

@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
-use crate::core::App;
+use crate::{core::App, system::live_query::TipAction};
 
 /// Standard-Arbeitsverzeichnis (dessen CLAUDE.md und MCP-Konfiguration gelten).
 pub const DEFAULT_CWD: &str = "/Users/vincent/code/mslicer/mslicer-ai";
@@ -120,6 +120,8 @@ pub enum ChatEntry {
         kind: String,
         text: String,
         options: Vec<String>,
+        /// Aktion je Option (parallel zu `options`), z. B. Harz wählen
+        actions: Vec<Option<TipAction>>,
         answer: Option<String>,
     },
 }
@@ -635,9 +637,8 @@ fn build_command(
         "--mcp-config",
         mcp_config,
     ]);
-    let claude_md = cwd.join("CLAUDE.md");
-    if claude_md.is_file() {
-        cmd.arg("--append-system-prompt-file").arg(claude_md);
+    if let Some(prompt) = system_prompt_file(cwd) {
+        cmd.arg("--append-system-prompt-file").arg(prompt);
     }
     if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
         cmd.args(["--model", model]);
@@ -655,6 +656,44 @@ fn build_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
+}
+
+/// Leitfaden für den eingebauten Chat im mslicer-ai-Repo (zusätzlich zu `CLAUDE.md`).
+const CHAT_PROMPT: &str = "prompts/chat.md";
+
+/// Zusätzlicher Systemprompt: `CLAUDE.md` und `prompts/chat.md` des Arbeitsverzeichnisses. Gibt
+/// es beide, landen sie zusammen in einer Datei im Temp-Verzeichnis (die CLI nimmt die Option
+/// nur einmal).
+fn system_prompt_file(cwd: &Path) -> Option<PathBuf> {
+    let parts: Vec<PathBuf> = [cwd.join("CLAUDE.md"), cwd.join(CHAT_PROMPT)]
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
+    if parts.len() < 2 {
+        return parts.into_iter().next();
+    }
+    let mut text = String::new();
+    for part in &parts {
+        match std::fs::read_to_string(part) {
+            Ok(t) => {
+                text.push_str(t.trim_end());
+                text.push_str("\n\n");
+            }
+            Err(err) => warn!("{}: {err}", part.display()),
+        }
+    }
+    let path = std::env::temp_dir()
+        .join(format!("mslicer-chat-{}", std::process::id()))
+        .join("system-prompt.md");
+    let written = std::fs::create_dir_all(path.parent().unwrap())
+        .and_then(|()| std::fs::write(&path, text));
+    match written {
+        Ok(()) => Some(path),
+        Err(err) => {
+            warn!("Systemprompt schreiben: {err}");
+            parts.into_iter().next()
+        }
+    }
 }
 
 /// Ergebnis von `claude auth status --json` (CLI 2.1: `loggedIn`, `authMethod` = `claude.ai`,
@@ -955,6 +994,8 @@ pub struct AssistantChat {
     login: Option<Login>,
     /// `claude auth login` ließ sich nicht starten oder endete mit Fehler
     login_failed: bool,
+    /// Aktionen angeklickter Antwortoptionen, die [`process`] ausführt
+    tip_actions: Vec<TipAction>,
 }
 
 #[allow(dead_code)] // mslicer-ai: Teile der API nutzt erst die Chat-Oberfläche
@@ -998,6 +1039,7 @@ impl AssistantChat {
             auth_detail: String::new(),
             login: None,
             login_failed: false,
+            tip_actions: Vec::new(),
         }
     }
 
@@ -1372,6 +1414,7 @@ impl AssistantChat {
         kind: &str,
         text: &str,
         options: Vec<String>,
+        actions: Vec<Option<TipAction>>,
     ) {
         self.text_open = false;
         self.entries.push(ChatEntry::Tip {
@@ -1380,15 +1423,28 @@ impl AssistantChat {
             kind: kind.to_string(),
             text: text.to_string(),
             options,
+            actions,
             answer: None,
         });
     }
 
-    /// Merkt die gewählte Antwort am Vorschlag `index` (der Block wird dann grau).
+    /// Merkt die gewählte Antwort am Vorschlag `index` (der Block wird dann grau). Trägt die
+    /// Option eine Aktion (z. B. Harz wählen), führt [`process`] sie im selben Frame aus.
     pub fn answer_tip(&mut self, index: usize, choice: &str) {
-        if let Some(ChatEntry::Tip { answer, .. }) = self.entries.get_mut(index) {
+        if let Some(ChatEntry::Tip { options, actions, answer, .. }) = self.entries.get_mut(index) {
+            if answer.is_none()
+                && let Some(i) = options.iter().position(|o| o == choice)
+                && let Some(Some(action)) = actions.get(i)
+            {
+                self.tip_actions.push(action.clone());
+            }
             *answer = Some(choice.to_string());
         }
+    }
+
+    /// Ausstehende Aktionen angeklickter Antwortoptionen (leert die Liste).
+    pub fn take_tip_actions(&mut self) -> Vec<TipAction> {
+        std::mem::take(&mut self.tip_actions)
     }
 
     /// Pfade und Modell ändern (Einstellungen). Ein laufender Prozess bleibt bis zum nächsten
@@ -1883,6 +1939,9 @@ pub fn short_tool_name(name: &str) -> &str {
 /// Pro Frame: Projektwechsel erkennen (eigene Unterhaltung pro Projekt), Einstellungen
 /// übernehmen, Ereignisse abholen und eine neue Session-ID ins Projekt schreiben.
 pub fn process(app: &mut App) {
+    for action in app.assistant_chat.take_tip_actions() {
+        crate::system::live_query::run_action(app, action);
+    }
     let chat = &mut app.assistant_chat;
     let ui = &app.config.ui;
     if ui.assistant_cli != chat.configured_cli
@@ -2208,6 +2267,21 @@ mod tests {
         assert_eq!(full[i + 1], md);
         let i = full.iter().position(|a| a == "--model").expect("--model");
         assert_eq!(full[i + 1], "opus");
+
+        // mit Chat-Leitfaden: beide zusammen in einer Datei, CLAUDE.md zuerst
+        std::fs::create_dir_all(dir.join("prompts")).unwrap();
+        std::fs::write(dir.join("prompts/chat.md"), "# Chat").unwrap();
+        let both = args(&build_command(cli, &dir, None, "{}", None));
+        let flags = both.iter().filter(|a| *a == "--append-system-prompt-file").count();
+        assert_eq!(flags, 1);
+        let i = both.iter().position(|a| a == "--append-system-prompt-file").unwrap();
+        let text = std::fs::read_to_string(&both[i + 1]).unwrap();
+        assert!(text.starts_with("# Regeln") && text.contains("# Chat"), "{text}");
+        // nur der Leitfaden
+        std::fs::remove_file(dir.join("CLAUDE.md")).unwrap();
+        let only = args(&build_command(cli, &dir, None, "{}", None));
+        let i = only.iter().position(|a| a == "--append-system-prompt-file").unwrap();
+        assert!(only[i + 1].ends_with("chat.md"), "{}", only[i + 1]);
         // Projekt-Settings bleiben aus
         let i = full.iter().position(|a| a == "--setting-sources").unwrap();
         assert_eq!(full[i + 1], "");
@@ -2502,5 +2576,30 @@ fi
         assert_eq!(chat.auth(), &Auth::NotLoggedIn);
         drop(chat);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Klick auf eine Option mit Aktion merkt die Aktion (einmal); Optionen ohne Aktion nicht.
+    #[test]
+    fn tip_answer_queues_action() {
+        let mut chat = AssistantChat::new(None, None, None, None);
+        let action = TipAction::SelectResin("elegoo-grau".into());
+        chat.push_tip(
+            "slice",
+            "Welches Harz?",
+            "Frage",
+            "",
+            vec!["Wie in mslicer eingestellt".into(), "Elegoo Grau".into()],
+            vec![None, Some(action.clone())],
+        );
+        let i = chat.entries().len() - 1;
+        chat.answer_tip(i, "Elegoo Grau");
+        assert_eq!(chat.take_tip_actions(), vec![action]);
+        assert!(chat.take_tip_actions().is_empty());
+        // schon beantwortet: kein zweites Mal
+        chat.answer_tip(i, "Elegoo Grau");
+        assert!(chat.take_tip_actions().is_empty());
+        chat.push_tip("slice", "Harz?", "Frage", "", vec!["Wie eingestellt".into()], vec![None]);
+        chat.answer_tip(i + 1, "Wie eingestellt");
+        assert!(chat.take_tip_actions().is_empty());
     }
 }

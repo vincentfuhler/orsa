@@ -31,7 +31,12 @@ fn list(ui: &Ui, app: &App) -> Resins {
 }
 
 fn reload(ui: &Ui) {
-    ui.ctx().data_mut(|d| d.remove::<Resins>(Id::new(CACHE)));
+    invalidate(ui.ctx());
+}
+
+/// Profilliste neu einlesen lassen (z. B. nachdem der Assistent ein Harz gewählt hat).
+pub(crate) fn invalidate(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Resins>(Id::new(CACHE)));
 }
 
 /// Gewähltes Harzprofil (Dateiname ohne Endung, Profil) – für die Ergebnis-Karte.

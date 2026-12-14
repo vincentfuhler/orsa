@@ -124,8 +124,9 @@ fn main() -> Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
 
             let mut app = App::init(render::init_wgpu(cc), config_dir, config, collector);
-            if args.live {
-                app.live = crate::system::live::Live::start();
+            // Der eingebaute Chat braucht den Live-Kanal; mit Assistent aus nur über `--live`
+            if args.live || app.config.ui.assistant {
+                crate::system::live::connect(&mut app);
             }
             args.open.start(&mut app);
 
