@@ -25,7 +25,6 @@ use crate::{interface::popup::confirm_unsaved, system::windows::launch_install};
 const LINK_WEBSITE: &str = "https://mslicer.com";
 const LINK_ZULIP: &str = "https://mslicer.zulipchat.com";
 const LINK_SOURCE_CODE: &str = "https://github.com/connorslade/mslicer";
-const LINK_REPORT_BUG: &str = "https://github.com/connorslade/mslicer/issues/new";
 
 /// mslicer-ai: Titelzeile (ersetzt die klassische Menüzeile). Enthält nur, was nicht ins
 /// Menüband gehört: Datei-Menü (Projekt), Rückgängig/Wiederholen, Projektname,
@@ -40,8 +39,14 @@ pub fn ui(app: &mut App, ctx: &Context) {
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.add(Image::new(ribbon::logo(ui)).fit_to_exact_size(vec2(20.0, 20.0)));
-                ui.label(RichText::new("mslicer-ai").strong().size(14.0));
+                // ORSA: eigenes Logo, sobald assets/orsa/orsa-256.png vorliegt (build.rs)
+                #[cfg(orsa_icon)]
+                let logo = egui::include_image!("../../../assets/orsa/orsa-256.png");
+                #[cfg(not(orsa_icon))]
+                let logo = ribbon::logo(ui);
+                ui.add(Image::new(logo).fit_to_exact_size(vec2(20.0, 20.0)));
+                ui.label(RichText::new("ORSA").strong().size(14.0))
+                    .on_hover_text("Open Resin Slicing Assistant");
                 ui.separator();
                 file_menu(app, ui, ctx);
                 ui.separator();
@@ -200,13 +205,13 @@ fn history_buttons(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
 fn help_menu(app: &mut App, ui: &mut Ui) {
     ui.menu_button(tr!("Help"), |ui| {
-        link_button(ui, tr!("Project Homepage"), LINK_WEBSITE);
-        link_button(ui, tr!("Zulip Chat"), LINK_ZULIP);
-        link_button(ui, tr!("Source Code"), LINK_SOURCE_CODE);
-        link_button(ui, tr!("Bug Report"), LINK_REPORT_BUG);
+        // ORSA: Verweise auf die Basis mslicer (Fehler in ORSA gehören nicht in deren Tracker)
+        link_button(ui, tr!("mslicer Homepage"), LINK_WEBSITE);
+        link_button(ui, tr!("mslicer Zulip Chat"), LINK_ZULIP);
+        link_button(ui, tr!("mslicer Source Code"), LINK_SOURCE_CODE);
 
         ui.separator();
-        app.config.ui.about |= ui.button(tr!("About mslicer")).clicked();
+        app.config.ui.about |= ui.button(tr!("About ORSA")).clicked();
     });
 }
 

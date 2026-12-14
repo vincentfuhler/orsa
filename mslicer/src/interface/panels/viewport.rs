@@ -125,10 +125,10 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     }
 
     let painter = ui.painter();
-    crate::interface::theme::paint_viewport_background(painter, rect, app.config.ui.theme);
+    crate::interface::theme::paint_viewport_background(painter, rect, app.state.theme());
     let plate = app.project.slice_config.platform_size.map(|x| x.raw());
     let vp = app.camera.view_projection_matrix(app.config.render.projection, aspect);
-    crate::interface::theme::paint_build_plate(painter, rect, &vp, [plate.x, plate.y], app.config.ui.theme);
+    crate::interface::theme::paint_build_plate(painter, rect, &vp, [plate.x, plate.y], app.state.theme());
 
     let scale_factor = ui.ctx().pixels_per_point();
     let size = (Vector2::new(rect.width(), rect.height()) * scale_factor).map(|x| x.round() as u32);
@@ -138,7 +138,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
     paint_area_selection(painter, app, &rect, px);
     let gizmo = app.config.render.basis_size;
-    crate::interface::theme::axis_gizmo(ui, &mut app.camera, rect, gizmo, app.config.ui.theme);
+    crate::interface::theme::axis_gizmo(ui, &mut app.camera, rect, gizmo, app.state.theme());
     if app.state.face_pick.is_some() {
         crate::interface::face_pick::overlay(app, ctx, rect);
     } else {
@@ -245,7 +245,7 @@ fn paint_basis_vectors(painter: &Painter, app: &mut App, rect: &Rect) {
 
     let pad = 4.0;
     let color = |r, g, b, a| Color32::from_rgba_unmultiplied(r, g, b, a);
-    let (color_bg, color_edge) = match app.config.ui.theme {
+    let (color_bg, color_edge) = match app.state.theme() {
         Theme::Dark => (color(255, 255, 255, 40), color(255, 255, 255, 180)),
         Theme::Light => (color(0, 0, 0, 40), color(0, 0, 0, 180)),
     };

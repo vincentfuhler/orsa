@@ -696,7 +696,7 @@ fn print_tab(app: &mut App, ui: &mut Ui) {
                 .show(|ui| {
                     ui.label(tr!("IP address of the printer:"));
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut app.state.working_address).hint_text("192.168.1.233").desired_width(140.0));
+                        ui.add(egui::TextEdit::singleline(&mut app.state.working_address).hint_text("192.168.x.x").desired_width(140.0));
                         if ui.button(tr!("Connect")).clicked() && remote_print::connect(app) {
                             ui.close();
                         }
@@ -784,7 +784,7 @@ fn tools_tab(app: &mut App, ui: &mut Ui) {
     group(ui, tr!("Assistant"), |ui| {
         let on = app.config.ui.assistant;
         large(ui, icon!("claude"), if on { tr!("Assistant on") } else { tr!("Assistant off") }, true, on)
-            .on_hover_text(tr!("Switches the AI assistant (Claude with mslicer-ai) on or off. When off, its buttons are hidden everywhere except here and it can no longer change the scene."))
+            .on_hover_text(tr!("Switches the AI assistant (Claude with the ORSA tools) on or off. When off, its buttons are hidden everywhere except here and it can no longer change the scene."))
             .clicked()
             .then(|| app.config.ui.assistant = !on);
         ui.vertical(|ui| {
@@ -798,7 +798,7 @@ fn tools_tab(app: &mut App, ui: &mut Ui) {
                             false => format!("{} {}", tr!("Port"), err.port),
                         },
                     ),
-                    None => (tr!("Live channel inactive").to_owned(), tr!("Start mslicer with --live").to_owned()),
+                    None => (tr!("Live channel inactive").to_owned(), tr!("Start ORSA with --live").to_owned()),
                 },
                 Some(live) if !on => (tr!("Commands are rejected").to_owned(), format!("{} {}", tr!("Port"), live.port())),
                 Some(live) if live.connected() => (tr!("Connected").to_owned(), format!("{} {}", tr!("Port"), live.port())),
@@ -922,10 +922,35 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
                 .then(|| app.config.ui.hover_overlay = !on);
         });
         ui.vertical(|ui| {
-            let dark = app.config.ui.theme == egui::Theme::Dark;
-            small(ui, icon!("theme"), if dark { tr!("Light Design") } else { tr!("Dark Design") }, "", true)
-                .clicked()
-                .then(|| app.config.ui.theme = if dark { egui::Theme::Light } else { egui::Theme::Dark });
+            // ORSA: Design Hell/Dunkel/System; die Wahl wird sofort gespeichert (siehe
+            // `App::on_exit` – ⌘Q überspringt `Drop`).
+            ui.horizontal(|ui| {
+                use egui::ThemePreference as Pref;
+                let name = |p: Pref| match p {
+                    Pref::Light => tr!("Light"),
+                    Pref::Dark => tr!("Dark"),
+                    Pref::System => tr!("System"),
+                };
+                ui.add(Image::new(icon!("theme").for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0)))
+                    .on_hover_text(tr!("Design"));
+                let before = app.config.ui.theme;
+                ComboBox::from_id_salt("ribbon_theme")
+                    .width(100.0)
+                    .selected_text(name(before))
+                    .show_ui(ui, |ui| {
+                        for pref in [Pref::Light, Pref::Dark, Pref::System] {
+                            let r = ui.selectable_value(&mut app.config.ui.theme, pref, name(pref));
+                            if pref == Pref::System {
+                                r.on_hover_text(tr!("Light and dark follow the macOS setting."));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr!("Design"));
+                if app.config.ui.theme != before {
+                    app.save_config();
+                }
+            });
             ui.horizontal(|ui| {
                 ui.add(Image::new(icon!("lang").for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0)));
                 ComboBox::from_id_salt("ribbon_language")
@@ -1037,6 +1062,7 @@ pub(crate) fn open_tool(app: &mut App, name: &'static str, interface: fn(&mut Po
 
 // ---------------------------------------------------------------- Bausteine
 
+#[cfg_attr(orsa_icon, allow(dead_code))] // ORSA: Titelzeile nutzt dann assets/orsa
 pub fn logo(ui: &Ui) -> ImageSource<'static> {
     icon!("logo").for_ui(ui)
 }

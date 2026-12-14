@@ -12,7 +12,7 @@ use common::units::Centimeter;
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, DragValue, FontId,
     Frame, Id, Label, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
-    Stroke, TextEdit, Theme, Ui, Widget, pos2, text::{CCursorRange, LayoutJob}, vec2,
+    Stroke, TextEdit, Theme, ThemePreference, Ui, Widget, pos2, text::{CCursorRange, LayoutJob}, vec2,
 };
 use egui_phosphor::regular::{CUBE_TRANSPARENT, EYE_SLASH, TRASH_SIMPLE};
 
@@ -133,7 +133,7 @@ pub(crate) fn deg3(r: [f32; 3]) -> String {
 pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
     keybinds(app, ctx);
     let tab = ribbon::active_tab(ctx);
-    let st = style(app.config.ui.theme);
+    let st = style(app.state.theme());
     let layers = !gizmo;
     let bottom = MARGIN + if layers { SLICED_BAR } else { 0.0 };
     // schmale Szene (breite Chat-Leiste): die Objekte-Karte weicht der Ergebnis-Karte
@@ -433,7 +433,7 @@ fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card) {
             }
         });
     }
-    Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| note(ui, st, tr!("Provided by the assistant (mslicer-ai).")));
+    Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| note(ui, st, tr!("Provided by the ORSA assistant.")));
 }
 
 /// Modell, auf das sich die Kennzahlen beziehen: das einzeln gewählte, sonst das einzige.
@@ -1267,7 +1267,11 @@ fn view_result(app: &mut App, ui: &mut Ui, st: &Style) {
         row(ui, st, tr!("Style"), style, Tone::Normal);
         row(ui, st, tr!("Color Overhangs"), &overhangs, Tone::Normal);
     });
-    let theme = if app.config.ui.theme == Theme::Dark { tr!("Dark") } else { tr!("Light") };
+    let theme = match app.config.ui.theme {
+        ThemePreference::System => tr!("System"),
+        ThemePreference::Dark => tr!("Dark"),
+        ThemePreference::Light => tr!("Light"),
+    };
     block(ui, st, tr!("Window"), "", Tone::Weak, |ui| {
         row(ui, st, tr!("Design"), theme, Tone::Normal);
         row(ui, st, tr!("Language"), app.config.ui.language.native_name(), Tone::Normal);

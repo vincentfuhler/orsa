@@ -24,6 +24,9 @@ use crate::{
 pub struct UiState {
     pub event_collector: EventCollector,
     pub close_requested: bool,
+    /// ORSA: in diesem Frame aktiver Modus (aus `config.ui.theme`, bei „System“ vom
+    /// Betriebssystem); gesetzt von `interface::theme::apply`. Abfrage über [`Self::theme`].
+    pub dark_mode: bool,
     pub queue_reset_ui: bool,
     pub line_support_debug: Vec<[Vector3<f32>; 2]>,
     pub tool: Tool,
@@ -72,6 +75,13 @@ pub struct UiState {
     /// mslicer-ai: Zustand der Chat-Leiste (Eingabe, Bezug, Gelesen-Stand)
     pub chat: crate::interface::chat::ChatUi,
     pub move_timeout: u32, // todo: having this in frames is fragile!
+}
+
+impl UiState {
+    /// Aktiver Modus (hell/dunkel) – für Zeichnungen, die nicht über egui-Visuals laufen.
+    pub fn theme(&self) -> egui::Theme {
+        if self.dark_mode { egui::Theme::Dark } else { egui::Theme::Light }
+    }
 }
 
 pub struct PreviewModel {

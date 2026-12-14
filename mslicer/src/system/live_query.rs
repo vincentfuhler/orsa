@@ -9,7 +9,7 @@
 //! → ok {"models":[{"name":"Hook","triangles":1200,"selected":true,"hidden":false,"origin":"file",
 //!        "file":"/x/hook.stl","size_mm":[20,10,30]}]}
 //! {"cmd":"export_model","name":"Hook"}      (name optional)
-//! → ok {"path":"/tmp/mslicer-export/Hook.stl","name":"Hook","triangles":1200}
+//! → ok {"path":"/tmp/orsa-export/Hook.stl","name":"Hook","triangles":1200}
 //! {"cmd":"list_resins"}
 //! → ok {"selected":"elegoo-grau","modified":false,"resins":[{"id":"elegoo-grau","name":"Elegoo Grau",…}]}
 //! {"cmd":"select_resin","name":"Elegoo Grau"}
@@ -153,7 +153,7 @@ fn name_list(models: &[ModelEntry]) -> String {
 /// Welches Modell `export_model` meint (Index in `models`), siehe Moduldoku.
 pub fn pick(models: &[ModelEntry], name: Option<&str>) -> Result<usize, String> {
     if models.is_empty() {
-        return Err("In mslicer ist kein Modell geöffnet – Nutzer bitten, eines zu importieren".into());
+        return Err("In ORSA ist kein Modell geöffnet – Nutzer bitten, eines zu importieren".into());
     }
     if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
         let lower = name.to_lowercase();
@@ -257,9 +257,12 @@ fn ask_visible_faces(app: &mut App, question: Option<&str>, name: Option<&str>) 
 
 /// Zielpfad der exportierten STL: Temp-Verzeichnis, Dateiname aus dem Modellnamen.
 pub fn export_path(name: &str) -> PathBuf {
-    // Live-Modell des Assistenten: „Hook.stl (mslicer-ai)“ → „Hook“
+    // Live-Modell des Assistenten: „Hook.stl (ORSA)“ (früher „(mslicer-ai)“) → „Hook“
     let stem = name.trim();
-    let stem = stem.strip_suffix("(mslicer-ai)").map(str::trim_end).unwrap_or(stem);
+    let stem = ["(ORSA)", "(mslicer-ai)"]
+        .iter()
+        .find_map(|s| stem.strip_suffix(s))
+        .map_or(stem, str::trim_end);
     let stem = [".stl", ".STL", ".obj", ".OBJ"].iter().find_map(|e| stem.strip_suffix(e)).unwrap_or(stem);
     let mut safe: String = stem
         .chars()
@@ -269,7 +272,7 @@ pub fn export_path(name: &str) -> PathBuf {
     if safe.is_empty() {
         safe = "Modell".into();
     }
-    std::env::temp_dir().join("mslicer-export").join(format!("{safe}.stl"))
+    std::env::temp_dir().join("orsa-export").join(format!("{safe}.stl"))
 }
 
 /// Schreibt das Netz samt Transformation (Lage, Drehung, Skalierung) als binäre STL.
@@ -456,7 +459,7 @@ mod tests {
     fn pick_model() {
         assert!(pick(&[], None).unwrap_err().contains("kein Modell"));
         // einziges eigenes Modell, auch ungespeichert; Live-Modell zählt dann nicht
-        let one = [entry("Hook", false, "unsaved"), entry("Hook.stl (mslicer-ai)", false, "assistant")];
+        let one = [entry("Hook", false, "unsaved"), entry("Hook.stl (ORSA)", false, "assistant")];
         assert_eq!(pick(&one, None), Ok(0));
         // nur ein Live-Modell
         assert_eq!(pick(&one[1..], None), Ok(0));
@@ -473,7 +476,7 @@ mod tests {
         assert_eq!(pick(&many, Some("rack")), Ok(1));
         assert!(pick(&many, Some("x")).is_err());
         // Live-Modell per Name
-        assert_eq!(pick(&one, Some("Hook.stl (mslicer-ai)")), Ok(1));
+        assert_eq!(pick(&one, Some("Hook.stl (ORSA)")), Ok(1));
     }
 
     #[test]
@@ -483,6 +486,7 @@ mod tests {
         assert!(p.starts_with(std::env::temp_dir()));
         assert_eq!(export_path("a/b:c").file_name().unwrap(), "a_b_c.stl");
         assert_eq!(export_path("  ").file_name().unwrap(), "Modell.stl");
+        assert_eq!(export_path("Hook.stl (ORSA)").file_name().unwrap(), "Hook.stl");
         assert_eq!(export_path("Hook.stl (mslicer-ai)").file_name().unwrap(), "Hook.stl");
     }
 

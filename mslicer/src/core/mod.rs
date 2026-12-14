@@ -141,9 +141,9 @@ impl App {
 
     pub fn set_title(&mut self, ctx: &Context) {
         let title = if let Some(stem) = self.project.path.as_ref().and_then(|x| x.file_stem()) {
-            format!("mslicer — {}", stem.to_string_lossy())
+            format!("ORSA — {}", stem.to_string_lossy())
         } else {
-            "mslicer".into()
+            "ORSA".into()
         };
         ctx.send_viewport_cmd(ViewportCommand::Title(title));
     }
@@ -174,7 +174,8 @@ impl eframe::App for App {
         self.tasks().poll();
 
         // mslicer-ai: eigenes Farbschema (interface/theme.rs)
-        interface::theme::apply(ctx, self.config.ui.theme);
+        let theme = interface::theme::apply(ctx, self.config.ui.theme);
+        self.state.dark_mode = theme == egui::Theme::Dark;
         crate::i18n::set_language(self.config.ui.language);
 
         model::process_previews(self);
@@ -182,15 +183,28 @@ impl eframe::App for App {
         crate::system::live::process(self, ctx);
         crate::system::assistant_chat::process(self);
     }
+
+    /// ORSA: Konfiguration beim Beenden sichern. Unter macOS beendet ⌘Q (NSApp `terminate:`) den
+    /// Prozess direkt nach diesem Aufruf, `Drop` läuft dann nicht mehr – bisher gingen so alle
+    /// Einstellungen der Sitzung (z. B. das Design) verloren.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_config();
+    }
 }
 
-impl Drop for App {
-    fn drop(&mut self) {
+impl App {
+    pub fn save_config(&self) {
         if let Err(err) = self.config.save(&self.config_dir) {
             warn!("Failed to save config: {}", err);
         } else {
             info!("Successfully saved config");
         }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.save_config();
     }
 }
 

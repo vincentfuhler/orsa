@@ -37,7 +37,7 @@ use common::{
     units::{Micrometer, Milimeter, Minute},
 };
 
-const VALIDATED_TIP: &str = "This printer has been tested and verified to work with with mslicer.";
+const VALIDATED_TIP: &str = "This printer has been tested and verified to work with mslicer, the basis of ORSA.";
 const ANTI_ALIAS_TIP: &str = "Uses supersample anti-aliasing (SSAA) to pick grayscale values that more accurately represent the actual model geometry. The value of this setting is the number of effective samples per voxel.";
 const TRANSITION_LAYER_TIP: &str = "Transition layers interpolate between the bottom exposure settings and the normal exposure settings.";
 

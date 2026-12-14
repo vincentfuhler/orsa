@@ -1,4 +1,4 @@
-# Harzprofil (mslicer-ai). Wird von mslicer und vom mslicer-ai MCP-Server gelesen.
+# Harzprofil (ORSA). Wird von ORSA und vom ORSA-MCP-Server (orsa-mcp) gelesen.
 name = "Platzhalter (unkalibriert)"
 source = "Konservative Startwerte, nicht kalibriert – vor dem ersten Druck einen Belichtungstest machen"
 calibrated = false

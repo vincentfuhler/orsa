@@ -392,10 +392,10 @@ fn unknown_client() -> String {
 }
 
 /// Antwort an abgelehnte Clients (fester Text, der MCP-Server erkennt „anderen Sitzung“).
-const BUSY_PREFIX: &str = "mslicer ist mit einer anderen Sitzung verbunden: ";
+const BUSY_PREFIX: &str = "ORSA ist mit einer anderen Sitzung verbunden: ";
 
 /// Kennungs-Präfix des eingebauten Chats: übernimmt beim `hello` automatisch.
-pub const CHAT_CLIENT_PREFIX: &str = "mslicer-chat";
+pub const CHAT_CLIENT_PREFIX: &str = "orsa-chat";
 
 /// Verbundene Clients und Schreibsperre: nur der Besitzer darf schreiben.
 #[derive(Default)]
@@ -593,9 +593,10 @@ pub fn connect(app: &mut App) -> bool {
 impl Live {
     /// Startet den Listener-Thread. Fehler (z. B. Port belegt) werden geloggt und geliefert.
     pub fn start() -> Result<Self, LiveError> {
-        let port = std::env::var("MSLICER_LIVE_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
+        // ORSA_LIVE_PORT, sonst das frühere MSLICER_LIVE_PORT (so startet der MCP-Server die App)
+        let port = ["ORSA_LIVE_PORT", "MSLICER_LIVE_PORT"]
+            .iter()
+            .find_map(|var| std::env::var(var).ok()?.parse().ok())
             .unwrap_or(DEFAULT_PORT);
         let listener = bind(port).inspect_err(|err| {
             warn!("Live link: cannot bind {}", err.detail);
@@ -622,7 +623,7 @@ impl Live {
             port,
             clients,
             title: None,
-            log: vec![entry(tr!("Waiting for mslicer-ai …"), LogLevel::Info)],
+            log: vec![entry(tr!("Waiting for the ORSA tools …"), LogLevel::Info)],
             models: Vec::new(),
             roles: Vec::new(),
             rotation_deg: None,
@@ -849,7 +850,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         if !conn.rejected {
             conn.rejected = true;
             let _ = tx.send(Message::Status(
-                format!("{} {from} – {} {owner}", tr!("Rejected:"), tr!("mslicer is connected to")),
+                format!("{} {from} – {} {owner}", tr!("Rejected:"), tr!("ORSA is connected to")),
                 LogLevel::Warn,
             ));
         }
@@ -860,7 +861,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
     }
     anyhow::ensure!(
         assistant_enabled(),
-        "assistant is switched off in mslicer (Tools > Assistant)"
+        "assistant is switched off in ORSA (Tools > Assistant)"
     );
     let query = match cmd {
         Command::ListModels => Some(Query::ListModels),
@@ -951,7 +952,7 @@ fn ask_ui(tx: &Sender<Message>, query: Query) -> Result<String> {
     live_query::repaint();
     let reply = reply_rx
         .recv_timeout(QUERY_TIMEOUT)
-        .map_err(|_| anyhow::anyhow!("mslicer did not answer in time (window minimised or busy?)"))?
+        .map_err(|_| anyhow::anyhow!("ORSA did not answer in time (window minimised or busy?)"))?
         .map_err(anyhow::Error::msg)?;
     Ok(live_query::finish(reply)?.to_string())
 }
@@ -1509,37 +1510,37 @@ mod tests {
         let mut c = Clients::default();
         let a = c.connect();
         let b = c.connect();
-        assert_eq!(c.hello(a, "mslicer-ai (PID 1)"), Ok(()));
+        assert_eq!(c.hello(a, "orsa (PID 1)"), Ok(()));
         // zweiter Client: hello und schreibende Befehle abgelehnt, Besitzer genannt
-        assert_eq!(c.hello(b, "mslicer-ai (PID 2)"), Err("mslicer-ai (PID 1)".into()));
-        assert_eq!(c.check_write(b), Err("mslicer-ai (PID 1)".into()));
-        assert_eq!(c.owner_name().as_deref(), Some("mslicer-ai (PID 1)"));
-        assert_eq!(c.pending.as_deref(), Some("mslicer-ai (PID 2)"));
+        assert_eq!(c.hello(b, "orsa (PID 2)"), Err("orsa (PID 1)".into()));
+        assert_eq!(c.check_write(b), Err("orsa (PID 1)".into()));
+        assert_eq!(c.owner_name().as_deref(), Some("orsa (PID 1)"));
+        assert_eq!(c.pending.as_deref(), Some("orsa (PID 2)"));
         assert_eq!(c.check_write(a), Ok(()));
 
         // Besitzer getrennt: Platz frei, der nächste Schreibende übernimmt
         c.disconnect(a);
         assert_eq!(c.owner_name(), None);
         assert_eq!(c.check_write(b), Ok(()));
-        assert_eq!(c.owner_name().as_deref(), Some("mslicer-ai (PID 2)"));
+        assert_eq!(c.owner_name().as_deref(), Some("orsa (PID 2)"));
         assert_eq!(c.pending, None);
 
         // eingebauter Chat übernimmt beim hello sofort
         let chat = c.connect();
-        assert_eq!(c.hello(chat, "mslicer-chat"), Ok(()));
-        assert_eq!(c.owner_name().as_deref(), Some("mslicer-chat"));
-        assert_eq!(c.check_write(b), Err("mslicer-chat".into()));
-        assert_eq!(c.pending.as_deref(), Some("mslicer-ai (PID 2)"));
+        assert_eq!(c.hello(chat, "orsa-chat"), Ok(()));
+        assert_eq!(c.owner_name().as_deref(), Some("orsa-chat"));
+        assert_eq!(c.check_write(b), Err("orsa-chat".into()));
+        assert_eq!(c.pending.as_deref(), Some("orsa (PID 2)"));
 
         // „Übernehmen“-Knopf
-        assert!(c.take_over("mslicer-ai (PID 2)"));
-        assert_eq!(c.owner_name().as_deref(), Some("mslicer-ai (PID 2)"));
+        assert!(c.take_over("orsa (PID 2)"));
+        assert_eq!(c.owner_name().as_deref(), Some("orsa (PID 2)"));
         assert_eq!(c.pending, None);
         assert!(!c.take_over("gibt es nicht"));
 
         // wartender Client getrennt: kein „möchte übernehmen“ mehr
         assert!(c.check_write(chat).is_err());
-        assert_eq!(c.pending.as_deref(), Some("mslicer-chat"));
+        assert_eq!(c.pending.as_deref(), Some("orsa-chat"));
         c.disconnect(chat);
         assert_eq!(c.pending, None);
     }

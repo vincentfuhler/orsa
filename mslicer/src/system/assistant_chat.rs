@@ -30,14 +30,20 @@ use tracing::{info, warn};
 
 use crate::{core::App, system::live_query::TipAction};
 
-/// Standard-Arbeitsverzeichnis (dessen CLAUDE.md und MCP-Konfiguration gelten).
-pub const DEFAULT_CWD: &str = "/Users/vincent/code/mslicer/mslicer-ai";
-/// Einziger MCP-Server des Chats.
-const MCP_SERVER: &str = "mslicer-ai";
-/// Ersatz, falls der Server nicht in `~/.claude.json` registriert ist (relativ zum cwd).
-const MCP_FALLBACK_BINARY: &str = "target/release/mslicer-mcp";
-/// Nur die Werkzeuge des mslicer-ai-MCP-Servers sind erlaubt (ohne Rückfrage).
-const ALLOWED_TOOLS: &str = "mcp__mslicer-ai__*";
+/// Umgebungsvariable mit dem Ordner des MCP-Servers (Arbeitsverzeichnis des Chats: CLAUDE.md,
+/// `prompts/chat.md`, `target/release/orsa-mcp`), falls `assistant_cwd` nicht gesetzt ist.
+pub const MCP_DIR_ENV: &str = "ORSA_MCP_DIR";
+/// Ordnernamen des MCP-Repos, die neben der App (in ihren übergeordneten Ordnern) gesucht werden.
+const MCP_DIR_NAMES: &[&str] = &["orsa-mcp", "orsa-ai", "mslicer-ai"];
+/// Einziger MCP-Server des Chats (Werkzeuge `mcp__orsa__*`).
+const MCP_SERVER: &str = "orsa";
+/// Früherer Name des Servers; ein so in `~/.claude.json` registrierter Eintrag gilt weiter.
+const LEGACY_MCP_SERVER: &str = "mslicer-ai";
+/// Binary des MCP-Servers (und sein früherer Name).
+const MCP_BINARY: &str = "orsa-mcp";
+const LEGACY_MCP_BINARY: &str = "mslicer-mcp";
+/// Nur die Werkzeuge des ORSA-MCP-Servers sind erlaubt (ohne Rückfrage).
+const ALLOWED_TOOLS: &str = "mcp__orsa__*";
 /// Zweite Sicherung neben `--tools ""`: eingebaute Werkzeuge als Deny-Regeln mit bloßem Namen
 /// (entfernt sie aus dem Kontext; deny schlägt jede allow-Regel aus jeder Quelle).
 const DENIED_TOOLS: &str = "Bash,BashOutput,KillShell,PowerShell,Monitor,Edit,MultiEdit,Write,\
@@ -600,7 +606,7 @@ fn child_path(cli: &Path) -> OsString {
 ///   die im stream-json-Modus ohnehin niemand beantworten könnte; nie bypass/acceptEdits),
 /// - `--setting-sources ""` ignoriert Nutzer-/Projekt-/lokale Settings (deren allow-Regeln,
 ///   Hooks, Plugins, `defaultMode`),
-/// - `--strict-mcp-config --mcp-config` lädt genau den Server `mslicer-ai`, keine anderen.
+/// - `--strict-mcp-config --mcp-config` lädt genau den Server `orsa`, keine anderen.
 ///
 /// Ohne Setting-Quelle `project` lädt die CLI die CLAUDE.md des Arbeitsverzeichnisses nicht
 /// zuverlässig (die Doku nennt nur, dass Projekt-Regeln und CLAUDE.local.md dann entfallen);
@@ -650,7 +656,7 @@ fn build_command(
         cmd.env_remove(var);
     }
     cmd.env("PATH", child_path(cli))
-        .env("MSLICER_LIVE_CLIENT", "mslicer-chat")
+        .env("MSLICER_LIVE_CLIENT", crate::system::live::CHAT_CLIENT_PREFIX)
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -683,7 +689,7 @@ fn system_prompt_file(cwd: &Path) -> Option<PathBuf> {
         }
     }
     let path = std::env::temp_dir()
-        .join(format!("mslicer-chat-{}", std::process::id()))
+        .join(format!("orsa-chat-{}", std::process::id()))
         .join("system-prompt.md");
     let written = std::fs::create_dir_all(path.parent().unwrap())
         .and_then(|()| std::fs::write(&path, text));
@@ -851,9 +857,10 @@ fn model_from_settings(text: &str) -> Option<String> {
     (!model.is_empty()).then(|| model.to_string())
 }
 
-/// MCP-Konfiguration für `--mcp-config` mit genau dem Server `mslicer-ai`: Eintrag aus
-/// `~/.claude.json` (Projekt-Scope für `cwd` vor Nutzer-Scope), sonst `cwd/target/release/
-/// mslicer-mcp` mit `MSLICER_LIVE=1`. `MSLICER_LIVE_CLIENT` wird immer gesetzt.
+/// MCP-Konfiguration für `--mcp-config` mit genau dem Server `orsa`: Eintrag aus
+/// `~/.claude.json` (Projekt-Scope für `cwd` vor Nutzer-Scope, `orsa` vor dem früheren
+/// `mslicer-ai`), sonst [`mcp_binary`] mit `MSLICER_LIVE=1`. `MSLICER_LIVE_CLIENT` wird immer
+/// gesetzt.
 fn mcp_config(cwd: &Path) -> String {
     let registered = dirs::home_dir()
         .and_then(|home| std::fs::read_to_string(home.join(".claude.json")).ok())
@@ -866,19 +873,73 @@ fn registered_server(cfg: &Value, cwd: &Path) -> Option<Value> {
     let project = cfg
         .get("projects")
         .and_then(|p| p.get(&*cwd.to_string_lossy()))
-        .and_then(|p| p.get("mcpServers"))
-        .and_then(|s| s.get(MCP_SERVER));
-    project
-        .or_else(|| cfg.get("mcpServers")?.get(MCP_SERVER))
-        .filter(|s| s.is_object())
+        .and_then(|p| p.get("mcpServers"));
+    let user = cfg.get("mcpServers");
+    [MCP_SERVER, LEGACY_MCP_SERVER]
+        .iter()
+        .flat_map(|name| [project, user].map(|scope| scope.and_then(|s| s.get(name))))
+        .flatten()
+        .find(|s| s.is_object())
         .cloned()
+        .map(upgrade_legacy_command)
+}
+
+/// Zeigt ein (alter) Eintrag auf `…/mslicer-mcp` und liegt daneben schon `orsa-mcp`, wird das
+/// neue Binary genommen (das alte baut niemand mehr).
+fn upgrade_legacy_command(mut server: Value) -> Value {
+    let renamed = (server.get("command").and_then(Value::as_str))
+        .map(Path::new)
+        .filter(|cmd| cmd.file_name().is_some_and(|n| n == LEGACY_MCP_BINARY))
+        .map(|cmd| cmd.with_file_name(MCP_BINARY))
+        .filter(|cmd| cmd.is_file());
+    if let Some(cmd) = renamed {
+        server["command"] = json!(cmd);
+    }
+    server
+}
+
+/// MCP-Server, wenn er nicht in `~/.claude.json` registriert ist: `cwd/target/release/orsa-mcp`,
+/// sonst `orsa-mcp` neben der App (z. B. im Bundle unter `Contents/MacOS`); gibt es keins,
+/// der Pfad im cwd (die CLI meldet den Fehler dann).
+fn mcp_binary(cwd: &Path) -> PathBuf {
+    let in_cwd = cwd.join("target/release").join(MCP_BINARY);
+    let beside_app = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(MCP_BINARY)));
+    [Some(in_cwd.clone()), beside_app]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())
+        .unwrap_or(in_cwd)
+}
+
+/// Arbeitsverzeichnis des Chats, wenn `assistant_cwd` nicht gesetzt ist: `$ORSA_MCP_DIR`, sonst
+/// das MCP-Repo neben der App (ein übergeordneter Ordner der App enthält `orsa-mcp/`, `orsa-ai/`
+/// oder `mslicer-ai/` mit CLAUDE.md bzw. `prompts/chat.md`), sonst der Konfigurationsordner.
+pub fn default_cwd() -> PathBuf {
+    static CWD: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CWD.get_or_init(|| {
+        let env = std::env::var_os(MCP_DIR_ENV).filter(|d| !d.is_empty()).map(PathBuf::from);
+        env.or_else(|| mcp_dir_near(&std::env::current_exe().ok()?))
+            .or_else(|| Some(crate::system::config_dir().ok()?.0))
+            .unwrap_or_else(std::env::temp_dir)
+    })
+    .clone()
+}
+
+fn mcp_dir_near(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors().skip(1).find_map(|dir| {
+        (MCP_DIR_NAMES.iter())
+            .map(|name| dir.join(name))
+            .find(|d| d.join("CLAUDE.md").is_file() || d.join(CHAT_PROMPT).is_file())
+    })
 }
 
 fn mcp_config_from(registered: Option<Value>, cwd: &Path) -> String {
     let mut server = registered.unwrap_or_else(|| {
         json!({
             "type": "stdio",
-            "command": cwd.join(MCP_FALLBACK_BINARY),
+            "command": mcp_binary(cwd),
             "args": [],
             "env": {"MSLICER_LIVE": "1"},
         })
@@ -886,7 +947,10 @@ fn mcp_config_from(registered: Option<Value>, cwd: &Path) -> String {
     if let Some(obj) = server.as_object_mut() {
         let env = obj.entry("env").or_insert_with(|| json!({}));
         if let Some(env) = env.as_object_mut() {
-            env.insert("MSLICER_LIVE_CLIENT".into(), json!("mslicer-chat"));
+            env.insert(
+                "MSLICER_LIVE_CLIENT".into(),
+                json!(crate::system::live::CHAT_CLIENT_PREFIX),
+            );
         }
     }
     json!({"mcpServers": {MCP_SERVER: server}}).to_string()
@@ -1166,7 +1230,7 @@ impl AssistantChat {
     }
 
     pub fn working_dir(&self) -> PathBuf {
-        (self.configured_cwd.clone()).unwrap_or_else(|| PathBuf::from(DEFAULT_CWD))
+        (self.configured_cwd.clone()).unwrap_or_else(default_cwd)
     }
 
     // --- Aktionen ---
@@ -1261,7 +1325,7 @@ impl AssistantChat {
         }
         let cli = self.cli.clone().unwrap_or_else(|| PathBuf::from("claude"));
         let quoted = format!("'{}'", cli.to_string_lossy().replace('\'', "'\\''"));
-        let script = std::env::temp_dir().join("mslicer-claude-login.command");
+        let script = std::env::temp_dir().join("orsa-claude-login.command");
         let body = format!("#!/bin/sh\nclear\nexec {quoted}\n");
         let written = std::fs::write(&script, body).and_then(|()| {
             #[cfg(unix)]
@@ -1947,7 +2011,7 @@ impl Drop for AssistantChat {
     }
 }
 
-/// `mcp__mslicer-ai__render` → `render`.
+/// `mcp__orsa__render` → `render`.
 pub fn short_tool_name(name: &str) -> &str {
     match name.strip_prefix("mcp__") {
         Some(rest) => rest.split_once("__").map_or(rest, |(_, tool)| tool),
@@ -1996,7 +2060,7 @@ mod tests {
 
     // Zeilen aus einem echten Lauf von Claude Code 2.1.337 (gekürzt, ohne persönliche Daten);
     // dieser Lauf endete mit abgelaufener Anmeldung.
-    const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/tmp/x","session_id":"b258292a-0000-0000-0000-000000000000","tools":["Task","Bash","Read"],"mcp_servers":[{"name":"mslicer-ai","status":"connected","source":"user"}],"model":"claude-opus-5-5","permissionMode":"default","apiKeySource":"none","claude_code_version":"2.1.337","output_style":"default","capabilities":["interrupt_receipt_v1","interrupt_cancel_queued_v1"],"served_by_anthropic":true,"uuid":"1ae22517-0000-0000-0000-000000000000"}"#;
+    const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/tmp/x","session_id":"b258292a-0000-0000-0000-000000000000","tools":["Task","Bash","Read"],"mcp_servers":[{"name":"orsa","status":"connected","source":"user"}],"model":"claude-opus-5-5","permissionMode":"default","apiKeySource":"none","claude_code_version":"2.1.337","output_style":"default","capabilities":["interrupt_receipt_v1","interrupt_cancel_queued_v1"],"served_by_anthropic":true,"uuid":"1ae22517-0000-0000-0000-000000000000"}"#;
     const STATUS: &str = r#"{"type":"system","subtype":"status","status":"requesting","session_id":"b258292a-0000-0000-0000-000000000000","uuid":"a5e10769-0000-0000-0000-000000000000"}"#;
     const AUTH_FAILED: &str = r#"{"type":"assistant","message":{"id":"a12e3329-0000-0000-0000-000000000000","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","type":"message","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"Failed to authenticate: OAuth session expired and could not be refreshed"}]},"parent_tool_use_id":null,"session_id":"b258292a-0000-0000-0000-000000000000","uuid":"d460a195-0000-0000-0000-000000000000","error":"authentication_failed","is_api_error_message":true}"#;
     const AUTH_RESULT: &str = r#"{"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"b258292a-0000-0000-0000-000000000000","total_cost_usd":0,"permission_denials":[],"terminal_reason":"api_error","is_error":true,"num_turns":1,"subtype":"success","api_error_status":null,"result":"Failed to authenticate: OAuth session expired and could not be refreshed","type":"result","duration_ms":91,"uuid":"e32b924d-0000-0000-0000-000000000000"}"#;
@@ -2007,9 +2071,9 @@ mod tests {
     const DELTA_1: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Ich rendere "}},"session_id":"s1","parent_tool_use_id":null,"uuid":"u3"}"#;
     const DELTA_2: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"die Szene."}},"session_id":"s1","parent_tool_use_id":null,"uuid":"u4"}"#;
     const BLOCK_STOP: &str = r#"{"type":"stream_event","event":{"type":"content_block_stop","index":0},"session_id":"s1","parent_tool_use_id":null,"uuid":"u5"}"#;
-    const TOOL_START: &str = r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_01","name":"mcp__mslicer-ai__render","input":{}}},"session_id":"s1","parent_tool_use_id":null,"uuid":"u6"}"#;
+    const TOOL_START: &str = r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_01","name":"mcp__orsa__render","input":{}}},"session_id":"s1","parent_tool_use_id":null,"uuid":"u6"}"#;
     const ASSISTANT_TEXT: &str = r#"{"type":"assistant","message":{"id":"msg_01","role":"assistant","content":[{"type":"text","text":"Ich rendere die Szene."}]},"parent_tool_use_id":null,"session_id":"s1","uuid":"u7"}"#;
-    const ASSISTANT_TOOL: &str = r#"{"type":"assistant","message":{"id":"msg_01","role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"mcp__mslicer-ai__render","input":{"view":"iso","overlays":["islands"]}}]},"parent_tool_use_id":null,"session_id":"s1","uuid":"u8"}"#;
+    const ASSISTANT_TOOL: &str = r#"{"type":"assistant","message":{"id":"msg_01","role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"mcp__orsa__render","input":{"view":"iso","overlays":["islands"]}}]},"parent_tool_use_id":null,"session_id":"s1","uuid":"u8"}"#;
     const TOOL_RESULT: &str = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01","type":"tool_result","content":[{"type":"text","text":"3 Inseln"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}],"is_error":false}]},"parent_tool_use_id":null,"session_id":"s1","uuid":"u9"}"#;
     const SUBAGENT: &str = r#"{"type":"assistant","message":{"id":"msg_02","role":"assistant","content":[{"type":"text","text":"intern"}]},"parent_tool_use_id":"toolu_99","session_id":"s1","uuid":"u10"}"#;
     const RESULT_OK: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":4210,"duration_api_ms":3900,"num_turns":2,"result":"Ich rendere die Szene.","session_id":"s1","total_cost_usd":0.01,"uuid":"u11"}"#;
@@ -2093,7 +2157,7 @@ mod tests {
                 ChatEntry::Assistant("Ich rendere die Szene.".into()),
                 ChatEntry::ToolCall {
                     id: "toolu_01".into(),
-                    name: "mcp__mslicer-ai__render".into(),
+                    name: "mcp__orsa__render".into(),
                     input: r#"{"overlays":["islands"],"view":"iso"}"#.into(),
                 },
                 ChatEntry::ToolResult {
@@ -2198,7 +2262,7 @@ mod tests {
                 "--disallowedTools",
                 DENIED_TOOLS,
                 "--allowedTools",
-                "mcp__mslicer-ai__*",
+                "mcp__orsa__*",
                 "--permission-mode",
                 "dontAsk",
                 "--setting-sources",
@@ -2249,7 +2313,7 @@ mod tests {
             user_line("hi"),
             r#"{"message":{"content":[{"text":"hi","type":"text"}],"role":"user"},"type":"user"}"#
         );
-        assert_eq!(short_tool_name("mcp__mslicer-ai__render"), "render");
+        assert_eq!(short_tool_name("mcp__orsa__render"), "render");
         assert_eq!(short_tool_name("Bash"), "Bash");
         assert_eq!(truncate("abcdef", 3), "abc…");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2316,40 +2380,82 @@ mod tests {
     }
 
     #[test]
-    fn mcp_config_only_mslicer_ai() {
-        let cwd = Path::new("/w/mslicer-ai");
+    fn mcp_config_only_orsa() {
+        let cwd = Path::new("/w/orsa-mcp");
         let cfg = json!({
             "mcpServers": {
-                "mslicer-ai": {"type": "stdio", "command": "/u/mcp", "args": [], "env": {"MSLICER_LIVE": "1"}},
+                "orsa": {"type": "stdio", "command": "/u/mcp", "args": [], "env": {"MSLICER_LIVE": "1"}},
                 "other": {"type": "stdio", "command": "/u/other"},
             },
-            "projects": {"/w/mslicer-ai": {"mcpServers": {}}},
+            "projects": {"/w/orsa-mcp": {"mcpServers": {}}},
         });
         let parsed: Value =
             serde_json::from_str(&mcp_config_from(registered_server(&cfg, cwd), cwd)).unwrap();
         let servers = parsed["mcpServers"].as_object().unwrap();
         assert_eq!(servers.len(), 1);
-        let server = &servers["mslicer-ai"];
+        let server = &servers["orsa"];
         assert_eq!(server["command"], "/u/mcp");
         assert_eq!(server["env"]["MSLICER_LIVE"], "1");
-        assert_eq!(server["env"]["MSLICER_LIVE_CLIENT"], "mslicer-chat");
+        assert_eq!(server["env"]["MSLICER_LIVE_CLIENT"], "orsa-chat");
 
         // Projekt-Scope vor Nutzer-Scope
         let cfg = json!({
-            "mcpServers": {"mslicer-ai": {"command": "/u/mcp"}},
-            "projects": {"/w/mslicer-ai": {"mcpServers": {"mslicer-ai": {"command": "/p/mcp"}}}},
+            "mcpServers": {"orsa": {"command": "/u/mcp"}},
+            "projects": {"/w/orsa-mcp": {"mcpServers": {"orsa": {"command": "/p/mcp"}}}},
         });
         assert_eq!(registered_server(&cfg, cwd).unwrap()["command"], "/p/mcp");
 
+        // früherer Name „mslicer-ai“ gilt weiter, „orsa“ hat Vorrang
+        let cfg = json!({"mcpServers": {"mslicer-ai": {"command": "/u/old"}}});
+        assert_eq!(registered_server(&cfg, cwd).unwrap()["command"], "/u/old");
+        let cfg = json!({
+            "mcpServers": {"mslicer-ai": {"command": "/u/old"}},
+            "projects": {"/w/orsa-mcp": {"mcpServers": {"orsa": {"command": "/p/new"}}}},
+        });
+        assert_eq!(registered_server(&cfg, cwd).unwrap()["command"], "/p/new");
+        let parsed: Value = serde_json::from_str(&mcp_config_from(
+            registered_server(&json!({"mcpServers": {"mslicer-ai": {"command": "/u/old"}}}), cwd),
+            cwd,
+        ))
+        .unwrap();
+        assert!(parsed["mcpServers"].get("mslicer-ai").is_none());
+        assert_eq!(parsed["mcpServers"]["orsa"]["command"], "/u/old");
+
         // Nicht registriert: Binary im cwd
         let parsed: Value = serde_json::from_str(&mcp_config_from(None, cwd)).unwrap();
-        let server = &parsed["mcpServers"]["mslicer-ai"];
-        assert_eq!(
-            server["command"],
-            "/w/mslicer-ai/target/release/mslicer-mcp"
-        );
+        let server = &parsed["mcpServers"]["orsa"];
+        assert_eq!(server["command"], "/w/orsa-mcp/target/release/orsa-mcp");
         assert_eq!(server["env"]["MSLICER_LIVE"], "1");
-        assert_eq!(server["env"]["MSLICER_LIVE_CLIENT"], "mslicer-chat");
+        assert_eq!(server["env"]["MSLICER_LIVE_CLIENT"], "orsa-chat");
+    }
+
+    #[test]
+    fn legacy_mcp_binary_upgraded_when_renamed() {
+        let dir = std::env::temp_dir().join(format!("orsa-legacy-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("mslicer-mcp");
+        // ohne neues Binary bleibt der Eintrag
+        let server = upgrade_legacy_command(json!({"command": old}));
+        assert_eq!(server["command"], json!(old));
+        std::fs::write(dir.join("orsa-mcp"), "").unwrap();
+        let server = upgrade_legacy_command(json!({"command": old, "env": {"A": "1"}}));
+        assert_eq!(server["command"], json!(dir.join("orsa-mcp")));
+        assert_eq!(server["env"]["A"], "1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_dir_found_beside_app() {
+        let root = std::env::temp_dir().join(format!("orsa-mcp-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = root.join("app/target/release/ORSA.app/Contents/MacOS/orsa");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        assert_eq!(mcp_dir_near(&exe), None);
+        std::fs::create_dir_all(root.join("orsa-mcp/prompts")).unwrap();
+        std::fs::write(root.join("orsa-mcp/prompts/chat.md"), "x").unwrap();
+        assert_eq!(mcp_dir_near(&exe), Some(root.join("orsa-mcp")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // --- Prozess-Tests mit einem Fake-„claude“ ---
@@ -2444,7 +2550,7 @@ done
         let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
         assert!(args.contains("--input-format\nstream-json\n"), "{args}");
         assert!(
-            args.contains("--allowedTools\nmcp__mslicer-ai__*\n"),
+            args.contains("--allowedTools\nmcp__orsa__*\n"),
             "{args}"
         );
         assert!(!args.contains("--resume"), "{args}");
@@ -2467,7 +2573,7 @@ while IFS= read -r line; do
       ;;
     *)
       echo '{"type":"system","subtype":"init","session_id":"old-session","apiKeySource":"none"}'
-      echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"mcp__mslicer-ai__slice","input":{}}},"parent_tool_use_id":null}'
+      echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"mcp__orsa__slice","input":{}}},"parent_tool_use_id":null}'
       ;;
   esac
 done
@@ -2607,7 +2713,7 @@ fi
             "Welches Harz?",
             "Frage",
             "",
-            vec!["Wie in mslicer eingestellt".into(), "Elegoo Grau".into()],
+            vec!["Wie in ORSA eingestellt".into(), "Elegoo Grau".into()],
             vec![None, Some(action.clone())],
         );
         let i = chat.entries().len() - 1;

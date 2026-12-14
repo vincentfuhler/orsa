@@ -47,7 +47,8 @@ fn main() -> Result<()> {
     let format = tracing_subscriber::fmt::layer();
     let collector = egui_tracing::EventCollector::new();
 
-    let config_dir = dirs::config_dir().unwrap().join("mslicer");
+    // ORSA: eigener Konfigurationsordner; beim ersten Start Inhalte aus mslicer übernehmen.
+    let (config_dir, migrated) = system::config_dir().context("Locating config dir")?;
     fs::create_dir_all(&config_dir).context("Creating config dir")?;
 
     let log_file = File::create(config_dir.join("latest.log")).context("Opening log file")?;
@@ -59,7 +60,17 @@ fn main() -> Result<()> {
         .with(collector.clone())
         .with(file_layer)
         .init();
-    info!("Starting mslicer v{VERSION}");
+    info!("Starting ORSA v{VERSION} (based on mslicer by Connor Slade)");
+    match &migrated {
+        Some(Ok(legacy)) => info!(
+            "Copied settings from {} to {} (first start of ORSA)",
+            legacy.display(),
+            config_dir.display()
+        ),
+        Some(Err(err)) => tracing::warn!("Copying settings from mslicer failed: {err:#}"),
+        None => {}
+    }
+    let migrated = matches!(migrated, Some(Ok(_)));
 
     let args = Args::parse();
     #[allow(unused_mut)]
@@ -74,7 +85,7 @@ fn main() -> Result<()> {
     }
 
     eframe::run_native(
-        "mslicer",
+        "ORSA",
         NativeOptions {
             viewport: ViewportBuilder::default()
                 .with_inner_size(Vec2::new(1920.0, 1080.0))
@@ -129,6 +140,9 @@ fn main() -> Result<()> {
                 crate::system::live::connect(&mut app);
             }
             args.open.start(&mut app);
+            if migrated {
+                app.assistant_chat.push_system(tr!("Settings taken over from mslicer"));
+            }
 
             Ok(Box::new(app))
         }),

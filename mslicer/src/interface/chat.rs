@@ -558,7 +558,7 @@ fn live_blocked(ui: &mut Ui, err: &live::LiveError, action: &mut Option<HeadActi
     let weak = ui.visuals().weak_text_color();
     let (head, hint) = if err.in_use {
         (
-            tr!("Claude's results can't be shown – another mslicer instance is probably already running."),
+            tr!("Claude's results can't be shown – another ORSA instance is probably already running."),
             tr!("Close the other instance and try again."),
         )
     } else {
@@ -851,7 +851,7 @@ fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
         ui.add(Label::new(RichText::new(tr!("Ask Claude about your print")).size(14.0).strong()).wrap());
         ui.add(
             Label::new(
-                RichText::new(tr!("Claude works with the mslicer-ai tools: orientation, supports and checks before printing."))
+                RichText::new(tr!("Claude works with the ORSA tools: orientation, supports and checks before printing."))
                     .size(12.0)
                     .color(weak),
             )
@@ -869,7 +869,7 @@ fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
                 .wrap(),
             );
             ui.add_space(4.0);
-            let question = tr!("What can mslicer-ai do?");
+            let question = tr!("What can ORSA do?");
             if ui.add_enabled(enabled, chip(question)).clicked() {
                 acts.push(Act::Send(question.to_owned()));
             }
@@ -908,9 +908,9 @@ fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(PLUGS_CONNECTED).size(15.0).color(ASSIST_YELLOW));
-                ui.add(Label::new(RichText::new(tr!("Connect Claude with mslicer")).size(13.0).strong()).wrap());
+                ui.add(Label::new(RichText::new(tr!("Connect Claude with ORSA")).size(13.0).strong()).wrap());
             });
-            ui.add(small(tr!("mslicer uses your Claude subscription through the Claude Code program on this Mac. There are no extra costs; requests count towards your subscription limit."), weak));
+            ui.add(small(tr!("ORSA uses your Claude subscription through the Claude Code program on this Mac. There are no extra costs; requests count towards your subscription limit."), weak));
             ui.add_space(4.0);
 
             // 1. installiert
@@ -948,7 +948,7 @@ fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &
                 }
                 let situation = match &conn {
                     Connection::SignedOut { expired: true } => tr!("Your sign-in has expired."),
-                    Connection::ApiKey(_) => tr!("Claude Code uses an API key. mslicer only uses your subscription – sign in with your Claude account."),
+                    Connection::ApiKey(_) => tr!("Claude Code uses an API key. ORSA only uses your subscription – sign in with your Claude account."),
                     _ => tr!("Not signed in yet."),
                 };
                 ui.add(small(situation, ui.visuals().text_color()));
@@ -988,7 +988,7 @@ fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &
             // 3. automatische Prüfung
             let third = if signed_in { StepState::Done } else { StepState::Open };
             step(ui, 3, third, |ui| {
-                ui.add(Label::new(RichText::new(tr!("mslicer checks the connection")).size(12.5).strong()).wrap());
+                ui.add(Label::new(RichText::new(tr!("ORSA checks the connection")).size(12.5).strong()).wrap());
                 ui.horizontal_wrapped(|ui| {
                     if chat.auth_checking() {
                         ui.add(Spinner::new().size(11.0));
@@ -2228,11 +2228,11 @@ mod tests {
                 via_button: false,
             },
             ChatEntry::Assistant("x".into()),
-            call("1", "mcp__mslicer-ai__generate_supports"),
+            call("1", "mcp__orsa__generate_supports"),
             result("1"),
-            call("2", "mcp__mslicer-ai__render"),
+            call("2", "mcp__orsa__render"),
             result("2"),
-            call("3", "mcp__mslicer-ai__render"),
+            call("3", "mcp__orsa__render"),
             ChatEntry::TurnEnd {
                 duration: Duration::from_secs(12),
                 is_error: false,
@@ -2241,7 +2241,7 @@ mod tests {
                 text: "b".into(),
                 via_button: true,
             },
-            call("4", "mcp__mslicer-ai__slice"),
+            call("4", "mcp__orsa__slice"),
         ];
         let groups = group_steps(&entries, true);
         assert_eq!(groups.len(), 2);

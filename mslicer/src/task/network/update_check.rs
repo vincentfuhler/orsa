@@ -85,7 +85,7 @@ impl Task for UpdateCheck {
                                 );
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
-                                    ui.label(tr!("There is a mslicer update available! "));
+                                    ui.label(tr!("There is an update of mslicer (the basis of ORSA) available! "));
                                     ui.code(format!("v{}", manifest.version));
                                     ui.label(format!(" was released {}. ", manifest.release_date));
                                     ui.label(tr!("View the changelog "));

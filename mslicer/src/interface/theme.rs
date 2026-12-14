@@ -3,7 +3,8 @@
 //! Alle Farben an einer Stelle, damit der Fork-Diff in den übrigen Dateien minimal bleibt.
 
 use egui::{
-    Color32, Context, CornerRadius, Mesh, Painter, Rect, Shadow, Stroke, Theme, Visuals, pos2,
+    Color32, Context, CornerRadius, Mesh, Painter, Rect, Shadow, Stroke, Theme, ThemePreference,
+    Visuals, pos2,
     style::{Selection, WidgetVisuals, Widgets},
 };
 use nalgebra::Vector3;
@@ -148,7 +149,13 @@ pub fn visuals(theme: Theme) -> Visuals {
 }
 
 /// Visuals + etwas großzügigere Abstände; pro Frame aufgerufen (billig).
-pub fn apply(ctx: &Context, theme: Theme) {
+/// `preference` ist die gespeicherte Wahl; bei `System` folgt egui dem Betriebssystem (auch bei
+/// einem Wechsel zur Laufzeit). Gibt den in diesem Frame tatsächlich aktiven Modus zurück.
+pub fn apply(ctx: &Context, preference: ThemePreference) -> Theme {
+    if ctx.options(|o| o.theme_preference) != preference {
+        ctx.set_theme(preference);
+    }
+    let theme = ctx.theme();
     ctx.set_visuals(visuals(theme));
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 5.0);
@@ -157,6 +164,7 @@ pub fn apply(ctx: &Context, theme: Theme) {
         s.spacing.window_margin = egui::Margin::same(10);
         s.spacing.menu_margin = egui::Margin::same(8);
     });
+    theme
 }
 
 /// Hintergrund des 3D-Arbeitsbereichs: vertikaler Verlauf statt Schwarz.

@@ -204,7 +204,7 @@ fn new_profile(app: &mut App, base: Option<Resin>) {
             if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(tr!("Save"))).clicked() {
                 let mut r = Resin::from_current(&base, &app.project.slice_config, &app.config.sliced);
                 r.name = name.trim().to_owned();
-                r.source = tr!("Own values, saved from mslicer").to_owned();
+                r.source = tr!("Own values, saved from ORSA").to_owned();
                 r.calibrated = false;
                 let stem = resins::slug(&r.name);
                 if resins::save(&app.config_dir, &stem, &r).is_ok() {

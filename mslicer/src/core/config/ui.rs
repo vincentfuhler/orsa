@@ -2,7 +2,7 @@ use std::{borrow::Cow, path::PathBuf};
 
 use chrono::{DateTime, Duration, Utc};
 use common::units::Milimeters;
-use egui::Theme;
+use egui::ThemePreference;
 use serde::{Deserialize, Serialize};
 
 pub const B_PER_MIB: usize = 0x100000;
@@ -17,7 +17,9 @@ pub struct UiConfig {
     pub tasks: bool,
 
     // Preferences
-    pub theme: Theme,
+    /// ORSA: Design System/Hell/Dunkel. Alte Konfigurationen mit `"Dark"`/`"Light"` werden
+    /// unverändert übernommen; fehlt der Eintrag, folgt die App dem System.
+    pub theme: ThemePreference,
     /// mslicer-ai: Oberflächensprache
     pub language: crate::i18n::Language,
     /// mslicer-ai: Assistent (KI) ein/aus. Aus = überall ausgeblendet außer unter Werkzeuge,
@@ -43,7 +45,7 @@ pub struct UiConfig {
     /// `~/.local/bin/claude`)
     pub assistant_cli: Option<PathBuf>,
     /// mslicer-ai: Arbeitsverzeichnis des Chats (CLAUDE.md + MCP-Konfiguration);
-    /// `None` = [`crate::system::assistant_chat::DEFAULT_CWD`]
+    /// `None` = [`crate::system::assistant_chat::default_cwd`] (`$ORSA_MCP_DIR`, MCP-Repo neben der App)
     pub assistant_cwd: Option<PathBuf>,
     /// mslicer-ai: Modell des Chats (`--model`); Standard = `model` aus
     /// `~/.claude/settings.json`, `None` = Standard der CLI
@@ -196,7 +198,7 @@ impl Default for UiConfig {
             about: true,
             tasks: true,
 
-            theme: Theme::Dark,
+            theme: ThemePreference::System,
             language: crate::i18n::Language::German,
             assistant: true,
             resin: None,
@@ -218,6 +220,34 @@ impl Default for UiConfig {
             ignore_update: None,
 
             recents: Default::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::ThemePreference;
+
+    use super::UiConfig;
+
+    fn theme(toml_src: &str) -> ThemePreference {
+        toml::from_str::<UiConfig>(toml_src).unwrap().theme
+    }
+
+    #[test]
+    fn theme_preference_is_backwards_compatible() {
+        assert_eq!(theme("theme = \"Dark\""), ThemePreference::Dark);
+        assert_eq!(theme("theme = \"Light\""), ThemePreference::Light);
+        assert_eq!(theme("theme = \"System\""), ThemePreference::System);
+        assert_eq!(theme(""), ThemePreference::System);
+    }
+
+    #[test]
+    fn theme_preference_roundtrips() {
+        for pref in [ThemePreference::System, ThemePreference::Light, ThemePreference::Dark] {
+            let cfg = UiConfig { theme: pref, ..Default::default() };
+            let s = toml::to_string(&cfg).unwrap();
+            assert_eq!(theme(&s), pref);
         }
     }
 }
