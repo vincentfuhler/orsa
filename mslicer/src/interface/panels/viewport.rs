@@ -79,6 +79,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     }
 
     // mslicer-ai: im Sichtflächen-Modus markieren Klicks Flächen (Kamera bleibt)
+    crate::interface::face_pick::hover(app);
     if response.clicked() && !is_moving && app.state.face_pick.is_some() {
         crate::interface::face_pick::click(app);
     } else if response.clicked() && !is_moving {
@@ -149,7 +150,9 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
     // Can't just use `response.contains_pointer()` since the hover overlay can
     // take focus away from the viewport.
+    // mslicer-ai: im Sichtflächen-Modus keine Tooltips (verdecken die Klickstelle)
     if app.state.select_start.is_none()
+        && app.state.face_pick.is_none()
         && let Some(hover) = app.state.hovered_geometry
         && response.rect.contains(px)
         && ctx.layer_id_at(px) == Some(ui.layer_id())

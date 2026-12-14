@@ -49,6 +49,11 @@ struct Uniforms {
     selected: Vector2<u32>, // start, length
     /// mslicer-ai: Bereiche der Sichtflächen (start, length) im selben Speicherpuffer
     visible: Vector2<u32>,
+    /// mslicer-ai: Fläche unter dem Zeiger im Wahlmodus (start, length)
+    preview: Vector2<u32>,
+    /// mslicer-ai: Kontrastfarbe der Markierung und zweiter Ton der Schraffur (sRGB)
+    mark_color: Vector3<f32>,
+    mark_alt: Vector3<f32>,
 }
 
 impl BasePass {
@@ -306,7 +311,7 @@ impl BaseResources {
         gcx: &Gcx,
         app: &mut App,
         layout: &BindGroupLayout,
-        mut callback: impl FnMut(&mut App, &Gcx, ModelId) -> Vec<(Uniforms, Vec<[u32; 2]>, Vec<[u32; 2]>)>,
+        mut callback: impl FnMut(&mut App, &Gcx, ModelId) -> Vec<(Uniforms, [Vec<[u32; 2]>; 3])>,
     ) {
         self.uniform_offsets.clear();
 
@@ -323,11 +328,13 @@ impl BaseResources {
             model.get_buffers(&gcx.device);
             model.supports.get_buffers(&gcx.device);
 
-            for (mut uniform, selected, visible) in callback(app, gcx, model_id) {
+            for (mut uniform, [selected, visible, preview]) in callback(app, gcx, model_id) {
                 uniform.selected = Vector2::new(selected_words.len(), selected.len()).cast();
                 selected_words.extend_from_slice(&selected);
                 uniform.visible = Vector2::new(selected_words.len(), visible.len()).cast();
                 selected_words.extend_from_slice(&visible);
+                uniform.preview = Vector2::new(selected_words.len(), preview.len()).cast();
+                selected_words.extend_from_slice(&preview);
 
                 let offset = uniform_buffer.write(&uniform);
                 self.uniform_offsets.push(offset.unwrap() as u32);
@@ -372,6 +379,7 @@ impl BaseResources {
             if preview.is_some() {
                 model_color = model_color * 0.3 + Vector3::new(0.95, 0.74, 0.25) * 0.7;
             }
+            let (mark_color, mark_alt) = visible_faces::mark_colors(model.color);
             let base = Uniforms {
                 transform: view_projection * model_transform,
                 model_transform,
@@ -382,12 +390,16 @@ impl BaseResources {
                 id: model.id.raw(),
                 selected: Vector2::zeros(),
                 visible: Vector2::zeros(),
+                preview: Vector2::zeros(),
+                mark_color,
+                mark_alt,
             };
 
-            // mslicer-ai: im Sichtflächen-Modus das Dreieck unter dem Zeiger wie beim Ausrichten
+            // mslicer-ai: im Sichtflächen-Modus statt des Dreiecks die ganze Fläche als Vorschau
             let picking = app.state.face_pick.as_ref().filter(|p| p.model == model.id);
             let mut selected = Selected::default();
-            if (app.state.tool == Tool::Orient || picking.is_some())
+            if app.state.tool == Tool::Orient
+                && app.state.face_pick.is_none()
                 && let Some(hover) = app.state.hovered_geometry
                 && !hover.support
                 && hover.model == model.id
@@ -395,12 +407,13 @@ impl BaseResources {
                 selected.set_selected(hover.face);
             }
             let visible = match picking {
-                Some(p) => visible_faces::ranges(&p.regions),
+                Some(p) => p.marked_ranges().to_vec(),
                 None if app.config.render.visible_faces => visible_faces::ranges(&model.visible_faces),
                 None => Vec::new(),
             };
+            let hover = picking.map(|p| p.hover_ranges().to_vec()).unwrap_or_default();
 
-            let mut out = vec![(base.clone(), selected.into_inner(), visible)];
+            let mut out = vec![(base.clone(), [selected.into_inner(), visible, hover])];
 
             if model.supports.get_buffers(&gcx.device).is_some() {
                 let (mesh, support_faces) = model.supports.mesh().as_ref().unwrap();
@@ -419,7 +432,7 @@ impl BaseResources {
                     selected.set_selected_range(support_faces[&support]);
                 }
 
-                out.push((uniform, selected.into_inner(), Vec::new()));
+                out.push((uniform, [selected.into_inner(), Vec::new(), Vec::new()]));
             }
 
             out
@@ -455,6 +468,9 @@ impl BaseResources {
                 id: 0,
                 selected: Vector2::zeros(),
                 visible: Vector2::zeros(),
+                preview: Vector2::zeros(),
+                mark_color: Vector3::zeros(),
+                mark_alt: Vector3::zeros(),
             };
 
             let selected = Selected::default().into_inner();

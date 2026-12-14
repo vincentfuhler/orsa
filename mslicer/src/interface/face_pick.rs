@@ -3,7 +3,9 @@
 //! Gestartet über den Chat-Block „Sichtflächen wählen“ (Live-Befehl `pick_visible_faces`), den
 //! Assistent-Eintrag „Sichtflächen festlegen“ (Reiter Ausrichten) oder das Kontextmenü der
 //! Objekte-Karte. Oben in der Szene steht ein Hinweis mit „Fertig“ und „Abbrechen“; ein Klick auf
-//! das Modell markiert bzw. hebt eine Fläche auf ([`FacePick::toggle`]), die Kamera bleibt.
+//! das Modell markiert bzw. hebt eine Fläche auf ([`FacePick::toggle`]), die Kamera bleibt. Unter
+//! dem Zeiger zeigt eine dezente Tönung, welche Fläche ein Klick markieren würde; Objekt-Tooltips
+//! entfallen in diesem Modus.
 //! „Fertig“ speichert am Modell (mit Verlaufseintrag) und meldet „2 Sichtflächen gewählt (vorne,
 //! oben)“ an Claude; „Abbrechen“/Esc lässt alles unverändert.
 
@@ -62,6 +64,18 @@ pub fn click(app: &mut App) {
     if let Some(model) = app.project.models.iter().find(|m| m.id == hover.model) {
         pick.toggle(&model.mesh, hover.face);
     }
+}
+
+/// Vorschau der Fläche unter dem Zeiger (je Frame; rechnet nur bei einer neuen Fläche).
+pub fn hover(app: &mut App) {
+    let Some(pick) = app.state.face_pick.as_mut() else {
+        return;
+    };
+    let Some(model) = app.project.models.iter().find(|m| m.id == pick.model) else {
+        return;
+    };
+    let face = app.state.hovered_geometry.filter(|h| !h.support && h.model == pick.model).map(|h| h.face);
+    pick.set_hover(&model.mesh, face);
 }
 
 /// „Abbrechen“/Esc: nichts ändern; der Chat-Block ist wieder offen.

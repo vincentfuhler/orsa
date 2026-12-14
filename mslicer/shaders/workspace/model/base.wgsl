@@ -8,8 +8,11 @@ const STYLE_RENDERED: u32 = 2;
 const SELECTED_COLOR: vec3f = vec3f(0.2, 0.2, 1.0);
 const OOB_COLOR: vec3f = vec3f(1.0, 0.0, 0.0);
 const OVERHANG_COLOR: vec3f = vec3f(0.67, 0.65, 0.38);
-// mslicer-ai: Sichtflächen (kräftiges Türkis, auf hellem und dunklem Grund gut sichtbar)
-const VISIBLE_COLOR: vec3f = vec3f(0.0, 0.68, 0.84);
+// mslicer-ai: Sichtflächen in einer Kontrastfarbe zur Modellfarbe (`mark_color`), schraffiert
+// mit einem zweiten Ton (`mark_alt`); Streifenbreite in Pixeln
+const STRIPE_PX: f32 = 7.0;
+// Tönung der Vorschau (Fläche unter dem Zeiger im Wahlmodus), dezenter als die Markierung
+const PREVIEW_MIX: f32 = 0.45;
 
 struct Context {
     transform: mat4x4f,
@@ -20,7 +23,10 @@ struct Context {
     overhang_angle: f32,
     id: u32,
     selected: vec2u,
-    visible: vec2u
+    visible: vec2u,
+    preview: vec2u,
+    mark_color: vec3f,
+    mark_alt: vec3f
 }
 
 struct VertexOutput {
@@ -72,7 +78,7 @@ fn render(is_front: bool, in: VertexOutput, index: u32, normal: vec3f) -> vec4f 
                 color = mix(color, OVERHANG_COLOR, 1.0 - smoothstep(0, ctx.overhang_angle, acos(-normal.z)));
             }
 
-            color = select(color, VISIBLE_COLOR, in_ranges(index, ctx.visible));
+            color = mark(color, index, in.position.xy);
             color = select(color, SELECTED_COLOR, in_ranges(index, ctx.selected));
             color = select(vec3f(.5), color, is_front);
             color = select(color, OOB_COLOR, outside_build_volume(in.world_position));
@@ -83,6 +89,23 @@ fn render(is_front: bool, in: VertexOutput, index: u32, normal: vec3f) -> vec4f 
             return vec4f();
         }
     }
+}
+
+// mslicer-ai: Markierung schräg schraffiert (Kontrastfarbe / zweiter Ton), Vorschau nur getönt;
+// liegt die Vorschau auf einer Markierung (Klick hebt sie auf), wechseln die Streifen mit der
+// Modellfarbe.
+fn mark(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
+    let marked = in_ranges(index, ctx.visible);
+    let hovered = in_ranges(index, ctx.preview);
+    let stripe = fract((pixel.x + pixel.y) / (2.0 * STRIPE_PX)) < 0.5;
+    if marked {
+        let alt = select(ctx.mark_alt, color, hovered);
+        return select(alt, ctx.mark_color, stripe);
+    }
+    if hovered {
+        return mix(color, ctx.mark_color, PREVIEW_MIX);
+    }
+    return color;
 }
 
 // Bereiche `span` = (start, Anzahl) in `selected`, sortiert und ohne Überlappung: binäre Suche.
