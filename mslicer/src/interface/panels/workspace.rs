@@ -2,12 +2,10 @@ use std::time::Instant;
 
 use common::units::Milimeter;
 use egui::{
-    Align, CollapsingHeader, Color32, ComboBox, Context, DragValue, Grid, Layout, Response,
-    Ui, Widget,
+    Align, CollapsingHeader, Color32, ComboBox, Context, DragValue, Grid, Layout, Response, Ui,
+    Widget,
 };
-use egui_phosphor::regular::{
-    ARROW_COUNTER_CLOCKWISE, ARROWS_CLOCKWISE, FOLDER, INFO,
-};
+use egui_phosphor::regular::{ARROW_COUNTER_CLOCKWISE, ARROWS_CLOCKWISE, FOLDER, INFO};
 use egui_plot::{Line, Plot};
 use tracing::error;
 
@@ -191,72 +189,73 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
     // mslicer-ai: Ambient Occlusion an/aus im Menüband (Ansicht › Hilfslinien); hier die Parameter.
     let ao = &mut app.config.render.ambient_occlusion;
     ui.collapsing(tr!("Ambient Occlusion"), |ui| {
-            ui.label(crate::i18n::tr(SSAO_DESC));
-            ui.add_space(4.0);
+        ui.label(crate::i18n::tr(SSAO_DESC));
+        ui.add_space(4.0);
 
-            grid("ao").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr!("Scale"));
-                    ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(SSAO_SCALE_TIP));
-                });
-                DragValue::new(&mut ao.scale)
-                    .range(0.1..=1.0)
-                    .speed(0.1)
+        grid("ao").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr!("Scale"));
+                ui.label(crate::i18n::tr(INFO))
+                    .on_hover_text(crate::i18n::tr(SSAO_SCALE_TIP));
+            });
+            DragValue::new(&mut ao.scale)
+                .range(0.1..=1.0)
+                .speed(0.1)
+                .ui(ui);
+            ui.end_row();
+
+            ui.label(tr!("Samples"));
+            DragValue::new(&mut ao.samples).ui(ui);
+            ui.end_row();
+
+            ui.label(tr!("Range"));
+            DragValue::new(&mut ao.range)
+                .range(0.0..=f32::MAX)
+                .speed(0.1)
+                .ui(ui);
+            ui.end_row();
+
+            ui.label(tr!("Bias"));
+            ui.horizontal(|ui| {
+                DragValue::new(&mut ao.bias)
+                    .range(0.0..=1.0)
+                    .speed(0.001)
+                    .ui(ui);
+                ui.take_available_width();
+            });
+            ui.end_row();
+        });
+
+        ui.add_space(8.0);
+        ui.visuals_mut().collapsing_header_frame = false;
+        ui.collapsing(tr!("Blur"), |ui| {
+            grid("ao_blur").show(ui, |ui| {
+                ui.label(tr!("Radius"));
+                DragValue::new(&mut ao.blur_radius).range(0..=16).ui(ui);
+                ui.end_row();
+
+                ui.label(tr!("Spatial"));
+                DragValue::new(&mut ao.blur_spatial)
+                    .range(0.01..=f32::MAX)
                     .ui(ui);
                 ui.end_row();
 
-                ui.label(tr!("Samples"));
-                DragValue::new(&mut ao.samples).ui(ui);
-                ui.end_row();
-
-                ui.label(tr!("Range"));
-                DragValue::new(&mut ao.range)
-                    .range(0.0..=f32::MAX)
-                    .speed(0.1)
+                ui.label(tr!("Depth"));
+                DragValue::new(&mut ao.blur_depth)
+                    .range(0.01..=f32::MAX)
                     .ui(ui);
                 ui.end_row();
 
-                ui.label(tr!("Bias"));
+                ui.label(tr!("Normal"));
                 ui.horizontal(|ui| {
-                    DragValue::new(&mut ao.bias)
-                        .range(0.0..=1.0)
-                        .speed(0.001)
+                    DragValue::new(&mut ao.blur_normal)
+                        .range(0.01..=f32::MAX)
                         .ui(ui);
                     ui.take_available_width();
                 });
                 ui.end_row();
             });
-
-            ui.add_space(8.0);
-            ui.visuals_mut().collapsing_header_frame = false;
-            ui.collapsing(tr!("Blur"), |ui| {
-                grid("ao_blur").show(ui, |ui| {
-                    ui.label(tr!("Radius"));
-                    DragValue::new(&mut ao.blur_radius).range(0..=16).ui(ui);
-                    ui.end_row();
-
-                    ui.label(tr!("Spatial"));
-                    DragValue::new(&mut ao.blur_spatial)
-                        .range(0.01..=f32::MAX)
-                        .ui(ui);
-                    ui.end_row();
-
-                    ui.label(tr!("Depth"));
-                    DragValue::new(&mut ao.blur_depth)
-                        .range(0.01..=f32::MAX)
-                        .ui(ui);
-                    ui.end_row();
-
-                    ui.label(tr!("Normal"));
-                    ui.horizontal(|ui| {
-                        DragValue::new(&mut ao.blur_normal)
-                            .range(0.01..=f32::MAX)
-                            .ui(ui);
-                        ui.take_available_width();
-                    });
-                    ui.end_row();
-                });
-            });
+        });
     });
 
     ui.add_space(8.0);
@@ -266,7 +265,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
             // mslicer-ai: Design, Sprache und Gittergröße stehen im Menüband (Ansicht).
             ui.horizontal(|ui| {
                 ui.label(tr!("Basis Size"));
-                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(BASIS_TIP));
+                ui.label(crate::i18n::tr(INFO))
+                    .on_hover_text(crate::i18n::tr(BASIS_TIP));
             });
             DragValue::new(&mut app.config.render.basis_size)
                 .range(0.0..=200.0)
@@ -296,7 +296,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
             ui.horizontal(|ui| {
                 ui.label(tr!("Max History Mesh"));
-                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(MAX_HISTORY_MESH_TIP));
+                ui.label(crate::i18n::tr(INFO))
+                    .on_hover_text(crate::i18n::tr(MAX_HISTORY_MESH_TIP));
             });
             ui.horizontal(|ui| {
                 DragValue::new(&mut app.config.ui.history_max_mesh_size)
@@ -308,10 +309,15 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
             ui.horizontal(|ui| {
                 ui.label(tr!("Max Buffer Size"));
-                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(MAX_BUFFER_SIZE_TIP));
+                ui.label(crate::i18n::tr(INFO))
+                    .on_hover_text(crate::i18n::tr(MAX_BUFFER_SIZE_TIP));
             });
             let mut mib = app.config.render.max_buffer_size / B_PER_MIB as u64;
-            if DragValue::new(&mut mib).suffix(tr!(" MiB")).ui(ui).changed() {
+            if DragValue::new(&mut mib)
+                .suffix(tr!(" MiB"))
+                .ui(ui)
+                .changed()
+            {
                 app.config.render.max_buffer_size = mib * B_PER_MIB as u64;
             }
             ui.end_row();
@@ -394,7 +400,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
             ui.horizontal(|ui| {
                 ui.label(tr!("Average"));
-                ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(AVG_TIME_TIP));
+                ui.label(crate::i18n::tr(INFO))
+                    .on_hover_text(crate::i18n::tr(AVG_TIME_TIP));
             });
             DragValue::new(app.config.render.stats_average_time.raw_mut())
                 .suffix(" s")

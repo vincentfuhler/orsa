@@ -561,3 +561,6 @@
 "Cancelled" = "Abgebrochen"
 "Conversation resumed – scene will be reloaded if needed" = "Unterhaltung fortgesetzt – Szene wird bei Bedarf neu geladen"
 "Previous conversation not found – starting a new one" = "Frühere Unterhaltung nicht gefunden – eine neue wird begonnen"
+"Default" = "Standard"
+"Change in the settings (⌘,)." = "Änderbar in den Einstellungen (⌘,)."
+"Claude model for the chat, e.g. opus, sonnet or a full model name. Empty = Claude Code default. Takes effect with the next message." = "Claude-Modell für den Chat, z. B. opus, sonnet oder ein vollständiger Modellname. Leer = Standard von Claude Code. Gilt ab der nächsten Nachricht."

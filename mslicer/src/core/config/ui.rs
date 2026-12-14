@@ -44,6 +44,9 @@ pub struct UiConfig {
     /// mslicer-ai: Arbeitsverzeichnis des Chats (CLAUDE.md + MCP-Konfiguration);
     /// `None` = [`crate::system::assistant_chat::DEFAULT_CWD`]
     pub assistant_cwd: Option<PathBuf>,
+    /// mslicer-ai: Modell des Chats (`--model`); Standard = `model` aus
+    /// `~/.claude/settings.json`, `None` = Standard der CLI
+    pub assistant_model: Option<String>,
 
     // Update Check
     pub update_check: UpdateCheckFrequency,
@@ -207,6 +210,7 @@ impl Default for UiConfig {
             chat_width: 380.0,
             assistant_cli: None,
             assistant_cwd: None,
+            assistant_model: crate::system::assistant_chat::default_model(),
 
             update_check: UpdateCheckFrequency::EveryLaunch,
             last_update_check: None,

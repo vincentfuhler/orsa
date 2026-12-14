@@ -248,6 +248,8 @@ enum CliEvent {
         session_id: Option<String>,
         api_key_source: Option<String>,
         third_party: bool,
+        /// Tatsächlich verwendetes Modell.
+        model: Option<String>,
     },
     MessageStart {
         id: String,
@@ -303,6 +305,7 @@ fn parse_line(line: &str) -> Vec<CliEvent> {
             session_id: str_field(&v, "session_id"),
             api_key_source: str_field(&v, "apiKeySource"),
             third_party: v.get("served_by_anthropic").and_then(Value::as_bool) == Some(false),
+            model: str_field(&v, "model").filter(|m| !m.is_empty()),
         }],
         ("system", "api_retry") => vec![CliEvent::ApiRetry {
             attempt: v.get("attempt").and_then(Value::as_u64).unwrap_or(0),
@@ -594,7 +597,19 @@ fn child_path(cli: &Path) -> OsString {
 /// - `--setting-sources ""` ignoriert Nutzer-/Projekt-/lokale Settings (deren allow-Regeln,
 ///   Hooks, Plugins, `defaultMode`),
 /// - `--strict-mcp-config --mcp-config` lädt genau den Server `mslicer-ai`, keine anderen.
-fn build_command(cli: &Path, cwd: &Path, resume: Option<&str>, mcp_config: &str) -> Command {
+///
+/// Ohne Setting-Quelle `project` lädt die CLI die CLAUDE.md des Arbeitsverzeichnisses nicht
+/// zuverlässig (die Doku nennt nur, dass Projekt-Regeln und CLAUDE.local.md dann entfallen);
+/// deshalb wird `<cwd>/CLAUDE.md`, falls vorhanden, per `--append-system-prompt-file`
+/// mitgegeben. Da auch `~/.claude/settings.json` nicht gelesen wird, kommt das Modell über
+/// `--model` (siehe [`default_model`]).
+fn build_command(
+    cli: &Path,
+    cwd: &Path,
+    resume: Option<&str>,
+    mcp_config: &str,
+    model: Option<&str>,
+) -> Command {
     let mut cmd = Command::new(cli);
     cmd.args([
         "-p",
@@ -618,6 +633,13 @@ fn build_command(cli: &Path, cwd: &Path, resume: Option<&str>, mcp_config: &str)
         "--mcp-config",
         mcp_config,
     ]);
+    let claude_md = cwd.join("CLAUDE.md");
+    if claude_md.is_file() {
+        cmd.arg("--append-system-prompt-file").arg(claude_md);
+    }
+    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        cmd.args(["--model", model]);
+    }
     if let Some(id) = resume {
         cmd.args(["--resume", id]);
     }
@@ -631,6 +653,19 @@ fn build_command(cli: &Path, cwd: &Path, resume: Option<&str>, mcp_config: &str)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
+}
+
+/// Standardmodell des Chats: das Feld `model` aus `~/.claude/settings.json` (nur dieses Feld
+/// wird gelesen), sonst `None` (Standard der CLI).
+pub fn default_model() -> Option<String> {
+    let text = std::fs::read_to_string(dirs::home_dir()?.join(".claude/settings.json")).ok()?;
+    model_from_settings(&text)
+}
+
+fn model_from_settings(text: &str) -> Option<String> {
+    let settings = serde_json::from_str::<Value>(text).ok()?;
+    let model = settings.get("model")?.as_str()?.trim();
+    (!model.is_empty()).then(|| model.to_string())
 }
 
 /// MCP-Konfiguration für `--mcp-config` mit genau dem Server `mslicer-ai`: Eintrag aus
@@ -735,6 +770,10 @@ pub struct AssistantChat {
 
     configured_cli: Option<PathBuf>,
     configured_cwd: Option<PathBuf>,
+    /// Modell aus den Einstellungen (`None` = Standard der CLI).
+    configured_model: Option<String>,
+    /// Modell laut Init-Nachricht des laufenden Prozesses.
+    running_model: Option<String>,
     cli: Option<PathBuf>,
 
     proc: Option<Proc>,
@@ -760,7 +799,12 @@ pub struct AssistantChat {
 
 #[allow(dead_code)] // mslicer-ai: Teile der API nutzt erst die Chat-Oberfläche
 impl AssistantChat {
-    pub fn new(cli: Option<PathBuf>, cwd: Option<PathBuf>, session_id: Option<String>) -> Self {
+    pub fn new(
+        cli: Option<PathBuf>,
+        cwd: Option<PathBuf>,
+        model: Option<String>,
+        session_id: Option<String>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
             entries: Vec::new(),
@@ -770,6 +814,8 @@ impl AssistantChat {
             cli: resolve_cli(cli.as_deref()),
             configured_cli: cli,
             configured_cwd: cwd,
+            configured_model: model,
+            running_model: None,
             proc: None,
             generation: 0,
             tx,
@@ -818,6 +864,12 @@ impl AssistantChat {
             self.status,
             ChatStatus::Starting | ChatStatus::Working { .. }
         )
+    }
+
+    /// Modell für die Anzeige: das tatsächlich laufende (Init-Nachricht), sonst das
+    /// eingestellte; `None` = Standard der CLI.
+    pub fn model(&self) -> Option<&str> {
+        (self.running_model.as_deref()).or(self.configured_model.as_deref())
     }
 
     pub fn working_dir(&self) -> PathBuf {
@@ -977,13 +1029,21 @@ impl AssistantChat {
         }
     }
 
-    /// Pfade ändern (Einstellungen). Ein laufender Prozess bleibt bis zum nächsten Start.
-    pub fn configure(&mut self, cli: Option<PathBuf>, cwd: Option<PathBuf>) {
+    /// Pfade und Modell ändern (Einstellungen). Ein laufender Prozess bleibt bis zum nächsten
+    /// Start; bei geändertem Modell wird ein ruhender Prozess beendet, damit die nächste
+    /// Nachricht (mit `--resume`) schon das neue Modell nutzt.
+    pub fn configure(&mut self, cli: Option<PathBuf>, cwd: Option<PathBuf>, model: Option<String>) {
         if cli != self.configured_cli {
             self.cli = resolve_cli(cli.as_deref());
             self.configured_cli = cli;
         }
         self.configured_cwd = cwd;
+        if model != self.configured_model {
+            self.configured_model = model;
+            if !self.is_busy() {
+                self.shutdown();
+            }
+        }
     }
 
     /// Pro Frame aufrufen; blockiert nicht.
@@ -1060,7 +1120,8 @@ impl AssistantChat {
             return Err(ChatError::WorkingDir(cwd));
         }
 
-        let mut child = build_command(&cli, &cwd, resume, &mcp_config(&cwd))
+        let model = self.configured_model.clone();
+        let mut child = build_command(&cli, &cwd, resume, &mcp_config(&cwd), model.as_deref())
             .spawn()
             .map_err(|err| match err.kind() {
                 std::io::ErrorKind::NotFound => ChatError::CliMissing,
@@ -1077,6 +1138,7 @@ impl AssistantChat {
 
         self.generation += 1;
         let generation = self.generation;
+        self.running_model = None;
 
         let stdout = child.stdout.take().expect("stdout piped");
         let tx = self.tx.clone();
@@ -1135,9 +1197,13 @@ impl AssistantChat {
                 session_id,
                 api_key_source,
                 third_party,
+                model,
             } => {
                 if session_id.is_some() {
                     self.session_id = session_id;
+                }
+                if model.is_some() {
+                    self.running_model = model;
                 }
                 self.auth = match api_key_source.as_deref() {
                     _ if third_party => Auth::ApiKey("third-party provider".into()),
@@ -1390,8 +1456,15 @@ pub fn short_tool_name(name: &str) -> &str {
 pub fn process(app: &mut App) {
     let chat = &mut app.assistant_chat;
     let ui = &app.config.ui;
-    if ui.assistant_cli != chat.configured_cli || ui.assistant_cwd != chat.configured_cwd {
-        chat.configure(ui.assistant_cli.clone(), ui.assistant_cwd.clone());
+    if ui.assistant_cli != chat.configured_cli
+        || ui.assistant_cwd != chat.configured_cwd
+        || ui.assistant_model != chat.configured_model
+    {
+        chat.configure(
+            ui.assistant_cli.clone(),
+            ui.assistant_cwd.clone(),
+            ui.assistant_model.clone(),
+        );
     }
 
     let project = &mut app.project.assistant;
@@ -1435,7 +1508,7 @@ mod tests {
     const RESULT_OK: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":4210,"duration_api_ms":3900,"num_turns":2,"result":"Ich rendere die Szene.","session_id":"s1","total_cost_usd":0.01,"uuid":"u11"}"#;
 
     fn chat() -> AssistantChat {
-        AssistantChat::new(None, None, None)
+        AssistantChat::new(None, None, None, None)
     }
 
     #[test]
@@ -1446,6 +1519,7 @@ mod tests {
                 session_id: Some("b258292a-0000-0000-0000-000000000000".into()),
                 api_key_source: Some("none".into()),
                 third_party: false,
+                model: Some("claude-opus-5-5".into()),
             }]
         );
         assert!(parse_line(STATUS).is_empty());
@@ -1594,7 +1668,10 @@ mod tests {
 
     #[test]
     fn command_line_and_env() {
-        let cmd = build_command(Path::new("/x/claude"), Path::new("/tmp"), Some("abc"), "{}");
+        let dir = std::env::temp_dir().join(format!("mslicer-chat-cmd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cmd = build_command(Path::new("/x/claude"), &dir, Some("abc"), "{}", None);
         let args: Vec<_> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1668,6 +1745,52 @@ mod tests {
         assert_eq!(short_tool_name("mcp__mslicer-ai__render"), "render");
         assert_eq!(short_tool_name("Bash"), "Bash");
         assert_eq!(truncate("abcdef", 3), "abc…");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn command_line_claude_md_and_model() {
+        let args = |cmd: &Command| -> Vec<String> {
+            cmd.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let dir = std::env::temp_dir().join(format!("mslicer-chat-md-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = Path::new("/x/claude");
+
+        // ohne CLAUDE.md, ohne Modell: keine der beiden Optionen
+        let plain = args(&build_command(cli, &dir, None, "{}", None));
+        assert!(!plain.iter().any(|a| a.starts_with("--append-system-prompt")));
+        assert!(!plain.iter().any(|a| a == "--model"));
+        // leeres Modell zählt nicht
+        let blank = args(&build_command(cli, &dir, None, "{}", Some("  ")));
+        assert!(!blank.iter().any(|a| a == "--model"));
+
+        // mit CLAUDE.md und Modell
+        std::fs::write(dir.join("CLAUDE.md"), "# Regeln").unwrap();
+        let full = args(&build_command(cli, &dir, None, "{}", Some("opus")));
+        let md = dir.join("CLAUDE.md").to_string_lossy().into_owned();
+        let i = full
+            .iter()
+            .position(|a| a == "--append-system-prompt-file")
+            .expect("append-system-prompt-file");
+        assert_eq!(full[i + 1], md);
+        let i = full.iter().position(|a| a == "--model").expect("--model");
+        assert_eq!(full[i + 1], "opus");
+        // Projekt-Settings bleiben aus
+        let i = full.iter().position(|a| a == "--setting-sources").unwrap();
+        assert_eq!(full[i + 1], "");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            model_from_settings(r#"{"model":"opus[1m]","env":{"X":"1"}}"#).as_deref(),
+            Some("opus[1m]")
+        );
+        assert_eq!(model_from_settings(r#"{"model":""}"#), None);
+        assert_eq!(model_from_settings(r#"{"theme":"dark"}"#), None);
+        assert_eq!(model_from_settings("kaputt"), None);
     }
 
     #[test]
@@ -1760,7 +1883,7 @@ done
 "#,
         );
 
-        let mut chat = AssistantChat::new(Some(script), Some(dir.clone()), None);
+        let mut chat = AssistantChat::new(Some(script), Some(dir.clone()), None, None);
         assert!(chat.available());
         chat.send("Hallo").unwrap();
         assert_eq!(chat.status(), &ChatStatus::Starting);
@@ -1829,8 +1952,12 @@ done
 "#,
         );
 
-        let mut chat =
-            AssistantChat::new(Some(script), Some(dir.clone()), Some("old-session".into()));
+        let mut chat = AssistantChat::new(
+            Some(script),
+            Some(dir.clone()),
+            None,
+            Some("old-session".into()),
+        );
         chat.send("Slicen").unwrap();
         wait_until(
             &mut chat,
@@ -1865,7 +1992,7 @@ done
     #[cfg(unix)]
     #[test]
     fn missing_cli_and_exit_errors() {
-        let mut chat = AssistantChat::new(None, None, None);
+        let mut chat = AssistantChat::new(None, None, None, None);
         chat.cli = None;
         assert_eq!(
             chat.send("x"),
@@ -1877,7 +2004,7 @@ done
             "exit",
             "read -r line\necho 'Error: Invalid API key · Please run /login' >&2\nexit 1\n",
         );
-        let mut chat = AssistantChat::new(Some(script), Some(dir.clone()), None);
+        let mut chat = AssistantChat::new(Some(script), Some(dir.clone()), None, None);
         chat.send("x").unwrap();
         wait_until(&mut chat, |c| matches!(c.status(), ChatStatus::Error(_)));
         assert!(matches!(

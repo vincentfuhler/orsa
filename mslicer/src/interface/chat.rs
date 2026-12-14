@@ -256,7 +256,8 @@ fn strip(app: &mut App, ctx: &Context) {
             let star = pos2(rect.center().x, rect.top() + 24.0);
             cards::star(ui, star, 8.0, ASSIST_YELLOW);
             if unread {
-                ui.painter().circle_filled(star + vec2(8.0, -8.0), 4.0, ACCENT);
+                ui.painter()
+                    .circle_filled(star + vec2(8.0, -8.0), 4.0, ACCENT);
             }
             if busy {
                 let r = Rect::from_center_size(star + vec2(0.0, 28.0), vec2(16.0, 16.0));
@@ -282,13 +283,23 @@ fn panel(app: &mut App, ctx: &Context) {
         .frame(Frame::new().fill(ctx.style().visuals.panel_fill))
         .show(ctx, |ui| {
             TopBottomPanel::top("mslicer_ai_chat_head")
-                .frame(Frame::new().inner_margin(Margin { left: 12, right: 8, top: 8, bottom: 8 }))
+                .frame(Frame::new().inner_margin(Margin {
+                    left: 12,
+                    right: 8,
+                    top: 8,
+                    bottom: 8,
+                }))
                 .show_inside(ui, |ui| header(app, ui));
             TopBottomPanel::bottom("mslicer_ai_chat_input")
                 .frame(Frame::new().inner_margin(Margin::same(10)))
                 .show_inside(ui, |ui| input(app, ui));
             CentralPanel::default()
-                .frame(Frame::new().inner_margin(Margin { left: 12, right: 6, top: 0, bottom: 0 }))
+                .frame(Frame::new().inner_margin(Margin {
+                    left: 12,
+                    right: 6,
+                    top: 0,
+                    bottom: 0,
+                }))
                 .show_inside(ui, |ui| history(app, ui));
         });
     let w = resp.response.rect.width();
@@ -326,12 +337,16 @@ fn header(app: &mut App, ui: &mut Ui) {
                 .on_hover_text(tr!("More"));
             egui::Popup::menu(&menu).show(|ui| {
                 ui.button(tr!("New Conversation"))
-                    .on_hover_text(tr!("Ends this conversation and starts a new one for this project."))
+                    .on_hover_text(tr!(
+                        "Ends this conversation and starts a new one for this project."
+                    ))
                     .clicked()
                     .then(|| action = Some(HeadAction::Reset));
                 let prev = app.live.as_ref().is_some_and(Live::has_previous_scene);
                 ui.add_enabled(prev, Button::new(tr!("Previous Scene")))
-                    .on_hover_text(tr!("Restores the scene before the last change by the assistant."))
+                    .on_hover_text(tr!(
+                        "Restores the scene before the last change by the assistant."
+                    ))
                     .clicked()
                     .then(|| action = Some(HeadAction::Restore));
                 ui.button(tr!("Copy Conversation"))
@@ -346,6 +361,13 @@ fn header(app: &mut App, ui: &mut Ui) {
                     .on_hover_text("⌘J")
                     .clicked()
                     .then(|| action = Some(HeadAction::Collapse));
+                ui.separator();
+                // nur Anzeige: laufendes Modell (Init), sonst eingestelltes, sonst Standard
+                let model = chat.model().unwrap_or(tr!("Default"));
+                ui.add(Label::new(
+                    RichText::new(format!("{}: {model}", tr!("Model"))).color(weak),
+                ))
+                .on_hover_text(tr!("Change in the settings (⌘,)."));
             });
             if busy {
                 ui.add(Button::new(RichText::new(STOP).size(14.0)).frame(false))
@@ -388,7 +410,9 @@ fn header(app: &mut App, ui: &mut Ui) {
             let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 4.0, color);
             let text = match &owner {
-                Some(o) if o.starts_with(live::CHAT_CLIENT_PREFIX) => tr!("Chat connected").to_owned(),
+                Some(o) if o.starts_with(live::CHAT_CLIENT_PREFIX) => {
+                    tr!("Chat connected").to_owned()
+                }
                 Some(o) => format!("{} {o}", tr!("connected to")),
                 None if live.connected() => tr!("connected").to_owned(),
                 None => tr!("waiting for connection").to_owned(),
@@ -434,7 +458,8 @@ fn header(app: &mut App, ui: &mut Ui) {
             if let Some(live) = app.live.as_mut()
                 && live.take_over(&client)
             {
-                app.assistant_chat.push_system(format!("{} {client}", tr!("Taken over by")));
+                app.assistant_chat
+                    .push_system(format!("{} {client}", tr!("Taken over by")));
             }
         }
         None => {}
@@ -454,12 +479,24 @@ fn setup_hint(chat: &AssistantChat) -> Option<String> {
         _ => return None,
     };
     Some(match err {
-        ChatError::NotLoggedIn(_) => tr!("Log in to the Claude CLI (claude, then /login)").to_owned(),
-        ChatError::UsageLimit { resets: Some(resets), .. } => {
-            format!("{} {resets}", tr!("Subscription limit reached, available again from"))
+        ChatError::NotLoggedIn(_) => {
+            tr!("Log in to the Claude CLI (claude, then /login)").to_owned()
         }
-        ChatError::UsageLimit { resets: None, .. } => tr!("Subscription limit reached, try again later").to_owned(),
-        err @ (ChatError::ApiKeyBilling(_) | ChatError::CliMissing | ChatError::WorkingDir(_)) => err.message(),
+        ChatError::UsageLimit {
+            resets: Some(resets),
+            ..
+        } => {
+            format!(
+                "{} {resets}",
+                tr!("Subscription limit reached, available again from")
+            )
+        }
+        ChatError::UsageLimit { resets: None, .. } => {
+            tr!("Subscription limit reached, try again later").to_owned()
+        }
+        err @ (ChatError::ApiKeyBilling(_) | ChatError::CliMissing | ChatError::WorkingDir(_)) => {
+            err.message()
+        }
         _ => return None,
     })
 }
@@ -475,8 +512,17 @@ fn level_color(ui: &Ui, level: LogLevel) -> Color32 {
 /// Tooltip des Live-Punkts: Verbindung, Szene und die letzten Einträge des Live-Protokolls.
 fn live_tooltip(ui: &mut Ui, live: &Live) {
     ui.set_max_width(340.0);
-    let state = if live.connected() { tr!("connected") } else { tr!("waiting for connection") };
-    let head = format!("{} · {state} · {} {}", tr!("Live channel"), tr!("Port"), live.port());
+    let state = if live.connected() {
+        tr!("connected")
+    } else {
+        tr!("waiting for connection")
+    };
+    let head = format!(
+        "{} · {state} · {} {}",
+        tr!("Live channel"),
+        tr!("Port"),
+        live.port()
+    );
     ui.label(RichText::new(head).strong());
     if let Some(title) = live.title() {
         ui.label(RichText::new(title).weak());
@@ -487,7 +533,8 @@ fn live_tooltip(ui: &mut Ui, live: &Live) {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(RichText::new(&e.time).size(12.0).weak());
             let (r, _) = ui.allocate_exact_size(vec2(6.0, 16.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 3.0, level_color(ui, e.level));
+            ui.painter()
+                .circle_filled(r.center(), 3.0, level_color(ui, e.level));
             cards::log_text(ui, ui.visuals().text_color(), &e.text);
         });
     }
@@ -500,12 +547,20 @@ fn transcript_text(entries: &[ChatEntry]) -> String {
         match e {
             ChatEntry::User { text, .. } => out.push(format!("{}: {text}", tr!("You"))),
             ChatEntry::Assistant(text) => out.push(format!("Claude: {text}")),
-            ChatEntry::ToolCall { name, input, .. } => out.push(format!("  · {} {input}", short_tool_name(name))),
+            ChatEntry::ToolCall { name, input, .. } => {
+                out.push(format!("  · {} {input}", short_tool_name(name)))
+            }
             ChatEntry::ToolResult { .. } | ChatEntry::TurnEnd { .. } => {}
             ChatEntry::System(text) => out.push(format!("— {text}")),
             ChatEntry::Error(err) => out.push(format!("! {}", err.message())),
             ChatEntry::Card { title, .. } => out.push(format!("→ {title}")),
-            ChatEntry::Tip { title, kind, text, answer, .. } => {
+            ChatEntry::Tip {
+                title,
+                kind,
+                text,
+                answer,
+                ..
+            } => {
                 out.push(format!("[{kind}] {title}: {text}"));
                 if let Some(answer) = answer {
                     out.push(format!("  → {answer}"));
@@ -551,7 +606,13 @@ fn history(app: &mut App, ui: &mut Ui) {
             });
     } else {
         let can_restore = app.live.as_ref().is_some_and(Live::has_previous_scene);
-        transcript(ui, &app.assistant_chat, &mut app.state.chat, can_restore, &mut acts);
+        transcript(
+            ui,
+            &app.assistant_chat,
+            &mut app.state.chat,
+            can_restore,
+            &mut acts,
+        );
     }
 
     let ctx = ui.ctx().clone();
@@ -602,12 +663,22 @@ fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     ui.add_space(14.0);
     let model = cards::focus_model(app).map(|i| app.project.models[i].name.clone());
     let Some(model) = model else {
-        ui.add(Label::new(RichText::new(tr!("Import a model first – suggestions will appear here.")).size(12.0).color(weak)).wrap());
+        ui.add(
+            Label::new(
+                RichText::new(tr!("Import a model first – suggestions will appear here."))
+                    .size(12.0)
+                    .color(weak),
+            )
+            .wrap(),
+        );
         return;
     };
     let enabled = app.assistant_chat.available() && !app.assistant_chat.is_busy();
     ui.spacing_mut().item_spacing.y = 6.0;
-    for sentence in ribbon::suggestions(ribbon::active_tab(ui.ctx())).into_iter().take(SUGGESTIONS) {
+    for sentence in ribbon::suggestions(ribbon::active_tab(ui.ctx()))
+        .into_iter()
+        .take(SUGGESTIONS)
+    {
         let text = sentence.replace("{model}", &model);
         let chip = Button::new(RichText::new(&text).size(12.5))
             .wrap()
@@ -642,12 +713,26 @@ fn group_steps(entries: &[ChatEntry], busy: bool) -> Vec<Steps<'_>> {
         match e {
             ChatEntry::User { .. } => groups.extend(current.take()),
             ChatEntry::ToolCall { id, name, input } => {
-                let group = current.get_or_insert_with(|| Steps { at: i, steps: Vec::new(), end: None, running: false });
-                group.steps.push(Step { id, name, input, result: None });
+                let group = current.get_or_insert_with(|| Steps {
+                    at: i,
+                    steps: Vec::new(),
+                    end: None,
+                    running: false,
+                });
+                group.steps.push(Step {
+                    id,
+                    name,
+                    input,
+                    result: None,
+                });
             }
-            ChatEntry::ToolResult { id, content, is_error } => {
-                let step = (current.as_mut())
-                    .and_then(|g| g.steps.iter_mut().rev().find(|s| s.id == id));
+            ChatEntry::ToolResult {
+                id,
+                content,
+                is_error,
+            } => {
+                let step =
+                    (current.as_mut()).and_then(|g| g.steps.iter_mut().rev().find(|s| s.id == id));
                 if let Some(step) = step {
                     step.result = Some((content, *is_error));
                 }
@@ -686,12 +771,22 @@ fn step_names(steps: &[Step]) -> String {
     out
 }
 
-fn transcript(ui: &mut Ui, chat: &AssistantChat, st: &mut ChatUi, can_restore: bool, acts: &mut Vec<Act>) {
+fn transcript(
+    ui: &mut Ui,
+    chat: &AssistantChat,
+    st: &mut ChatUi,
+    can_restore: bool,
+    acts: &mut Vec<Act>,
+) {
     let entries = chat.entries();
     let busy = chat.is_busy();
     let groups = group_steps(entries, busy);
-    let last_error = entries.iter().rposition(|e| matches!(e, ChatEntry::Error(_)));
-    let last_tip = entries.iter().rposition(|e| matches!(e, ChatEntry::Tip { .. }));
+    let last_error = entries
+        .iter()
+        .rposition(|e| matches!(e, ChatEntry::Error(_)));
+    let last_tip = entries
+        .iter()
+        .rposition(|e| matches!(e, ChatEntry::Tip { .. }));
     let scroll_to_end = std::mem::take(&mut st.scroll_to_end);
 
     let out = ScrollArea::vertical()
@@ -718,13 +813,29 @@ fn transcript(ui: &mut Ui, chat: &AssistantChat, st: &mut ChatUi, can_restore: b
                     ChatEntry::TurnEnd { .. } => {}
                     ChatEntry::System(text) => system_line(ui, text),
                     ChatEntry::Error(err) => {
-                        let retry = (Some(i) == last_error && !busy).then_some(last_user).flatten();
+                        let retry = (Some(i) == last_error && !busy)
+                            .then_some(last_user)
+                            .flatten();
                         error_row(ui, err, retry, acts);
                     }
                     ChatEntry::Card { tab, title } => card_chip(ui, tab, title, acts),
-                    ChatEntry::Tip { title, kind, text, options, answer, .. } => {
+                    ChatEntry::Tip {
+                        title,
+                        kind,
+                        text,
+                        options,
+                        answer,
+                        ..
+                    } => {
                         let restore = can_restore && Some(i) == last_tip;
-                        let tip = TipView { index: i, title, kind, text, options, answer: answer.as_deref() };
+                        let tip = TipView {
+                            index: i,
+                            title,
+                            kind,
+                            text,
+                            options,
+                            answer: answer.as_deref(),
+                        };
                         tip_block(ui, &tip, busy, restore, acts);
                     }
                 }
@@ -811,7 +922,11 @@ fn card_chip(ui: &mut Ui, tab: &str, title: &str, acts: &mut Vec<Act>) {
     };
     let chip = Button::new(RichText::new(format!("{ARROW_RIGHT} {title}")).size(12.0))
         .corner_radius(CornerRadius::same(10));
-    if ui.add(chip).on_hover_text(tr!("Show the card in its tab")).clicked() {
+    if ui
+        .add(chip)
+        .on_hover_text(tr!("Show the card in its tab"))
+        .clicked()
+    {
         acts.push(Act::Jump(tab.to_owned()));
     }
 }
@@ -830,16 +945,33 @@ struct TipView<'a> {
 fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut Vec<Act>) {
     let weak = ui.visuals().weak_text_color();
     let answered = tip.answer.is_some();
-    let title_color = if answered { weak } else { ui.visuals().strong_text_color() };
+    let title_color = if answered {
+        weak
+    } else {
+        ui.visuals().strong_text_color()
+    };
     let inner = Frame::new()
         .fill(ui.visuals().faint_bg_color)
         .corner_radius(CornerRadius::same(2))
-        .inner_margin(Margin { left: 14, right: 10, top: 8, bottom: 8 })
+        .inner_margin(Margin {
+            left: 14,
+            right: 10,
+            top: 8,
+            bottom: 8,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.horizontal(|ui| {
-                ui.add(Label::new(RichText::new(tip.title).size(13.0).strong().color(title_color)).wrap());
+                ui.add(
+                    Label::new(
+                        RichText::new(tip.title)
+                            .size(13.0)
+                            .strong()
+                            .color(title_color),
+                    )
+                    .wrap(),
+                );
                 if !tip.kind.is_empty() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(tip.kind).size(11.0).color(weak));
@@ -847,25 +979,41 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
                 }
             });
             if !tip.text.is_empty() {
-                let color = if answered { weak } else { ui.visuals().text_color() };
+                let color = if answered {
+                    weak
+                } else {
+                    ui.visuals().text_color()
+                };
                 ui.add(Label::new(RichText::new(tip.text).size(12.5).color(color)).wrap());
             }
             if let Some(answer) = tip.answer {
-                ui.label(RichText::new(format!("{CHECK} {answer}")).size(12.0).color(weak));
+                ui.label(
+                    RichText::new(format!("{CHECK} {answer}"))
+                        .size(12.0)
+                        .color(weak),
+                );
                 return;
             }
             ui.horizontal_wrapped(|ui| {
                 let defaults = [tr!("Apply").to_owned(), tr!("Dismiss").to_owned()];
-                let options = if tip.options.is_empty() { &defaults[..] } else { tip.options };
+                let options = if tip.options.is_empty() {
+                    &defaults[..]
+                } else {
+                    tip.options
+                };
                 for option in options {
                     let b = ui.add_enabled(!busy, Button::new(RichText::new(option).size(12.5)));
-                    if b.on_disabled_hover_text(tr!("Claude is working …")).clicked() {
+                    if b.on_disabled_hover_text(tr!("Claude is working …"))
+                        .clicked()
+                    {
                         acts.push(Act::Answer(tip.index, option.clone(), tip.title.to_owned()));
                     }
                 }
                 if restore
                     && (ui.button(RichText::new(tr!("Previous Scene")).size(12.5)))
-                        .on_hover_text(tr!("Restores the scene before the last change by the assistant."))
+                        .on_hover_text(tr!(
+                            "Restores the scene before the last change by the assistant."
+                        ))
                         .clicked()
                 {
                     acts.push(Act::Restore);
@@ -874,7 +1022,8 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
         });
     let r = inner.response.rect;
     let edge = if answered { weak } else { ASSIST_YELLOW };
-    ui.painter().vline(r.left() + 1.5, r.y_range(), Stroke::new(3.0_f32, edge));
+    ui.painter()
+        .vline(r.left() + 1.5, r.y_range(), Stroke::new(3.0_f32, edge));
 }
 
 /// Werkzeugschritte einer Antwort als eine Zeile („4 Schritte · generate_supports, render … ✓
@@ -884,13 +1033,20 @@ fn steps_row(ui: &mut Ui, group: &Steps) {
     let mut open = ui.data_mut(|d| *d.get_temp_mut_or_default::<bool>(id));
     let weak = ui.visuals().weak_text_color();
     let n = group.steps.len();
-    let small = |text: String| Label::new(RichText::new(text).size(12.0).color(weak)).selectable(false);
+    let small =
+        |text: String| Label::new(RichText::new(text).size(12.0).color(weak)).selectable(false);
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add(small((if open { CARET_DOWN } else { CARET_RIGHT }).to_owned()));
+        ui.add(small(
+            (if open { CARET_DOWN } else { CARET_RIGHT }).to_owned(),
+        ));
         if group.running {
             ui.add(Spinner::new().size(12.0));
-            let current = group.steps.last().map(|s| short_tool_name(s.name)).unwrap_or_default();
+            let current = group
+                .steps
+                .last()
+                .map(|s| short_tool_name(s.name))
+                .unwrap_or_default();
             ui.add(small(format!("{} {n} · {current}", tr!("Tool step"))).truncate());
         } else {
             let count = match n {
@@ -919,12 +1075,18 @@ fn steps_row(ui: &mut Ui, group: &Steps) {
             let row = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 match step.result {
-                    Some((_, false)) => ui.label(RichText::new(CHECK).size(12.0).color(ok_color(ui))),
+                    Some((_, false)) => {
+                        ui.label(RichText::new(CHECK).size(12.0).color(ok_color(ui)))
+                    }
                     Some((_, true)) => ui.label(RichText::new(X).size(12.0).color(error_color(ui))),
                     None if group.running && k + 1 == n => ui.add(Spinner::new().size(11.0)),
                     None => ui.label(RichText::new("–").size(12.0).color(weak)),
                 };
-                ui.label(RichText::new(short_tool_name(step.name)).size(12.0).monospace());
+                ui.label(
+                    RichText::new(short_tool_name(step.name))
+                        .size(12.0)
+                        .monospace(),
+                );
                 ui.add(Label::new(RichText::new(step.input).size(11.5).color(weak)).truncate());
             });
             if let Some((content, _)) = step.result
@@ -989,7 +1151,9 @@ fn markdown(ui: &mut Ui, text: &str, acts: &mut Vec<Act>) {
 
 fn heading(line: &str) -> Option<&str> {
     let rest = line.trim_start_matches('#');
-    (rest.len() < line.len()).then(|| rest.strip_prefix(' ')).flatten()
+    (rest.len() < line.len())
+        .then(|| rest.strip_prefix(' '))
+        .flatten()
 }
 
 fn list_item(line: &str) -> Option<(String, &str)> {
@@ -1034,11 +1198,19 @@ fn inline(ui: &mut Ui, text: &str, strong: bool, acts: &mut Vec<Act>) {
                     ui.hyperlink_to(RichText::new(label).size(13.0), url);
                 }
                 Seg::Path(path) => {
-                    let name = path.rsplit('/').find(|x| !x.is_empty()).unwrap_or(&path).to_owned();
-                    let label = Label::new(RichText::new(name).size(13.0).color(link)).sense(Sense::click());
+                    let name = path
+                        .rsplit('/')
+                        .find(|x| !x.is_empty())
+                        .unwrap_or(&path)
+                        .to_owned();
+                    let label = Label::new(RichText::new(name).size(13.0).color(link))
+                        .sense(Sense::click());
                     let resp = (ui.add(label))
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(format!("{path}\n{}", tr!("Click to show it in the Finder.")));
+                        .on_hover_text(format!(
+                            "{path}\n{}",
+                            tr!("Click to show it in the Finder.")
+                        ));
                     if resp.clicked() {
                         acts.push(Act::Reveal(path));
                     }
@@ -1051,7 +1223,12 @@ fn inline(ui: &mut Ui, text: &str, strong: bool, acts: &mut Vec<Act>) {
 /// Absoluter Pfad mit mindestens zwei Teilen („/tmp/x.stl“, „~/a/b“), kein „/login“.
 fn is_path(word: &str) -> bool {
     let rest = word.strip_prefix('/').or_else(|| word.strip_prefix("~/"));
-    rest.is_some_and(|r| r.contains('/') && !r.contains("//") && !r.ends_with('/') && !word.contains(char::is_whitespace))
+    rest.is_some_and(|r| {
+        r.contains('/')
+            && !r.contains("//")
+            && !r.ends_with('/')
+            && !word.contains(char::is_whitespace)
+    })
 }
 
 fn parse_inline(text: &str) -> Vec<Seg> {
@@ -1076,7 +1253,11 @@ fn parse_inline(text: &str) -> Vec<Seg> {
         {
             flush(&mut out, &mut buf, bold);
             let code = &rest[1..1 + end];
-            out.push(if is_path(code) { Seg::Path(code.into()) } else { Seg::Code(code.into()) });
+            out.push(if is_path(code) {
+                Seg::Path(code.into())
+            } else {
+                Seg::Code(code.into())
+            });
             rest = &rest[end + 2..];
             continue;
         }
@@ -1095,7 +1276,11 @@ fn parse_inline(text: &str) -> Vec<Seg> {
             let url = core.starts_with("https://") || core.starts_with("http://");
             if url || is_path(core) {
                 flush(&mut out, &mut buf, bold);
-                out.push(if url { Seg::Link(core.into(), core.into()) } else { Seg::Path(core.into()) });
+                out.push(if url {
+                    Seg::Link(core.into(), core.into())
+                } else {
+                    Seg::Path(core.into())
+                });
                 rest = &rest[core.len()..];
                 continue;
             }
@@ -1114,7 +1299,11 @@ fn md_link(s: &str) -> Option<(&str, &str, &str)> {
     let after = &s[close + 2..];
     let end = after.find(')')?;
     let url = &after[..end];
-    (!label.contains(']') && !url.contains(char::is_whitespace)).then_some((label, url, &after[end + 1..]))
+    (!label.contains(']') && !url.contains(char::is_whitespace)).then_some((
+        label,
+        url,
+        &after[end + 1..],
+    ))
 }
 
 /// Zeigt die Datei im Finder (macOS), sonst den Ordner.
@@ -1125,9 +1314,16 @@ fn reveal(path: &str) {
     };
     std::thread::spawn(move || {
         if cfg!(target_os = "macos") {
-            let _ = std::process::Command::new("open").arg("-R").arg(&path).status();
+            let _ = std::process::Command::new("open")
+                .arg("-R")
+                .arg(&path)
+                .status();
         } else {
-            let dir = if path.is_dir() { path.clone() } else { path.parent().map_or(path.clone(), |p| p.to_path_buf()) };
+            let dir = if path.is_dir() {
+                path.clone()
+            } else {
+                path.parent().map_or(path.clone(), |p| p.to_path_buf())
+            };
             let _ = open::that(dir);
         }
     });
@@ -1147,21 +1343,34 @@ fn input(app: &mut App, ui: &mut Ui) {
         let mut dismiss = false;
         let chip = Frame::new()
             .fill(ui.visuals().faint_bg_color)
-            .stroke(Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color))
+            .stroke(Stroke::new(
+                1.0_f32,
+                ui.visuals().widgets.noninteractive.bg_stroke.color,
+            ))
             .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin { left: 8, right: 4, top: 1, bottom: 1 })
+            .inner_margin(Margin {
+                left: 8,
+                right: 4,
+                top: 1,
+                bottom: 1,
+            })
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width() - 16.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let x = ui
-                        .add(Button::new(RichText::new(X).size(11.0)).frame(false).small())
+                        .add(
+                            Button::new(RichText::new(X).size(11.0))
+                                .frame(false)
+                                .small(),
+                        )
                         .on_hover_text(tr!("Send without this reference"));
                     dismiss = x.clicked();
                     ui.add(Label::new(RichText::new(&label).size(11.5).color(weak)).truncate());
                 });
             });
-        chip.response.on_hover_text(tr!("Sent along as context with the next message."));
+        chip.response
+            .on_hover_text(tr!("Sent along as context with the next message."));
         if dismiss {
             app.state.chat.context_dismissed = Some(label);
         }
@@ -1182,7 +1391,11 @@ fn input(app: &mut App, ui: &mut Ui) {
             .auto_shrink([true, true])
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                let hint = if available { tr!("Message to Claude …") } else { tr!("Claude CLI not found") };
+                let hint = if available {
+                    tr!("Message to Claude …")
+                } else {
+                    tr!("Claude CLI not found")
+                };
                 let edit = TextEdit::multiline(&mut st.input)
                     .id(id)
                     .desired_rows(1)
@@ -1194,7 +1407,12 @@ fn input(app: &mut App, ui: &mut Ui) {
                     resp.request_focus();
                 }
                 if resp.has_focus() {
-                    let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter) && !i.modifiers.shift, i.key_pressed(Key::Escape)));
+                    let (enter, escape) = ui.input(|i| {
+                        (
+                            i.key_pressed(Key::Enter) && !i.modifiers.shift,
+                            i.key_pressed(Key::Escape),
+                        )
+                    });
                     submit = enter && !busy;
                     if escape {
                         resp.surrender_focus();
@@ -1211,7 +1429,9 @@ fn input(app: &mut App, ui: &mut Ui) {
             let send = Button::new(text).fill(ACCENT).min_size(size);
             submit |= ui
                 .add_enabled(enabled, send)
-                .on_hover_text(tr!("Enter sends, ⇧Enter starts a new line, ⌘J opens or closes the chat."))
+                .on_hover_text(tr!(
+                    "Enter sends, ⇧Enter starts a new line, ⌘J opens or closes the chat."
+                ))
                 .clicked();
         }
     });
@@ -1254,8 +1474,14 @@ mod tests {
                 Seg::Link("https://a.b/c".into(), "https://a.b/c".into()),
             ]
         );
-        assert_eq!(parse_inline("`/tmp/a/b.goo`"), vec![Seg::Path("/tmp/a/b.goo".into())]);
-        assert_eq!(parse_inline("mit /login anmelden"), vec![Seg::Text("mit /login anmelden".into(), false)]);
+        assert_eq!(
+            parse_inline("`/tmp/a/b.goo`"),
+            vec![Seg::Path("/tmp/a/b.goo".into())]
+        );
+        assert_eq!(
+            parse_inline("mit /login anmelden"),
+            vec![Seg::Text("mit /login anmelden".into(), false)]
+        );
     }
 
     #[test]
@@ -1269,7 +1495,10 @@ mod tests {
 
     #[test]
     fn context_prefix_round_trip() {
-        let r = Reference { model: Some("island_hook.stl".into()), tab: "Supports" };
+        let r = Reference {
+            model: Some("island_hook.stl".into()),
+            tab: "Supports",
+        };
         let sent = format!("{} mach die Spitzen dicker", r.prefix());
         let (context, body) = split_context(&sent);
         assert_eq!(body, "mach die Spitzen dicker");
@@ -1279,18 +1508,35 @@ mod tests {
 
     #[test]
     fn tool_steps_grouped_per_turn() {
-        let call = |id: &str, name: &str| ChatEntry::ToolCall { id: id.into(), name: name.into(), input: String::new() };
-        let result = |id: &str| ChatEntry::ToolResult { id: id.into(), content: String::new(), is_error: false };
+        let call = |id: &str, name: &str| ChatEntry::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            input: String::new(),
+        };
+        let result = |id: &str| ChatEntry::ToolResult {
+            id: id.into(),
+            content: String::new(),
+            is_error: false,
+        };
         let entries = vec![
-            ChatEntry::User { text: "a".into(), via_button: false },
+            ChatEntry::User {
+                text: "a".into(),
+                via_button: false,
+            },
             ChatEntry::Assistant("x".into()),
             call("1", "mcp__mslicer-ai__generate_supports"),
             result("1"),
             call("2", "mcp__mslicer-ai__render"),
             result("2"),
             call("3", "mcp__mslicer-ai__render"),
-            ChatEntry::TurnEnd { duration: Duration::from_secs(12), is_error: false },
-            ChatEntry::User { text: "b".into(), via_button: true },
+            ChatEntry::TurnEnd {
+                duration: Duration::from_secs(12),
+                is_error: false,
+            },
+            ChatEntry::User {
+                text: "b".into(),
+                via_button: true,
+            },
             call("4", "mcp__mslicer-ai__slice"),
         ];
         let groups = group_steps(&entries, true);
