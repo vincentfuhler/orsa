@@ -93,6 +93,12 @@ fn style(theme: Theme) -> Style {
     }
 }
 
+/// Fläche und Linie der Karten – für Elemente im Kartenstil (z. B. Chat-Eingabe, Verbinden-Karte).
+pub(crate) fn card_colors(dark: bool) -> (Color32, Color32) {
+    let st = style(if dark { Theme::Dark } else { Theme::Light });
+    (st.fill, st.line)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Tone {
     Normal,

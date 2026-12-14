@@ -36,8 +36,9 @@ pub struct UiConfig {
     pub logs: bool,
     /// mslicer-ai: Chat-Leiste rechts auf den schmalen Streifen eingeklappt (⌘J)
     pub assistant_collapsed: bool,
-    /// mslicer-ai: Breite der Chat-Leiste in Punkten (300 bis 50 % des Fensters)
-    pub chat_width: f32,
+    /// mslicer-ai: Breite der Chat-Leiste als Anteil der Fensterbreite (Standard 1/3; angezeigt
+    /// mindestens 300 Punkte, höchstens 50 %). Ersetzt die frühere feste Breite `chat_width`.
+    pub chat_width_frac: f32,
     /// mslicer-ai: Pfad zur Claude-Code-CLI für den eingebauten Chat (`None` = PATH, dann
     /// `~/.local/bin/claude`)
     pub assistant_cli: Option<PathBuf>,
@@ -207,7 +208,7 @@ impl Default for UiConfig {
             result_card: true,
             logs: false,
             assistant_collapsed: false,
-            chat_width: 380.0,
+            chat_width_frac: 1.0 / 3.0,
             assistant_cli: None,
             assistant_cwd: None,
             assistant_model: crate::system::assistant_chat::default_model(),

@@ -1,8 +1,8 @@
 mod logs;
 pub mod models;
 pub mod notes;
-pub mod resin;
 pub mod remote_print;
+pub mod resin;
 pub mod slice_config;
 pub mod sliced;
 pub mod supports;
@@ -54,7 +54,7 @@ impl Panels {
         ui.objects_card = default.objects_card;
         ui.result_card = default.result_card;
         ui.assistant_collapsed = default.assistant_collapsed;
-        ui.chat_width = default.chat_width;
+        ui.chat_width_frac = default.chat_width_frac;
         ui.logs = default.logs;
     }
 }
@@ -93,7 +93,11 @@ pub fn scene(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
 /// Segment-Umschalter „3D | Schichten“ oben mittig über der Szene.
 fn scene_switch(app: &mut App, ctx: &Context, rect: Rect, result: bool) {
-    let current = if result { app.panels.scene } else { Scene::Model };
+    let current = if result {
+        app.panels.scene
+    } else {
+        Scene::Model
+    };
     Area::new(Id::new("mslicer_ai_scene_switch"))
         .order(Order::Foreground)
         .fixed_pos(rect.center_top() + vec2(0.0, 8.0))

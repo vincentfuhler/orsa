@@ -1,26 +1,35 @@
 //! mslicer-ai: Chat-Leiste rechts (G9) – Unterhaltung mit Claude über die angemeldete
 //! Claude-Code-CLI (Backend: [`crate::system::assistant_chat`]).
 //!
-//! - Angedockt rechts (`SidePanel`, 300 px bis 50 % des Fensters, Breite in der Konfiguration);
+//! - Angedockt rechts (`SidePanel`, 300 px bis 50 % des Fensters, Breite als Anteil des Fensters
+//!   in der Konfiguration, Standard 1/3);
 //!   die Szene wird schmaler, die Karten bleiben in der Szene. Eingeklappt ein 36-px-Streifen mit
 //!   Stern, Punkt für Ungelesenes und Drehsymbol während eines Laufs. ⌘J klappt auf und zu.
-//! - Kopf: Status mit Laufzeit, „über Claude-Abo“ (nur wenn die CLI das Abo bestätigt hat),
-//!   Hinweise zur Einrichtung, Stopp, Menü „…“ (Neue Unterhaltung, Vorige Szene, …).
+//! - Kopf: Status-Pille (prüft … / nicht verbunden / verbunden · Abo / arbeitet), Hinweis zum
+//!   Abo-Limit, Stopp, Menü „…“ (Neue Unterhaltung, Vorige Szene, …).
+//! - Verbinden (G9d): mslicer prüft die Anmeldung selbst (`claude auth status`: beim Start, beim
+//!   Aufklappen, wenn das Fenster den Fokus zurückbekommt, alle 3 s solange die Karte sichtbar
+//!   ist). Nicht installiert / nicht angemeldet / API-Schlüssel → Karte „Claude mit mslicer
+//!   verbinden“ mit drei Schritten statt Leerzustand bzw. Fehlermeldung.
 //! - Verlauf: Nachrichten mit einfachem Markdown, Werkzeugschritte je Antwort als eine
 //!   aufklappbare Zeile, Systemereignisse grau mittig, Karten als Chip zum Reiter, Vorschläge mit
 //!   Antwortknöpfen, Fehler mit „Erneut versuchen“.
-//! - Eingabe: Bezug-Chip „<Modell> · <Reiter>“ (geht als Kontext mit), Enter sendet,
-//!   ⇧Enter macht einen Zeilenumbruch; während eines Laufs wird „Senden“ zu „Abbrechen“.
+//! - Eingabe: ein Kasten im Kartenstil – Textfeld ohne Rahmen, darunter Bezug-Chip
+//!   „<Modell> · <Reiter>“ (geht als Kontext mit), Modell bzw. Laufzeit und runder Knopf ↑ / ■.
+//!   Enter sendet, ⇧Enter macht einen Zeilenumbruch.
 
 use std::{path::PathBuf, time::Duration};
 
 use egui::{
-    Align, Button, CentralPanel, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Key,
-    KeyboardShortcut, Label, Layout, Margin, Modifiers, Rect, RichText, ScrollArea, Sense,
-    SidePanel, Spinner, Stroke, TextEdit, TopBottomPanel, Ui, pos2, vec2,
+    Align, Align2, Button, CentralPanel, CollapsingHeader, Color32, Context, CornerRadius,
+    CursorIcon, FontId, Frame, Id, Key, KeyboardShortcut, Label, Layout, Margin, Modifiers,
+    OpenUrl, Rect, RichText, ScrollArea, Sense, SidePanel, Spinner, Stroke, TextEdit,
+    TopBottomPanel, Ui, containers::panel::PanelState, pos2, vec2,
 };
 use egui_phosphor::regular::{
-    ARROW_DOWN, ARROW_RIGHT, CARET_DOWN, CARET_RIGHT, CHECK, DOTS_THREE, STOP, X,
+    ARROW_DOWN, ARROW_RIGHT, ARROW_UP, CARET_DOWN, CARET_RIGHT, CHECK, CHECK_CIRCLE, COPY,
+    CROSSHAIR_SIMPLE, DOTS_THREE, NUMBER_CIRCLE_ONE, NUMBER_CIRCLE_THREE, NUMBER_CIRCLE_TWO,
+    PLUGS_CONNECTED, STOP, X,
 };
 
 use crate::{
@@ -28,15 +37,26 @@ use crate::{
     interface::{
         cards::{self, ASSIST_YELLOW},
         ribbon::{self, RibbonTab},
+        shortcuts,
         theme::ACCENT,
     },
     system::{
-        assistant_chat::{AssistantChat, Auth, ChatEntry, ChatError, ChatStatus, short_tool_name},
+        assistant_chat::{
+            AssistantChat, ChatEntry, ChatError, ChatStatus, Connection, INSTALL_URL,
+            short_tool_name,
+        },
         live::{self, Live, LogLevel},
     },
 };
 
+const PANEL_ID: &str = "mslicer_ai_chat";
 const MIN_WIDTH: f32 = 300.0;
+/// Größter Anteil der Fensterbreite für die Leiste
+const MAX_FRAC: f32 = 0.5;
+/// Nachprüfen der Anmeldung, solange die Verbinden-Karte sichtbar ist
+const AUTH_POLL: Duration = Duration::from_secs(3);
+/// Durchmesser des runden Senden-/Abbrechen-Knopfs
+const SEND_SIZE: f32 = 28.0;
 const STRIP_WIDTH: f32 = 36.0;
 /// Das Eingabefeld wächst bis zu so vielen Zeilen, dann scrollt es.
 const INPUT_ROWS: f32 = 6.0;
@@ -60,6 +80,13 @@ pub struct ChatUi {
     scroll_to_end: bool,
     /// Einträge beim letzten Frame, in dem der Verlauf unten stand („↓ Neu“)
     bottom_len: usize,
+    /// Fenster hatte im letzten Frame den Fokus (Anmeldeprüfung bei Rückkehr; anfangs `false`
+    /// → Prüfung beim App-Start)
+    was_focused: bool,
+    /// Leiste war im letzten Frame eingeklappt (Prüfung beim Aufklappen)
+    was_collapsed: bool,
+    /// Anmeldung läuft über das Terminal (Hinweis „/login“ mit Kopierknopf)
+    terminal_login: bool,
 }
 
 // ---------------------------------------------------------------- Schnittstelle
@@ -67,17 +94,7 @@ pub struct ChatUi {
 /// Kann der Chat Nachrichten senden? Nein ohne CLI, ohne Anmeldung oder bei API-Abrechnung –
 /// dann kopieren die Assistenten-Knöpfe ihren Satz wie bisher.
 pub fn usable(chat: &AssistantChat) -> bool {
-    chat.available()
-        && matches!(chat.auth(), Auth::Subscription | Auth::Unknown)
-        && !matches!(
-            chat.status(),
-            ChatStatus::Error(
-                ChatError::NotLoggedIn(_)
-                    | ChatError::ApiKeyBilling(_)
-                    | ChatError::CliMissing
-                    | ChatError::WorkingDir(_)
-            )
-        )
+    chat.can_send() && !matches!(chat.status(), ChatStatus::Error(ChatError::WorkingDir(_)))
 }
 
 /// Schickt `text` (mit Bezug, falls nicht entfernt) an Claude und klappt die Leiste auf.
@@ -106,6 +123,7 @@ pub fn ui(app: &mut App, ctx: &Context) {
         return;
     }
     shortcut(app, ctx);
+    auth_checks(app, ctx);
     let len = app.assistant_chat.entries().len();
     app.state.chat.seen = app.state.chat.seen.min(len);
     if app.config.ui.assistant_collapsed {
@@ -132,6 +150,30 @@ fn shortcut(app: &mut App, ctx: &Context) {
         ctx.memory_mut(|m| m.surrender_focus(id));
     } else {
         app.state.chat.focus = true;
+    }
+}
+
+/// Anmeldung prüfen (`claude auth status` im Hintergrund, nie zwei gleichzeitig): beim
+/// App-Start, beim Aufklappen der Leiste, wenn das Fenster den Fokus zurückbekommt, und alle
+/// 3 s, solange die Verbinden-Karte sichtbar ist.
+fn auth_checks(app: &mut App, ctx: &Context) {
+    let collapsed = app.config.ui.assistant_collapsed;
+    let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+    let st = &mut app.state.chat;
+    let regained = focused && !std::mem::replace(&mut st.was_focused, focused);
+    let opened = !collapsed && std::mem::replace(&mut st.was_collapsed, collapsed);
+    st.was_collapsed = collapsed;
+    let chat = &mut app.assistant_chat;
+    let card = !collapsed && chat.connection().needs_setup() && chat.auth_checkable();
+    let due = card && chat.since_auth_check().is_none_or(|d| d >= AUTH_POLL);
+    if regained || opened || due || !chat.auth_checked() {
+        chat.check_auth();
+    }
+    if card || chat.auth_checking() || chat.login_running() {
+        ctx.request_repaint_after(Duration::from_millis(300));
+    }
+    if chat.connection() == Connection::Connected {
+        st.terminal_login = false;
     }
 }
 
@@ -273,10 +315,29 @@ fn strip(app: &mut App, ctx: &Context) {
     }
 }
 
+/// Breite der Leiste aus dem gespeicherten Anteil (300 px bis 50 % des Fensters).
+fn panel_width(frac: f32, total: f32) -> f32 {
+    let frac = if frac.is_finite() && frac > 0.0 { frac } else { 1.0 / 3.0 };
+    (frac.min(MAX_FRAC) * total).clamp(MIN_WIDTH, (total * MAX_FRAC).max(MIN_WIDTH))
+}
+
+/// Die Leiste. Ihre Breite kommt in jedem Frame aus `chat_width_frac`, nicht aus dem Rechteck,
+/// das egui sich vom letzten Frame merkt: Dieses wuchs mit überbreitem Inhalt (das Eingabefeld
+/// war um seinen Innenrand breiter als die Leiste) Frame für Frame bis zum Maximum von 50 % –
+/// die Leiste „sprang zurück“. Nur während des Ziehens bestimmt egui die Breite; sie wird dann
+/// als Anteil der Fensterbreite gespeichert.
 fn panel(app: &mut App, ctx: &Context) {
-    let max = (ctx.content_rect().width() * 0.5).max(MIN_WIDTH);
-    let width = app.config.ui.chat_width.clamp(MIN_WIDTH, max);
-    let resp = SidePanel::right("mslicer_ai_chat")
+    let id = Id::new(PANEL_ID);
+    let total = ctx.content_rect().width();
+    let max = (total * MAX_FRAC).max(MIN_WIDTH);
+    let width = panel_width(app.config.ui.chat_width_frac, total);
+    let resize = ctx.read_response(id.with("__resize"));
+    let dragging = resize.as_ref().is_some_and(|r| r.dragged());
+    if !dragging {
+        let rect = Rect::from_min_size(pos2(total - width, 0.0), vec2(width, 1.0));
+        ctx.data_mut(|d| d.insert_persisted(id, PanelState { rect }));
+    }
+    let resp = SidePanel::right(id)
         .resizable(true)
         .default_width(width)
         .width_range(MIN_WIDTH..=max)
@@ -302,9 +363,14 @@ fn panel(app: &mut App, ctx: &Context) {
                 }))
                 .show_inside(ui, |ui| history(app, ui));
         });
-    let w = resp.response.rect.width();
-    if (w - app.config.ui.chat_width).abs() > 0.5 {
-        app.config.ui.chat_width = w;
+    // Breite aus dem Zeiger wie in egui (das Rechteck des Inhalts kann breiter sein)
+    let pointer = resize.and_then(|r| r.interact_pointer_pos());
+    if dragging
+        && total > 0.0
+        && let Some(pointer) = pointer
+    {
+        let w = (resp.response.rect.right() - pointer.x).clamp(MIN_WIDTH, max);
+        app.config.ui.chat_width_frac = (w / total).min(MAX_FRAC);
     }
 }
 
@@ -330,6 +396,7 @@ fn header(app: &mut App, ui: &mut Ui) {
         let (r, _) = ui.allocate_exact_size(vec2(16.0, 20.0), Sense::hover());
         cards::star(ui, r.center(), 7.0, ASSIST_YELLOW);
         ui.label(RichText::new("Claude").strong().size(14.0));
+        status_pill(ui, chat);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let menu = ui
@@ -376,29 +443,6 @@ fn header(app: &mut App, ui: &mut Ui) {
                     .then(|| action = Some(HeadAction::Stop));
             }
         });
-    });
-
-    // Status: bereit · arbeitet … (mm:ss) · Fehler, dazu „über Claude-Abo“
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let small = |text: String, color: Color32| RichText::new(text).size(12.0).color(color);
-        match chat.status() {
-            ChatStatus::Idle if chat.available() => ui.label(small(tr!("ready").into(), weak)),
-            ChatStatus::Idle => ui.label(small(tr!("not available").into(), weak)),
-            ChatStatus::Starting => {
-                ui.add(Spinner::new().size(12.0));
-                ui.label(small(tr!("starting …").into(), weak))
-            }
-            ChatStatus::Working { since, task } => {
-                ui.add(Spinner::new().size(12.0));
-                let text = format!("{task} {}", mmss(since.elapsed()));
-                ui.add(Label::new(small(text, weak)).truncate())
-            }
-            ChatStatus::Error(_) => ui.label(small(tr!("error").into(), error_color(ui))),
-        };
-        if *chat.auth() == Auth::Subscription {
-            ui.label(small(format!("· {}", tr!("via Claude subscription")), weak));
-        }
     });
 
     // Live-Kanal: wer die Szene steuert, ggf. wer übernehmen möchte
@@ -466,37 +510,58 @@ fn header(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Hinweis zur Einrichtung (CLI fehlt, nicht angemeldet, Abo-Limit, API-Abrechnung). Andere
-/// Fehler stehen nur im Verlauf.
-fn setup_hint(chat: &AssistantChat) -> Option<String> {
-    if !chat.available() {
-        return Some(ChatError::CliMissing.message());
-    }
-    let err = match (chat.status(), chat.auth()) {
-        (ChatStatus::Error(err), _) => err.clone(),
-        (_, Auth::NotLoggedIn) => ChatError::NotLoggedIn(String::new()),
-        (_, Auth::ApiKey(source)) => ChatError::ApiKeyBilling(source.clone()),
-        _ => return None,
-    };
-    Some(match err {
-        ChatError::NotLoggedIn(_) => {
-            tr!("Log in to the Claude CLI (claude, then /login)").to_owned()
+/// Status-Pille im Kopf: grau „prüft …“, gelb „nicht verbunden“, grün „verbunden · Abo“, blau
+/// „arbeitet“. Die Farbe trägt der Punkt, der Text bleibt in Textfarbe (Kontrast).
+fn status_pill(ui: &mut Ui, chat: &AssistantChat) {
+    let weak = ui.visuals().weak_text_color();
+    let (text, color) = if chat.is_busy() {
+        (tr!("working"), ACCENT)
+    } else {
+        match chat.connection() {
+            Connection::Checking => (tr!("checking …"), weak),
+            Connection::Missing | Connection::SignedOut { .. } | Connection::ApiKey(_) => {
+                (tr!("not connected"), ASSIST_YELLOW)
+            }
+            Connection::Connected => (tr!("connected · subscription"), ok_color(ui)),
+            Connection::Unknown => (tr!("ready"), weak),
         }
-        ChatError::UsageLimit {
+    };
+    Frame::new()
+        .fill(color.gamma_multiply(0.14))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.5)))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin {
+            left: 6,
+            right: 8,
+            top: 1,
+            bottom: 1,
+        })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let (r, _) = ui.allocate_exact_size(vec2(7.0, 14.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 3.5, color);
+            let text_color = ui.visuals().text_color();
+            ui.add(Label::new(RichText::new(text).size(11.5).color(text_color)).truncate());
+        });
+}
+
+/// Hinweis im Kopf: Abo-Limit und fehlendes Arbeitsverzeichnis. Fehlende CLI, Anmeldung und
+/// API-Schlüssel erklärt die Verbinden-Karte, andere Fehler stehen im Verlauf.
+fn setup_hint(chat: &AssistantChat) -> Option<String> {
+    Some(match chat.status() {
+        ChatStatus::Error(ChatError::UsageLimit {
             resets: Some(resets),
             ..
-        } => {
+        }) => {
             format!(
                 "{} {resets}",
                 tr!("Subscription limit reached, available again from")
             )
         }
-        ChatError::UsageLimit { resets: None, .. } => {
+        ChatStatus::Error(ChatError::UsageLimit { resets: None, .. }) => {
             tr!("Subscription limit reached, try again later").to_owned()
         }
-        err @ (ChatError::ApiKeyBilling(_) | ChatError::CliMissing | ChatError::WorkingDir(_)) => {
-            err.message()
-        }
+        ChatStatus::Error(err @ ChatError::WorkingDir(_)) => err.message(),
         _ => return None,
     })
 }
@@ -584,11 +649,20 @@ enum Act {
     Jump(String),
     Restore,
     Reveal(String),
+    /// Modell › Modell importieren (Dateidialog)
+    Import,
+    /// Verbinden-Karte
+    Install,
+    SignIn,
+    Terminal,
+    CheckAuth,
+    Copy(String),
 }
 
 fn history(app: &mut App, ui: &mut Ui) {
     let mut acts = Vec::new();
-    // Leerzustand, solange es nur Systemzeilen gibt (diese stehen darunter)
+    let setup = app.assistant_chat.connection().needs_setup();
+    // Leerzustand bzw. Verbinden-Karte, solange es nur Systemzeilen gibt (diese stehen darunter)
     let entries = app.assistant_chat.entries();
     if entries.iter().all(|e| matches!(e, ChatEntry::System(_))) {
         ScrollArea::vertical()
@@ -596,7 +670,12 @@ fn history(app: &mut App, ui: &mut Ui) {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                empty_state(app, ui, &mut acts);
+                if setup {
+                    ui.add_space(12.0);
+                    connect_card(ui, &app.assistant_chat, app.state.chat.terminal_login, &mut acts);
+                } else {
+                    empty_state(app, ui, &mut acts);
+                }
                 ui.add_space(12.0);
                 for e in app.assistant_chat.entries() {
                     if let ChatEntry::System(text) = e {
@@ -613,6 +692,9 @@ fn history(app: &mut App, ui: &mut Ui) {
             can_restore,
             &mut acts,
         );
+    }
+    if setup {
+        ui.ctx().request_repaint_after(AUTH_POLL);
     }
 
     let ctx = ui.ctx().clone();
@@ -639,18 +721,42 @@ fn history(app: &mut App, ui: &mut Ui) {
             }
             Act::Restore => live::restore_previous_scene(app),
             Act::Reveal(path) => reveal(&path),
+            Act::Import => (shortcuts::IMPORT_MODEL_SHORTCUT.callback)(app, &ctx),
+            Act::Install => ctx.open_url(OpenUrl::new_tab(INSTALL_URL)),
+            Act::SignIn => {
+                // Anmeldung im Browser über die CLI; geht das nicht, Terminal mit `claude`
+                let chat = &mut app.assistant_chat;
+                if (chat.login_failed() || !chat.start_login()) && chat.open_login_terminal() {
+                    app.state.chat.terminal_login = true;
+                }
+            }
+            Act::Terminal => {
+                if app.assistant_chat.open_login_terminal() {
+                    app.state.chat.terminal_login = true;
+                }
+            }
+            Act::CheckAuth => app.assistant_chat.check_auth(),
+            Act::Copy(text) => ctx.copy_text(text),
         }
     }
 }
 
-/// Leerzustand: kurze Erklärung und Vorschlags-Chips zum aktiven Reiter.
+/// Leerzustand, alles mittig: Stern, Titel, Untertitel, dann Vorschlags-Chips zum aktiven
+/// Reiter bzw. ohne Modell ein Hinweis und allgemeine Chips.
 fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let weak = ui.visuals().weak_text_color();
+    let model = cards::focus_model(app).map(|i| app.project.models[i].name.clone());
+    let enabled = usable(&app.assistant_chat) && !app.assistant_chat.is_busy();
+    let chip = |text: &str| {
+        Button::new(RichText::new(text).size(12.5))
+            .wrap()
+            .corner_radius(CornerRadius::same(12))
+    };
     ui.add_space(28.0);
     ui.vertical_centered(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
         cards::star(ui, r.center(), 12.0, ASSIST_YELLOW);
-        ui.label(RichText::new(tr!("Ask Claude about your print")).size(14.0).strong());
+        ui.add(Label::new(RichText::new(tr!("Ask Claude about your print")).size(14.0).strong()).wrap());
         ui.add(
             Label::new(
                 RichText::new(tr!("Claude works with the mslicer-ai tools: orientation, supports and checks before printing."))
@@ -659,34 +765,181 @@ fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             )
             .wrap(),
         );
-    });
-    ui.add_space(14.0);
-    let model = cards::focus_model(app).map(|i| app.project.models[i].name.clone());
-    let Some(model) = model else {
-        ui.add(
-            Label::new(
-                RichText::new(tr!("Import a model first – suggestions will appear here."))
-                    .size(12.0)
-                    .color(weak),
-            )
-            .wrap(),
-        );
-        return;
-    };
-    let enabled = app.assistant_chat.available() && !app.assistant_chat.is_busy();
-    ui.spacing_mut().item_spacing.y = 6.0;
-    for sentence in ribbon::suggestions(ribbon::active_tab(ui.ctx()))
-        .into_iter()
-        .take(SUGGESTIONS)
-    {
-        let text = sentence.replace("{model}", &model);
-        let chip = Button::new(RichText::new(&text).size(12.5))
-            .wrap()
-            .corner_radius(CornerRadius::same(12));
-        if ui.add_enabled(enabled, chip).clicked() {
-            acts.push(Act::Send(text));
+        ui.add_space(14.0);
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let Some(model) = model else {
+            ui.add(
+                Label::new(
+                    RichText::new(tr!("Import a model first – suggestions will appear here."))
+                        .size(12.0)
+                        .color(weak),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+            let question = tr!("What can mslicer-ai do?");
+            if ui.add_enabled(enabled, chip(question)).clicked() {
+                acts.push(Act::Send(question.to_owned()));
+            }
+            if ui.add(chip(tr!("Import model …"))).on_hover_text("⌘I").clicked() {
+                acts.push(Act::Import);
+            }
+            return;
+        };
+        for sentence in ribbon::suggestions(ribbon::active_tab(ui.ctx()))
+            .into_iter()
+            .take(SUGGESTIONS)
+        {
+            let text = sentence.replace("{model}", &model);
+            if ui.add_enabled(enabled, chip(&text)).clicked() {
+                acts.push(Act::Send(text));
+            }
         }
-    }
+    });
+}
+
+/// Karte „Claude mit mslicer verbinden“ (Zustände 1–3): Einleitung und drei Schritte –
+/// installiert → anmelden → automatische Prüfung; Rohtext nur unter „Technische Details“.
+fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &mut Vec<Act>) {
+    let conn = chat.connection();
+    let weak = ui.visuals().weak_text_color();
+    let (fill, line) = cards::card_colors(ui.visuals().dark_mode);
+    let installed = !matches!(conn, Connection::Missing);
+    let small = |text: &str, color: Color32| Label::new(RichText::new(text).size(12.0).color(color)).wrap();
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, line))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(PLUGS_CONNECTED).size(15.0).color(ASSIST_YELLOW));
+                ui.add(Label::new(RichText::new(tr!("Connect Claude with mslicer")).size(13.0).strong()).wrap());
+            });
+            ui.add(small(tr!("mslicer uses your Claude subscription through the Claude Code program on this Mac. There are no extra costs; requests count towards your subscription limit."), weak));
+            ui.add_space(4.0);
+
+            // 1. installiert
+            step(ui, NUMBER_CIRCLE_ONE, installed, |ui| {
+                let mut title = tr!("Claude Code is installed").to_owned();
+                if let Some(version) = chat.cli_version().filter(|_| installed) {
+                    title = format!("{title} ({version})");
+                }
+                ui.add(Label::new(RichText::new(title).size(12.5).strong()).wrap());
+                if !installed {
+                    ui.add(small(tr!("Claude Code was not found on this Mac."), weak));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(tr!("Install Claude Code")).on_hover_text(INSTALL_URL).clicked() {
+                            acts.push(Act::Install);
+                        }
+                        if ui.add_enabled(!chat.auth_checking(), Button::new(tr!("Check again"))).clicked() {
+                            acts.push(Act::CheckAuth);
+                        }
+                    });
+                }
+            });
+
+            // 2. anmelden
+            let signed_in = conn == Connection::Connected;
+            step(ui, NUMBER_CIRCLE_TWO, signed_in, |ui| {
+                ui.add(Label::new(RichText::new(tr!("Sign in with your Claude account")).size(12.5).strong()).wrap());
+                if !installed || signed_in {
+                    return;
+                }
+                let situation = match &conn {
+                    Connection::SignedOut { expired: true } => tr!("Your sign-in has expired."),
+                    Connection::ApiKey(_) => tr!("Claude Code uses an API key. mslicer only uses your subscription – sign in with your Claude account."),
+                    _ => tr!("Not signed in yet."),
+                };
+                ui.add(small(situation, ui.visuals().text_color()));
+                if terminal_login {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(small(tr!("Type /login in the Terminal"), ui.visuals().text_color()));
+                        if ui.small_button(format!("{COPY} /login")).on_hover_text(tr!("Copy")).clicked() {
+                            acts.push(Act::Copy("/login".into()));
+                        }
+                    });
+                    if ui.button(tr!("Open Terminal")).clicked() {
+                        acts.push(Act::Terminal);
+                    }
+                } else if chat.login_running() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(Spinner::new().size(12.0));
+                        ui.add(small(tr!("Waiting for the sign-in in the browser …"), weak));
+                    });
+                    if let Some(url) = chat.login_url() {
+                        ui.hyperlink_to(
+                            RichText::new(tr!("Browser did not open? Open the sign-in page")).size(12.0),
+                            url,
+                        );
+                    }
+                    if ui.small_button(tr!("Open Terminal")).clicked() {
+                        acts.push(Act::Terminal);
+                    }
+                } else {
+                    ui.add(small(tr!("A browser window opens; sign in there with your Pro or Max account."), weak));
+                    let text = RichText::new(tr!("Sign In")).color(Color32::WHITE);
+                    if ui.add(Button::new(text).fill(ACCENT)).clicked() {
+                        acts.push(Act::SignIn);
+                    }
+                }
+            });
+
+            // 3. automatische Prüfung
+            step(ui, NUMBER_CIRCLE_THREE, signed_in, |ui| {
+                ui.add(Label::new(RichText::new(tr!("mslicer checks the connection")).size(12.5).strong()).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    if chat.auth_checking() {
+                        ui.add(Spinner::new().size(11.0));
+                    }
+                    ui.add(small(tr!("runs automatically as soon as you are back"), weak));
+                });
+            });
+
+            let detail = chat.auth_detail();
+            let last_error = chat.entries().iter().rev().find_map(|e| match e {
+                ChatEntry::Error(err) if is_connection_error(err) => Some(err.message()),
+                _ => None,
+            });
+            let detail = [last_error.unwrap_or_default(), detail]
+                .into_iter()
+                .filter(|t| !t.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if !detail.is_empty() {
+                CollapsingHeader::new(RichText::new(tr!("Technical details")).size(12.0).color(weak))
+                    .id_salt("mslicer_ai_chat_connect_details")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.add(Label::new(RichText::new(detail).monospace().size(11.0).color(weak)).wrap());
+                    });
+            }
+        });
+}
+
+/// Schritt der Verbinden-Karte: Nummer bzw. grünes Häkchen links, Inhalt rechts.
+fn step(ui: &mut Ui, number: &str, done: bool, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        let (icon, color) = match done {
+            true => (CHECK_CIRCLE, ok_color(ui)),
+            false => (number, ui.visuals().weak_text_color()),
+        };
+        ui.label(RichText::new(icon).size(16.0).color(color));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            add(ui)
+        });
+    });
+}
+
+/// Fehler, die die Verbinden-Karte erklärt (CLI fehlt, nicht angemeldet, API-Schlüssel).
+fn is_connection_error(err: &ChatError) -> bool {
+    matches!(
+        err,
+        ChatError::NotLoggedIn(_) | ChatError::ApiKeyBilling(_) | ChatError::CliMissing
+    )
 }
 
 /// Werkzeugschritte einer Antwort (zwischen Nutzernachricht und Zugende).
@@ -788,6 +1041,8 @@ fn transcript(
         .iter()
         .rposition(|e| matches!(e, ChatEntry::Tip { .. }));
     let scroll_to_end = std::mem::take(&mut st.scroll_to_end);
+    let setup = chat.connection().needs_setup();
+    let terminal_login = st.terminal_login;
 
     let out = ScrollArea::vertical()
         .id_salt("mslicer_ai_chat_history")
@@ -813,10 +1068,14 @@ fn transcript(
                     ChatEntry::TurnEnd { .. } => {}
                     ChatEntry::System(text) => system_line(ui, text),
                     ChatEntry::Error(err) => {
-                        let retry = (Some(i) == last_error && !busy)
+                        let retry = (Some(i) == last_error && !busy && !setup)
                             .then_some(last_user)
                             .flatten();
-                        error_row(ui, err, retry, acts);
+                        if is_connection_error(err) {
+                            not_sent_row(ui, retry, acts);
+                        } else {
+                            error_row(ui, i, err, retry, acts);
+                        }
                     }
                     ChatEntry::Card { tab, title } => card_chip(ui, tab, title, acts),
                     ChatEntry::Tip {
@@ -839,6 +1098,9 @@ fn transcript(
                         tip_block(ui, &tip, busy, restore, acts);
                     }
                 }
+            }
+            if setup {
+                connect_card(ui, chat, terminal_login, acts);
             }
             ui.add_space(4.0);
             if scroll_to_end {
@@ -896,16 +1158,46 @@ fn system_line(ui: &mut Ui, text: &str) {
     });
 }
 
-/// Rote Zeile mit Meldung; die letzte bekommt „Erneut versuchen“ (sendet die letzte Nachricht).
-fn error_row(ui: &mut Ui, err: &ChatError, retry: Option<(&str, bool)>, acts: &mut Vec<Act>) {
+/// Nachricht, die an der Verbindung scheiterte: kleine graue Zeile; die Erklärung steht in der
+/// Verbinden-Karte. Nach dem Verbinden bekommt die letzte „Erneut senden“.
+fn not_sent_row(ui: &mut Ui, retry: Option<(&str, bool)>, acts: &mut Vec<Act>) {
+    let weak = ui.visuals().weak_text_color();
+    ui.horizontal_wrapped(|ui| {
+        let text = match retry {
+            Some(_) => tr!("Not sent"),
+            None => tr!("Not sent – Claude is not connected"),
+        };
+        ui.add(Label::new(RichText::new(text).size(12.0).color(weak)).wrap());
+        if let Some((text, via_button)) = retry
+            && ui.small_button(tr!("Resend")).clicked()
+        {
+            acts.push(Act::Retry(text.to_owned(), via_button));
+        }
+    });
+}
+
+/// Rote Zeile mit Meldung (erste Zeile; der Rest unter „Technische Details“); die letzte bekommt
+/// „Erneut versuchen“ (sendet die letzte Nachricht).
+fn error_row(ui: &mut Ui, index: usize, err: &ChatError, retry: Option<(&str, bool)>, acts: &mut Vec<Act>) {
     let red = error_color(ui);
+    let message = err.message();
+    let (head, rest) = message.split_once('\n').unwrap_or((&message, ""));
     Frame::new()
         .stroke(Stroke::new(1.0_f32, red.gamma_multiply(0.6)))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(Label::new(RichText::new(err.message()).size(12.0).color(red)).wrap());
+            ui.add(Label::new(RichText::new(head).size(12.0).color(red)).wrap());
+            if !rest.trim().is_empty() {
+                let weak = ui.visuals().weak_text_color();
+                CollapsingHeader::new(RichText::new(tr!("Technical details")).size(11.5).color(weak))
+                    .id_salt(("mslicer_ai_chat_error", index))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.add(Label::new(RichText::new(rest.trim()).monospace().size(11.0).color(weak)).wrap());
+                    });
+            }
             if let Some((text, via_button)) = retry
                 && ui.button(tr!("Try Again")).clicked()
             {
@@ -1331,121 +1623,246 @@ fn reveal(path: &str) {
 
 // ---------------------------------------------------------------- Eingabe
 
+/// „Sonnet“ aus „claude-sonnet-4-5“ bzw. „sonnet“; sonst der Name selbst.
+fn model_label(model: Option<&str>) -> String {
+    let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return tr!("Default").to_owned();
+    };
+    let lower = model.to_ascii_lowercase();
+    for name in ["Opus", "Sonnet", "Haiku", "Fable"] {
+        if lower.contains(&name.to_ascii_lowercase()) {
+            return name.to_owned();
+        }
+    }
+    model.to_owned()
+}
+
+/// Eingabe: EIN Kasten im Kartenstil. Oben das Textfeld ohne eigenen Rahmen (2 Zeilen, wächst
+/// bis 6), unten links der Bezug-Chip, rechts grau Modell bzw. Laufzeit und der runde Knopf
+/// ↑ Senden / ■ Abbrechen. Fokus färbt die Linie in Akzentfarbe; nicht verbunden ausgegraut.
 fn input(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    let available = app.assistant_chat.available();
-    let busy = app.assistant_chat.is_busy();
+    let chat = &app.assistant_chat;
+    let enabled = usable(chat);
+    let busy = chat.is_busy();
     let weak = ui.visuals().weak_text_color();
+    let id = Id::new(INPUT_ID);
+    let focused = enabled && ctx.memory(|m| m.has_focus(id));
+    let (fill, line) = cards::card_colors(ui.visuals().dark_mode);
 
-    // Bezug-Chip „Modell · Reiter“ (entfernbar)
-    let label = reference(app, &ctx).label();
-    if available && app.state.chat.context_dismissed.as_deref() != Some(label.as_str()) {
-        let mut dismiss = false;
-        let chip = Frame::new()
-            .fill(ui.visuals().faint_bg_color)
-            .stroke(Stroke::new(
-                1.0_f32,
-                ui.visuals().widgets.noninteractive.bg_stroke.color,
-            ))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin {
-                left: 8,
-                right: 4,
-                top: 1,
-                bottom: 1,
-            })
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width() - 16.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let x = ui
-                        .add(
-                            Button::new(RichText::new(X).size(11.0))
-                                .frame(false)
-                                .small(),
-                        )
-                        .on_hover_text(tr!("Send without this reference"));
-                    dismiss = x.clicked();
-                    ui.add(Label::new(RichText::new(&label).size(11.5).color(weak)).truncate());
-                });
-            });
-        chip.response
-            .on_hover_text(tr!("Sent along as context with the next message."));
-        if dismiss {
-            app.state.chat.context_dismissed = Some(label);
-        }
-        ui.add_space(4.0);
+    let reference = reference(app, &ctx);
+    let label = reference.label();
+    let dismissed = app.state.chat.context_dismissed.as_deref() == Some(label.as_str());
+    let hint = match &reference.model {
+        _ if !enabled => tr!("Connect with Claude first").to_owned(),
+        Some(model) => tr!("Ask Claude about {model} …").replace("{model}", model),
+        None => tr!("Ask Claude about your print …").to_owned(),
+    };
+    let (status, status_tip) = match chat.status() {
+        ChatStatus::Working { since, task } => (
+            format!("{} {}", tr!("working"), mmss(since.elapsed())),
+            task.clone(),
+        ),
+        ChatStatus::Starting => (format!("{} 0:00", tr!("working")), String::new()),
+        _ => (
+            model_label(chat.model()),
+            tr!("Change in the settings (⌘,).").to_owned(),
+        ),
+    };
+    if busy {
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
 
-    let id = Id::new(INPUT_ID);
     let row_h = ui.text_style_height(&egui::TextStyle::Body);
     let mut submit = false;
     let mut cancel = false;
+    let mut dismiss = false;
+    let mut restore = false;
+    let mut settings = false;
     let st = &mut app.state.chat;
-    ui.horizontal(|ui| {
-        let button_w = 84.0;
-        let field_w = (ui.available_width() - button_w - ui.spacing().item_spacing.x).max(80.0);
-        ScrollArea::vertical()
-            .id_salt("mslicer_ai_chat_input_scroll")
-            .max_height(INPUT_ROWS * row_h + 8.0)
-            .auto_shrink([true, true])
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                let hint = if available {
-                    tr!("Message to Claude …")
-                } else {
-                    tr!("Claude CLI not found")
-                };
-                let edit = TextEdit::multiline(&mut st.input)
-                    .id(id)
-                    .desired_rows(1)
-                    .desired_width(field_w)
-                    .hint_text(hint)
-                    .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
-                let resp = ui.add_enabled(available, edit);
-                if std::mem::take(&mut st.focus) && available {
-                    resp.request_focus();
-                }
-                if resp.has_focus() {
-                    let (enter, escape) = ui.input(|i| {
-                        (
-                            i.key_pressed(Key::Enter) && !i.modifiers.shift,
-                            i.key_pressed(Key::Escape),
-                        )
-                    });
-                    submit = enter && !busy;
-                    if escape {
-                        resp.surrender_focus();
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, if focused { ACCENT } else { line }))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin {
+            left: 6,
+            right: 6,
+            top: 6,
+            bottom: 6,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !enabled {
+                ui.disable();
+            }
+            ScrollArea::vertical()
+                .id_salt("mslicer_ai_chat_input_scroll")
+                .max_height(INPUT_ROWS * row_h + 4.0)
+                .auto_shrink([false, true])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    // volle Breite des Kastens: `desired_width(∞)` zieht den Innenrand ab, das
+                    // Feld wird also nie breiter als die Leiste
+                    let edit = TextEdit::multiline(&mut st.input)
+                        .id(id)
+                        .frame(false)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::FontId::proportional(13.0))
+                        .hint_text(RichText::new(hint).size(13.0))
+                        .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
+                    let resp = ui.add(edit);
+                    if std::mem::take(&mut st.focus) && enabled {
+                        resp.request_focus();
                     }
+                    if resp.has_focus() {
+                        let (enter, escape) = ui.input(|i| {
+                            (
+                                i.key_pressed(Key::Enter) && !i.modifiers.shift,
+                                i.key_pressed(Key::Escape),
+                            )
+                        });
+                        submit = enter && !busy;
+                        if escape {
+                            resp.surrender_focus();
+                        }
+                    }
+                });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                // Bezug-Chip links (höchstens so breit, dass rechts Platz bleibt)
+                let chip_w = (ui.available_width() - SEND_SIZE - 90.0).max(60.0);
+                if dismissed {
+                    let add = Button::new(RichText::new(tr!("+ Reference")).size(11.5).color(weak))
+                        .frame(false)
+                        .small();
+                    restore = ui
+                        .add(add)
+                        .on_hover_text(tr!("Sent along so Claude knows what you are referring to."))
+                        .clicked();
+                } else {
+                    dismiss = reference_chip(ui, &label, chip_w);
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (send, stop) = send_button(ui, busy, enabled && !st.input.trim().is_empty());
+                    submit |= send;
+                    cancel = stop;
+                    let status = Label::new(RichText::new(&status).size(11.5).color(weak))
+                        .truncate()
+                        .sense(if busy { Sense::hover() } else { Sense::click() });
+                    let resp = ui.add(status);
+                    let resp = match status_tip.is_empty() {
+                        true => resp,
+                        false => resp.on_hover_text(&status_tip),
+                    };
+                    if !busy && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        settings = true;
+                    }
+                });
             });
-        let size = vec2(button_w, 26.0);
-        if busy {
-            let stop = Button::new(tr!("Stop")).min_size(size);
-            cancel = ui.add(stop).on_hover_text(tr!("Stop Claude")).clicked();
-        } else {
-            let enabled = available && !st.input.trim().is_empty();
-            let text = RichText::new(tr!("Send")).color(Color32::WHITE);
-            let send = Button::new(text).fill(ACCENT).min_size(size);
-            submit |= ui
-                .add_enabled(enabled, send)
-                .on_hover_text(tr!(
-                    "Enter sends, ⇧Enter starts a new line, ⌘J opens or closes the chat."
-                ))
-                .clicked();
-        }
-    });
+        });
 
+    if dismiss {
+        app.state.chat.context_dismissed = Some(label);
+    }
+    if restore {
+        app.state.chat.context_dismissed = None;
+    }
+    if settings {
+        crate::interface::settings::toggle(&ctx);
+    }
     if cancel {
         app.assistant_chat.cancel();
     }
-    if submit && !app.state.chat.input.trim().is_empty() {
+    if submit && enabled && !app.state.chat.input.trim().is_empty() {
         let text = std::mem::take(&mut app.state.chat.input);
         if !send(app, &ctx, &text, false) {
             app.state.chat.input = text; // nicht gesendet (z. B. CLI-Fehler): Text bleibt stehen
         }
         app.state.chat.focus = true;
     }
+}
+
+/// Bezug-Chip: Zielscheibe + „<Modell> · <Reiter>“; beim Darüberfahren wird das Symbol zum ×
+/// (Bezug entfernen). `true` = entfernt.
+fn reference_chip(ui: &mut Ui, label: &str, max_width: f32) -> bool {
+    let weak = ui.visuals().weak_text_color();
+    let hover_id = Id::new(INPUT_ID).with("chip_hover");
+    let hovered = ui.data(|d| d.get_temp::<bool>(hover_id)).unwrap_or(false);
+    let mut dismiss = false;
+    let chip = Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin {
+            left: 6,
+            right: 8,
+            top: 1,
+            bottom: 1,
+        })
+        .show(ui, |ui| {
+            ui.set_max_width(max_width);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if hovered {
+                    dismiss = (ui.add(Button::new(RichText::new(X).size(11.5)).frame(false).small()))
+                        .on_hover_text(tr!("Send without this reference"))
+                        .clicked();
+                } else {
+                    ui.label(RichText::new(CROSSHAIR_SIMPLE).size(11.5).color(weak));
+                }
+                ui.add(Label::new(RichText::new(label).size(11.5).color(weak)).truncate());
+            });
+        });
+    let now = ui.rect_contains_pointer(chip.response.rect);
+    if now != hovered {
+        ui.data_mut(|d| d.insert_temp(hover_id, now));
+        ui.ctx().request_repaint();
+    }
+    chip.response
+        .on_hover_text(tr!("Sent along so Claude knows what you are referring to."));
+    dismiss
+}
+
+/// Runder 28-px-Knopf: ↑ Senden (Akzentfarbe, ohne Text blass) bzw. während eines Laufs ■
+/// Abbrechen (umrandet). → (senden, abbrechen)
+fn send_button(ui: &mut Ui, busy: bool, can_send: bool) -> (bool, bool) {
+    let sense = if busy || can_send {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(SEND_SIZE, SEND_SIZE), sense);
+    let center = rect.center();
+    let radius = SEND_SIZE / 2.0;
+    let painter = ui.painter();
+    let font = FontId::proportional(14.0);
+    if busy {
+        let color = ui.visuals().text_color();
+        let bg = match resp.hovered() {
+            true => ui.visuals().widgets.hovered.weak_bg_fill,
+            false => Color32::TRANSPARENT,
+        };
+        painter.circle(center, radius - 0.5, bg, Stroke::new(1.0_f32, color));
+        painter.text(center, Align2::CENTER_CENTER, STOP, font, color);
+        let resp = resp
+            .on_hover_text(tr!("Stop Claude"))
+            .on_hover_cursor(CursorIcon::PointingHand);
+        return (false, resp.clicked());
+    }
+    let fill = match (can_send, resp.hovered()) {
+        (true, true) => ACCENT.gamma_multiply(0.85),
+        (true, false) => ACCENT,
+        (false, _) => ACCENT.gamma_multiply(0.35),
+    };
+    painter.circle_filled(center, radius, fill);
+    painter.text(center, Align2::CENTER_CENTER, ARROW_UP, font, Color32::WHITE);
+    let resp = resp.on_hover_text(tr!("Send (Enter) · New line ⇧Enter"));
+    let resp = match can_send {
+        true => resp.on_hover_cursor(CursorIcon::PointingHand),
+        false => resp,
+    };
+    (resp.clicked(), false)
 }
 
 #[cfg(test)]

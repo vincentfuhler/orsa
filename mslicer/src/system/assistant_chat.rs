@@ -13,12 +13,12 @@
 use std::{
     collections::HashSet,
     ffi::OsString,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread,
     time::{Duration, Instant},
@@ -69,6 +69,8 @@ const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const TOOL_INPUT_MAX: usize = 160;
 const TOOL_RESULT_MAX: usize = 400;
 const STDERR_MAX: usize = 4000;
+/// Höchstdauer von `claude auth status`, danach gilt die Anmeldung als unbekannt.
+const AUTH_CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---------------------------------------------------------------------------------------------
 // Öffentliche Datentypen für die UI
@@ -655,6 +657,148 @@ fn build_command(
     cmd
 }
 
+/// Ergebnis von `claude auth status --json` (CLI 2.1: `loggedIn`, `authMethod` = `claude.ai`,
+/// `oauth_token`, `api_key`, `api_key_helper`, `third_party` oder `none`, ggf. `apiKeySource`).
+/// `None`, wenn die Ausgabe kein solches JSON ist (ältere CLI ohne `auth status`).
+fn parse_auth_status(json: &str) -> Option<Auth> {
+    let v: Value = serde_json::from_str(json.trim()).ok()?;
+    if !v.get("loggedIn")?.as_bool()? {
+        return Some(Auth::NotLoggedIn);
+    }
+    let method = str_field(&v, "authMethod").unwrap_or_default();
+    Some(match method.as_str() {
+        "claude.ai" | "oauth_token" => Auth::Subscription,
+        "third_party" => Auth::ApiKey("third-party provider".into()),
+        "api_key" | "api_key_helper" => Auth::ApiKey(str_field(&v, "apiKeySource").unwrap_or(method)),
+        _ => Auth::Unknown,
+    })
+}
+
+/// Ergebnis der Anmeldeprüfung (Hintergrund-Thread → [`AssistantChat::poll`]).
+struct AuthCheck {
+    auth: Auth,
+    /// `auth status` lieferte kein auswertbares JSON (ältere CLI)
+    unsupported: bool,
+    /// Anmeldung abgelaufen (Textausgabe „Login: Expired“)
+    expired: bool,
+    /// `claude --version`, nur bei der ersten Prüfung
+    version: Option<String>,
+    /// Technischer Text für „Technische Details“
+    detail: String,
+}
+
+/// Führt `cli args…` mit der Umgebung des Chat-Prozesses aus (höchstens
+/// [`AUTH_CHECK_TIMEOUT`]); liefert stdout und stderr.
+fn run_cli(cli: &Path, args: &[&str]) -> Result<(String, String), String> {
+    let mut cmd = Command::new(cli);
+    cmd.args(args);
+    for var in REMOVED_ENV {
+        cmd.env_remove(var);
+    }
+    cmd.env("PATH", child_path(cli))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|err| err.to_string())?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() < AUTH_CHECK_TIMEOUT => {
+                thread::sleep(Duration::from_millis(30))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("claude {}: timeout", args.join(" ")));
+            }
+        }
+    }
+    let (mut out, mut err) = (String::new(), String::new());
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut err);
+    }
+    Ok((out, err))
+}
+
+/// Liest den Anmeldestatus: `claude auth status --json` (kostenlos, keine Anfrage an das
+/// Modell, startet keine Anmeldung); ist die CLI nicht angemeldet, zusätzlich die Textausgabe
+/// (sie nennt eine abgelaufene Anmeldung). Bei der ersten Prüfung auch `claude --version`.
+fn run_auth_status(cli: &Path, want_version: bool) -> AuthCheck {
+    let version = want_version
+        .then(|| run_cli(cli, &["--version"]).ok())
+        .flatten()
+        .map(|(out, _)| out.trim().trim_end_matches("(Claude Code)").trim().to_string())
+        .filter(|v| !v.is_empty());
+    let (out, err) = match run_cli(cli, &["auth", "status", "--json"]) {
+        Ok(output) => output,
+        Err(err) => {
+            return AuthCheck {
+                auth: Auth::Unknown,
+                unsupported: false,
+                expired: false,
+                version,
+                detail: err,
+            };
+        }
+    };
+    let parsed = parse_auth_status(&out);
+    let mut detail = format!("$ claude auth status --json\n{}\n{}", out.trim(), err.trim());
+    let mut expired = false;
+    if parsed == Some(Auth::NotLoggedIn)
+        && let Ok((text, _)) = run_cli(cli, &["auth", "status", "--text"])
+    {
+        expired = text.to_ascii_lowercase().contains("expired");
+        detail = format!("$ claude auth status --text\n{}\n\n{detail}", text.trim());
+    }
+    AuthCheck {
+        auth: parsed.clone().unwrap_or(Auth::Unknown),
+        unsupported: parsed.is_none(),
+        expired,
+        version,
+        detail: truncate(detail.trim(), 2000),
+    }
+}
+
+/// Laufende Anmeldung `claude auth login --claudeai` (öffnet selbst den Browser und wartet auf
+/// die Rückmeldung der Anmeldeseite).
+struct Login {
+    child: Child,
+    /// offen halten, damit die CLI nicht auf das Ende der Eingabe reagiert
+    _stdin: Option<ChildStdin>,
+    output: Arc<Mutex<String>>,
+}
+
+/// Verbindungszustand für Kopf und Verbinden-Karte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Connection {
+    /// Prüfung läuft bzw. steht noch aus
+    Checking,
+    /// Claude Code nicht gefunden
+    Missing,
+    /// Nicht angemeldet bzw. Anmeldung abgelaufen
+    SignedOut { expired: bool },
+    /// Angemeldet, aber über einen API-Schlüssel (Quelle)
+    ApiKey(String),
+    /// Angemeldet über das Abo
+    Connected,
+    /// Anmeldung unklar (ältere CLI) – der erste Zug zeigt es
+    Unknown,
+}
+
+impl Connection {
+    /// Zustände 1–3: Verbinden-Karte statt Leerzustand, Eingabe gesperrt.
+    pub fn needs_setup(&self) -> bool {
+        matches!(self, Self::Missing | Self::SignedOut { .. } | Self::ApiKey(_))
+    }
+}
+
+/// Installationsseite von Claude Code.
+pub const INSTALL_URL: &str = "https://docs.anthropic.com/en/docs/claude-code/setup";
+
 /// Standardmodell des Chats: das Feld `model` aus `~/.claude/settings.json` (nur dieses Feld
 /// wird gelesen), sonst `None` (Standard der CLI).
 pub fn default_model() -> Option<String> {
@@ -795,6 +939,22 @@ pub struct AssistantChat {
 
     /// Token des Projekts, mit dem zuletzt abgeglichen wurde (siehe [`process`]).
     synced_token: Option<u64>,
+
+    /// Laufende Anmeldeprüfung (`claude auth status`); nie zwei gleichzeitig
+    auth_rx: Option<Receiver<AuthCheck>>,
+    /// Anmeldung wurde für die aktuelle CLI schon geprüft
+    auth_checked: bool,
+    /// Ende der letzten Anmeldeprüfung
+    auth_checked_at: Option<Instant>,
+    /// `auth status` liefert kein JSON (ältere CLI) → kein Nachprüfen, Senden bleibt möglich
+    auth_unsupported: bool,
+    auth_expired: bool,
+    cli_version: Option<String>,
+    /// Technischer Text der letzten Anmeldeprüfung
+    auth_detail: String,
+    login: Option<Login>,
+    /// `claude auth login` ließ sich nicht starten oder endete mit Fehler
+    login_failed: bool,
 }
 
 #[allow(dead_code)] // mslicer-ai: Teile der API nutzt erst die Chat-Oberfläche
@@ -829,6 +989,15 @@ impl AssistantChat {
             cancel_deadline: None,
             next_request: 0,
             synced_token: None,
+            auth_rx: None,
+            auth_checked: false,
+            auth_checked_at: None,
+            auth_unsupported: false,
+            auth_expired: false,
+            cli_version: None,
+            auth_detail: String::new(),
+            login: None,
+            login_failed: false,
         }
     }
 
@@ -844,6 +1013,88 @@ impl AssistantChat {
 
     pub fn auth(&self) -> &Auth {
         &self.auth
+    }
+
+    /// Läuft gerade eine Anmeldeprüfung?
+    pub fn auth_checking(&self) -> bool {
+        self.auth_rx.is_some()
+    }
+
+    /// Wurde die Anmeldung für die aktuelle CLI schon (mindestens einmal) geprüft?
+    pub fn auth_checked(&self) -> bool {
+        self.auth_checked
+    }
+
+    /// Zeit seit dem Ende der letzten Anmeldeprüfung.
+    pub fn since_auth_check(&self) -> Option<Duration> {
+        self.auth_checked_at.map(|t| t.elapsed())
+    }
+
+    /// Lässt sich die Anmeldung ohne Zug prüfen (`claude auth status`)?
+    pub fn auth_checkable(&self) -> bool {
+        !self.auth_unsupported
+    }
+
+    /// Version der CLI (`claude --version`), sobald geprüft.
+    pub fn cli_version(&self) -> Option<&str> {
+        self.cli_version.as_deref()
+    }
+
+    /// Technischer Text zur Anmeldung (Ausgabe von `claude auth status` bzw. der Anmeldung).
+    pub fn auth_detail(&self) -> String {
+        let login = self.login.as_ref().map(|l| l.output.lock().trim().to_string());
+        match login.filter(|l| !l.is_empty()) {
+            Some(login) => format!("$ claude auth login --claudeai\n{login}\n\n{}", self.auth_detail),
+            None => self.auth_detail.clone(),
+        }
+    }
+
+    pub fn connection(&self) -> Connection {
+        if self.cli.is_none() {
+            return Connection::Missing;
+        }
+        match (&self.status, &self.auth) {
+            (ChatStatus::Error(ChatError::CliMissing), _) => Connection::Missing,
+            (ChatStatus::Error(ChatError::NotLoggedIn(_)), _) | (_, Auth::NotLoggedIn) => {
+                Connection::SignedOut {
+                    expired: self.auth_expired,
+                }
+            }
+            (ChatStatus::Error(ChatError::ApiKeyBilling(source)), _) | (_, Auth::ApiKey(source)) => {
+                Connection::ApiKey(source.clone())
+            }
+            (_, Auth::Subscription) => Connection::Connected,
+            (_, Auth::Unknown) if self.auth_rx.is_some() || !self.auth_checked => {
+                Connection::Checking
+            }
+            (_, Auth::Unknown) => Connection::Unknown,
+        }
+    }
+
+    /// Darf das Eingabefeld senden? Nicht in den Zuständen 1–3 – außer die CLI kann die
+    /// Anmeldung nicht ohne Zug melden (dann zeigt erst der nächste Zug, ob es geht).
+    pub fn can_send(&self) -> bool {
+        self.cli.is_some() && (!self.connection().needs_setup() || self.auth_unsupported)
+    }
+
+    /// Läuft `claude auth login`?
+    pub fn login_running(&self) -> bool {
+        self.login.is_some()
+    }
+
+    /// Anmeldung im Browser ließ sich nicht starten oder schlug fehl (→ Terminal).
+    pub fn login_failed(&self) -> bool {
+        self.login_failed
+    }
+
+    /// Adresse der Anmeldeseite, falls die CLI sie ausgegeben hat („If the browser didn't
+    /// open, visit: …“).
+    pub fn login_url(&self) -> Option<String> {
+        let login = self.login.as_ref()?;
+        let output = login.output.lock();
+        (output.split_whitespace())
+            .find(|w| w.starts_with("https://"))
+            .map(str::to_string)
     }
 
     /// CLI gefunden.
@@ -877,6 +1128,117 @@ impl AssistantChat {
     }
 
     // --- Aktionen ---
+
+    /// Startet `claude auth status` im Hintergrund (nie zwei gleichzeitig); das Ergebnis
+    /// übernimmt [`Self::poll`]. Fehlt die CLI, wird sie erneut gesucht (nach Installation).
+    pub fn check_auth(&mut self) {
+        if self.auth_rx.is_some() {
+            return;
+        }
+        if self.cli.is_none() {
+            self.cli = resolve_cli(self.configured_cli.as_deref());
+        }
+        self.auth_checked = true;
+        let Some(cli) = self.cli.clone() else {
+            self.auth_checked_at = Some(Instant::now());
+            return;
+        };
+        if self.status == ChatStatus::Error(ChatError::CliMissing) {
+            self.status = ChatStatus::Idle;
+        }
+        let want_version = self.cli_version.is_none();
+        let (tx, rx) = mpsc::channel();
+        self.auth_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(run_auth_status(&cli, want_version));
+        });
+    }
+
+    /// Startet die Anmeldung mit dem Claude-Abo (`claude auth login --claudeai`); die CLI
+    /// öffnet den Browser selbst. `false`, wenn das nicht ging (→ Terminal mit `claude`).
+    pub fn start_login(&mut self) -> bool {
+        if self.login.is_some() {
+            return true;
+        }
+        let Some(cli) = self.cli.clone() else {
+            return false;
+        };
+        let mut cmd = Command::new(&cli);
+        cmd.args(["auth", "login", "--claudeai"]);
+        for var in REMOVED_ENV {
+            cmd.env_remove(var);
+        }
+        cmd.env("PATH", child_path(&cli))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                warn!("Assistant chat: `claude auth login` failed to start: {err}");
+                self.login_failed = true;
+                return false;
+            }
+        };
+        info!("Assistant chat: started `claude auth login --claudeai`");
+        let output = Arc::new(Mutex::new(String::new()));
+        for pipe in [
+            child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+            child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let output = output.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(pipe).lines() {
+                    let Ok(line) = line else { break };
+                    let mut out = output.lock();
+                    if out.len() < STDERR_MAX {
+                        out.push_str(&line);
+                        out.push('\n');
+                    }
+                }
+            });
+        }
+        self.login = Some(Login {
+            _stdin: child.stdin.take(),
+            child,
+            output,
+        });
+        self.login_failed = false;
+        true
+    }
+
+    /// Öffnet Terminal.app mit `claude` (dort `/login`): Ersatz, wenn die Anmeldung im
+    /// Browser nicht startet. Über ein temporäres `.command`-Skript, also ohne
+    /// Automatisierungs-Freigabe. Nur macOS.
+    pub fn open_login_terminal(&self) -> bool {
+        if !cfg!(target_os = "macos") {
+            return false;
+        }
+        let cli = self.cli.clone().unwrap_or_else(|| PathBuf::from("claude"));
+        let quoted = format!("'{}'", cli.to_string_lossy().replace('\'', "'\\''"));
+        let script = std::env::temp_dir().join("mslicer-claude-login.command");
+        let body = format!("#!/bin/sh\nclear\nexec {quoted}\n");
+        let written = std::fs::write(&script, body).and_then(|()| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        });
+        if let Err(err) = written {
+            warn!("Assistant chat: login script: {err}");
+            return false;
+        }
+        Command::new("open")
+            .args(["-a", "Terminal"])
+            .arg(&script)
+            .spawn()
+            .is_ok()
+    }
 
     /// Schickt eine Nutzernachricht. Startet beim ersten Mal (bzw. nach Abbruch/Ende) den
     /// Kindprozess, mit `--resume`, falls eine Session-ID bekannt ist.
@@ -1036,6 +1398,9 @@ impl AssistantChat {
         if cli != self.configured_cli {
             self.cli = resolve_cli(cli.as_deref());
             self.configured_cli = cli;
+            self.auth_checked = false;
+            self.auth_unsupported = false;
+            self.cli_version = None;
         }
         self.configured_cwd = cwd;
         if model != self.configured_model {
@@ -1048,6 +1413,29 @@ impl AssistantChat {
 
     /// Pro Frame aufrufen; blockiert nicht.
     pub fn poll(&mut self) {
+        if let Some(rx) = &self.auth_rx {
+            match rx.try_recv() {
+                Ok(check) => {
+                    self.auth_rx = None;
+                    self.apply_auth_check(check);
+                }
+                Err(TryRecvError::Disconnected) => self.auth_rx = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(login) = &mut self.login
+            && let Ok(Some(status)) = login.child.try_wait()
+        {
+            let output = login.output.lock().trim().to_string();
+            info!("Assistant chat: `claude auth login` ended ({status})");
+            self.login = None;
+            if !status.success() {
+                self.login_failed = true;
+                self.auth_detail =
+                    format!("$ claude auth login --claudeai\n{output}\n\n{}", self.auth_detail);
+            }
+            self.check_auth();
+        }
         while let Ok((generation, msg)) = self.rx.try_recv() {
             if generation != self.generation {
                 continue;
@@ -1064,6 +1452,44 @@ impl AssistantChat {
     }
 
     // --- intern ---
+
+    /// Ergebnis der Anmeldeprüfung übernehmen. Angemeldet (oder unklar) → ein Fehler
+    /// „nicht angemeldet“ verschwindet aus dem Status, die Leiste ist wieder bereit.
+    fn apply_auth_check(&mut self, check: AuthCheck) {
+        self.auth_checked_at = Some(Instant::now());
+        self.auth_detail = check.detail;
+        self.auth_unsupported = check.unsupported;
+        if check.version.is_some() {
+            self.cli_version = check.version;
+        }
+        if check.auth == Auth::Unknown {
+            return; // nichts Neues: bisherigen Stand behalten
+        }
+        let was_setup = self.connection().needs_setup();
+        if check.auth != self.auth {
+            info!("Assistant chat: auth status {:?}", check.auth);
+        }
+        self.auth = check.auth;
+        self.auth_expired = check.expired;
+        if self.auth == Auth::Subscription {
+            if matches!(
+                self.status,
+                ChatStatus::Error(
+                    ChatError::NotLoggedIn(_) | ChatError::ApiKeyBilling(_) | ChatError::CliMissing
+                )
+            ) {
+                self.status = ChatStatus::Idle;
+            }
+            if let Some(mut login) = self.login.take() {
+                let _ = login.child.kill(); // im Terminal angemeldet
+                let _ = login.child.wait();
+            }
+            self.login_failed = false;
+            if was_setup {
+                self.push_system(tr!("Connected to Claude"));
+            }
+        }
+    }
 
     fn working(&self, task: &str) -> ChatStatus {
         ChatStatus::Working {
@@ -1440,6 +1866,9 @@ impl AssistantChat {
 impl Drop for AssistantChat {
     fn drop(&mut self) {
         self.stop_process();
+        if let Some(mut login) = self.login.take() {
+            let _ = login.child.kill();
+        }
     }
 }
 
@@ -1985,6 +2414,65 @@ done
         assert!(chat.entries().is_empty());
         assert_eq!(chat.session_id(), None);
 
+        drop(chat);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parses_auth_status() {
+        // Ausgaben von `claude auth status --json` (CLI 2.1.337, gekürzt)
+        let out = r#"{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}"#;
+        assert_eq!(parse_auth_status(out), Some(Auth::NotLoggedIn));
+        let out = r#"{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max"}"#;
+        assert_eq!(parse_auth_status(out), Some(Auth::Subscription));
+        let out = r#"{"loggedIn": true, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}"#;
+        assert_eq!(
+            parse_auth_status(out),
+            Some(Auth::ApiKey("ANTHROPIC_API_KEY".into()))
+        );
+        assert_eq!(
+            parse_auth_status(r#"{"loggedIn": true, "authMethod": "api_key_helper"}"#),
+            Some(Auth::ApiKey("api_key_helper".into()))
+        );
+        assert_eq!(parse_auth_status("error: unknown command 'auth'"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_cli_auth_check() {
+        let (dir, script) = fake_cli(
+            "auth",
+            r#"[ "$1" = "--version" ] && { echo '2.1.0 (Claude Code)'; exit 0; }
+[ "$1 $2" = "auth status" ] || exit 2
+if [ -f "$(dirname "$0")/in" ]; then
+  echo '{"loggedIn": true, "authMethod": "claude.ai"}'
+elif [ "$3" = "--text" ]; then
+  echo 'Login: Expired — log in again'; exit 1
+else
+  echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
+fi
+"#,
+        );
+        let mut chat = AssistantChat::new(Some(script), Some(dir.clone()), None, None);
+        assert_eq!(chat.connection(), Connection::Checking);
+        chat.status = ChatStatus::Error(ChatError::NotLoggedIn(String::new()));
+        chat.check_auth();
+        assert!(chat.auth_checking());
+        chat.check_auth(); // läuft schon: kein zweiter Prozess
+        wait_until(&mut chat, |c| !c.auth_checking());
+        assert_eq!(chat.auth(), &Auth::NotLoggedIn);
+        assert_eq!(chat.connection(), Connection::SignedOut { expired: true });
+        assert!(!chat.can_send() && chat.auth_detail().contains("loggedIn"));
+        assert_eq!(chat.cli_version(), Some("2.1.0"));
+
+        std::fs::write(dir.join("in"), "").unwrap();
+        chat.check_auth();
+        wait_until(&mut chat, |c| !c.auth_checking());
+        assert_eq!(chat.auth(), &Auth::Subscription);
+        assert_eq!(chat.status(), &ChatStatus::Idle);
+        assert_eq!(chat.connection(), Connection::Connected);
+        assert!(chat.can_send());
+        assert!(matches!(chat.entries().last(), Some(ChatEntry::System(_))));
         drop(chat);
         let _ = std::fs::remove_dir_all(dir);
     }
