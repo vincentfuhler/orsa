@@ -691,7 +691,7 @@ fn live_tooltip(ui: &mut Ui, live: &Live) {
 /// Verlauf als Text (Menü › Verlauf kopieren).
 fn transcript_text(entries: &[ChatEntry]) -> String {
     let mut out = Vec::new();
-    for e in entries {
+    for e in display_order(entries).into_iter().map(|i| &entries[i]) {
         match e {
             ChatEntry::User { text, .. } => out.push(format!("{}: {text}", tr!("You"))),
             ChatEntry::Assistant(text) => out.push(format!("Claude: {text}")),
@@ -1145,6 +1145,65 @@ fn group_steps(entries: &[ChatEntry], busy: bool) -> Vec<Steps<'_>> {
     groups
 }
 
+/// Anzeigereihenfolge des Verlaufs (Indizes in `entries`). Innerhalb eines Zuges (eigene
+/// Nachricht bis Zugende) stehen Systemzeilen und Karten-Verweise nicht verstreut, sondern
+/// gesammelt am Ende des Zuges, je Ereignisart bzw. Reiter nur der letzte Stand – erst die
+/// Systemzeilen, dann die Karten. Läuft der Zug noch, steht diese Fußzeile unten.
+fn display_order(entries: &[ChatEntry]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(entries.len());
+    let mut i = 0;
+    while i < entries.len() {
+        if !matches!(entries[i], ChatEntry::User { .. }) {
+            order.push(i);
+            i += 1;
+            continue;
+        }
+        // Zug: bis einschließlich Zugende bzw. bis vor die nächste eigene Nachricht
+        let mut end = i + 1;
+        while end < entries.len() {
+            match entries[end] {
+                ChatEntry::User { .. } => break,
+                ChatEntry::TurnEnd { .. } => {
+                    end += 1;
+                    break;
+                }
+                _ => end += 1,
+            }
+        }
+        let mut footer: Vec<usize> = Vec::new();
+        for j in i..end {
+            match footer_key(&entries[j]) {
+                Some(key) => {
+                    footer.retain(|&k| footer_key(&entries[k]) != Some(key));
+                    footer.push(j);
+                }
+                None => order.push(j),
+            }
+        }
+        footer.sort_by_key(|&k| matches!(entries[k], ChatEntry::Card { .. }));
+        order.extend(footer);
+        i = end;
+    }
+    order
+}
+
+/// Schlüssel der Fußzeile eines Zuges: Karten je Reiter, Systemzeilen ohne Uhrzeit und ohne
+/// Klammerzusatz („Szene aktualisiert (3 Objekte)“ → „Szene aktualisiert“).
+fn footer_key(entry: &ChatEntry) -> Option<(bool, &str)> {
+    match entry {
+        ChatEntry::Card { tab, .. } => Some((true, tab)),
+        ChatEntry::System(text) => {
+            let text = text.split_once(" · ").map_or(text.as_str(), |(_, t)| t);
+            let text = match text.strip_suffix(')').and_then(|t| t.rfind(" (")) {
+                Some(at) => &text[..at],
+                None => text,
+            };
+            Some((false, text))
+        }
+        _ => None,
+    }
+}
+
 /// „generate_supports, render …“ (verschiedene Werkzeuge in Reihenfolge, höchstens zwei)
 fn step_names(steps: &[Step]) -> String {
     let mut names: Vec<&str> = Vec::new();
@@ -1192,11 +1251,17 @@ fn transcript(
             ui.spacing_mut().item_spacing.y = 8.0;
             let mut groups = groups.iter().peekable();
             let mut last_user: Option<(&str, bool)> = None;
-            for (i, e) in entries.iter().enumerate() {
+            let mut last_context: Option<&str> = None;
+            for i in display_order(entries) {
+                let e = &entries[i];
                 match e {
                     ChatEntry::User { text, via_button } => {
                         last_user = Some((text, *via_button));
-                        user_bubble(ui, text, *via_button);
+                        // Bezug nur zeigen, wenn er sich seit der letzten eigenen Nachricht geändert hat
+                        let context = split_context(text).0;
+                        let show_context = context.is_some() && context != last_context;
+                        last_context = context.or(last_context);
+                        user_bubble(ui, text, *via_button, show_context);
                     }
                     ChatEntry::Assistant(text) => markdown(ui, text, acts),
                     ChatEntry::ToolCall { .. } | ChatEntry::ToolResult { .. } => {
@@ -1263,8 +1328,9 @@ fn transcript(
     }
 }
 
-/// Eigene Nachricht: rechtsbündig mit hellem Grund; Bezug klein darüber, „über Knopf“ darunter.
-fn user_bubble(ui: &mut Ui, text: &str, via_button: bool) {
+/// Eigene Nachricht: rechtsbündig mit hellem Grund; Bezug (nur wenn `show_context`) klein darüber,
+/// „über Knopf“ darunter.
+fn user_bubble(ui: &mut Ui, text: &str, via_button: bool, show_context: bool) {
     let (context, body) = split_context(text);
     let weak = ui.visuals().weak_text_color();
     let max_w = ui.available_width() * 0.85;
@@ -1277,8 +1343,8 @@ fn user_bubble(ui: &mut Ui, text: &str, via_button: bool) {
                 ui.set_max_width(max_w);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    if let Some(context) = context {
-                        ui.add(Label::new(RichText::new(context).size(11.0).color(weak)).wrap());
+                    if let Some(context) = context.filter(|_| show_context) {
+                        ui.add(Label::new(RichText::new(context).size(10.5).color(weak)).wrap());
                     }
                     ui.add(Label::new(RichText::new(body).size(13.0)).wrap());
                 });
@@ -2184,5 +2250,48 @@ mod tests {
         assert!(groups[0].steps[1].result.is_some() && groups[0].steps[2].result.is_none());
         assert_eq!(step_names(&groups[0].steps), "generate_supports, render");
         assert!(groups[1].running && groups[1].at == 9);
+    }
+
+    #[test]
+    fn cards_and_scene_updates_once_per_turn() {
+        let user = || ChatEntry::User {
+            text: "a".into(),
+            via_button: false,
+        };
+        let card = |tab: &str, title: &str| ChatEntry::Card {
+            tab: tab.into(),
+            title: title.into(),
+        };
+        let sys = |t: &str| ChatEntry::System(t.into());
+        let entries = vec![
+            sys("12:00 · Mit Claude verbunden"),                  // 0 vor dem ersten Zug: bleibt
+            user(),                                               // 1
+            ChatEntry::Assistant("x".into()),                     // 2
+            card("model", "Netz"),                                // 3
+            sys("12:01 · Szene aktualisiert (1 Objekte)"),        // 4
+            card("orient", "Lagevorschläge"),                     // 5
+            ChatEntry::Assistant("y".into()),                     // 6
+            card("model", "Netz"),                                // 7
+            sys("12:02 · Szene aktualisiert (2 Objekte)"),        // 8
+            card("orient", "Lagevorschläge"),                     // 9
+            card("model", "Netz"),                                // 10
+            sys("12:02 · Szene aktualisiert (3 Objekte)"),        // 11
+            ChatEntry::TurnEnd {
+                duration: Duration::from_secs(5),
+                is_error: false,
+            },                                                    // 12
+            sys("12:03 · Szene aktualisiert von x (1 Objekte)"), // 13 nach dem Zug: bleibt
+            user(),                                               // 14 laufender Zug
+            card("model", "Netz"),                                // 15
+            ChatEntry::Assistant("z".into()),                     // 16
+            card("model", "Netz"),                                // 17
+        ];
+        assert_eq!(
+            display_order(&entries),
+            [0, 1, 2, 6, 12, 11, 9, 10, 13, 14, 16, 17]
+        );
+        let text = transcript_text(&entries);
+        assert_eq!(text.matches("→ Netz").count(), 2);
+        assert_eq!(text.matches("Szene aktualisiert (").count(), 1);
     }
 }

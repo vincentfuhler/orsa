@@ -27,6 +27,8 @@ pub struct RenderConfig {
     pub basis_size: f32,
     /// mslicer-ai: Sichtflächen der Modelle einfärben
     pub visible_faces: bool,
+    /// mslicer-ai: Markierungen des Assistenten (z. B. Inseln ohne Halt) zeigen
+    pub markers: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -154,6 +156,7 @@ impl Default for RenderConfig {
             bounding_box: DebugRender::new().with_color(SRgb::new(1.0, 0.5, 1.0)),
             basis_size: 100.0,
             visible_faces: true,
+            markers: true,
         }
     }
 }

@@ -877,6 +877,12 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
             let on = app.config.render.visible_faces;
             toggle_small(ui, icon!("face"), tr!("Visible Faces"), on)
                 .then(|| app.config.render.visible_faces = !on);
+            // mslicer-ai: Hinweise des Assistenten (z. B. Inseln ohne Halt) als Punkte
+            if app.config.ui.assistant {
+                let on = app.config.render.markers;
+                toggle_small(ui, icon!("island"), tr!("Markers"), on)
+                    .then(|| app.config.render.markers = !on);
+            }
         });
     });
     group(ui, tr!("Guides"), |ui| {
@@ -981,16 +987,46 @@ fn export_mesh(app: &mut App, index: usize) {
 }
 
 /// Kamera so setzen, dass alle sichtbaren Modelle zu sehen sind.
+/// Ausgeführt wird es von der 3D-Ansicht ([`fit_view`]), sobald deren Größe bekannt ist.
 pub(crate) fn view_all(app: &mut App) {
+    app.state.pending_view_all = true;
+}
+
+/// „Alles anzeigen“ für die 3D-Ansicht `viewport`: alle sichtbaren Modelle (eine Lage-Vorschau
+/// des Assistenten in ihrer Vorschau-Lage) passen mit Rand in den Teil, den keine Karte verdeckt.
+/// `false`, wenn es (noch) nicht geht – etwa im ersten Frame ohne gültige Größe.
+pub(crate) fn fit_view(app: &mut App, viewport: Rect) -> bool {
+    if !(viewport.width() >= 8.0 && viewport.height() >= 8.0) {
+        return false;
+    }
     let mut bounds = Bounds3D::empty();
     for model in app.project.models.iter().filter(|x| !x.hidden) {
-        bounds.extend(&model.bounds);
+        match crate::system::live::preview_of(app, model.id) {
+            Some(preview) => bounds.extend(&preview.bounds),
+            None => bounds.extend(&model.bounds),
+        }
     }
-    if !bounds.is_empty() {
-        let (center, r) = bounds.bounding_sphere();
-        app.camera.target = center;
-        app.camera.visible_sphere(app.state.workspace.aspect, r);
+    if bounds.is_empty() {
+        return true;
     }
+    // Kugel um die ganze Box (nicht nur XY), etwas Rand dazu
+    let center = bounds.center();
+    let r = (bounds.max - bounds.min).norm() / 2.0 * 1.04;
+    // freier Bereich mit Abstand zu Karten und Rändern, in normierten Koordinaten
+    let pad = 24.0;
+    let free = crate::interface::cards::free_area(app, viewport).shrink(pad);
+    let free = if free.width() > 40.0 && free.height() > 40.0 { free } else { viewport };
+    let ndc = |p: egui::Pos2| {
+        nalgebra::Vector2::new(
+            (p.x - viewport.left()) / viewport.width() * 2.0 - 1.0,
+            1.0 - (p.y - viewport.top()) / viewport.height() * 2.0,
+        )
+    };
+    let lo = ndc(free.left_bottom());
+    let hi = ndc(free.right_top());
+    let aspect = viewport.width() / viewport.height();
+    let projection = app.config.render.projection;
+    app.camera.fit_sphere(projection, aspect, center, r, [lo, hi])
 }
 
 pub(crate) fn open_tool(app: &mut App, name: &'static str, interface: fn(&mut PopupApp, &mut Ui) -> bool) {

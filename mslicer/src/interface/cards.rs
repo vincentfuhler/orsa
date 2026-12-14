@@ -146,6 +146,25 @@ pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
     }
 }
 
+/// mslicer-ai: Teil der 3D-Ansicht, den weder Objekte- noch Ergebnis-Karte verdecken (für
+/// „Alles anzeigen“). Die Karten gelten über die ganze Höhe als belegt; bleibt zu wenig Platz,
+/// zählt die ganze Ansicht.
+pub(crate) fn free_area(app: &App, viewport: Rect) -> Rect {
+    let ui = &app.config.ui;
+    let room = viewport.width() >= LEFT_WIDTH + RIGHT_WIDTH + 2.0 + 2.0 * MARGIN + GAP;
+    let mut free = viewport;
+    if ui.objects_card && (room || !ui.result_card) {
+        free.min.x = viewport.left() + MARGIN + LEFT_WIDTH + 2.0;
+    }
+    if ui.result_card {
+        free.max.x = viewport.right() - MARGIN - RIGHT_WIDTH - 2.0;
+    }
+    if free.width() < viewport.width() * 0.3 || free.width() < 120.0 {
+        return viewport;
+    }
+    free
+}
+
 // ---------------------------------------------------------------- Bausteine für die Chat-Leiste
 
 /// Name des Reiters wie im Menüband.

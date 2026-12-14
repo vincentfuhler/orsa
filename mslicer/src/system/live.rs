@@ -48,6 +48,21 @@
 //! die übrigen Objekte (Stützen, Marker) werden mitverschoben. Passt das Netz nicht (andere
 //! Dreieckszahl/Maße, Skalierung geändert), erscheint wie bisher eine Kopie.
 //!
+//! Lage-Vorschau: Eine Szene mit `"preview": true` zeigt eine vorgeschlagene Lage nur als
+//! Vorschau (gelb getönt, „Vorschau“, Leiste mit „Übernehmen“/„Verwerfen“). Ein Original
+//! (`replaces`) bleibt dabei unverändert und wird nur in der Vorschau-Lage (auf der Platte)
+//! gezeichnet; die übrigen Szenen-Objekte ersetzen die bisherigen wie sonst auch. „Übernehmen“
+//! (Knopf, `tip`-Aktion `"apply_preview"` oder Befehl `{"cmd":"apply_preview"}`) dreht das Original
+//! mit Verlaufseintrag (⌘Z) in diese Lage; „Verwerfen“ (`"discard_preview"`) stellt die Szene vor
+//! der Vorschau wieder her. Beide Befehle antworten `ok <json>` (`{"applied":true,
+//! "rotation_deg":[…]}`, bereits übernommen: zusätzlich `"already":true`; `{"discarded":true}`),
+//! ohne offene Vorschau `err …`.
+//!
+//! Markierungen: Szenen-Objekte mit `"role":"marker"` (z. B. Inseln ohne Halt) sind Hinweise,
+//! keine Druckobjekte – sie stehen nicht in der Objektliste, werden nicht gesliced und erscheinen
+//! als kleine Punkte (Ansicht › Darstellung › Markierungen). `"points":[[x,y,z],…]` gibt die
+//! Punkte an; ohne Angabe gilt die Mitte jedes zusammenhängenden Teils des Netzes.
+//!
 //! Absender und Schreibsperre: Clients senden zuerst `{"cmd":"hello","client":"<kennung>","pid":N}`
 //! (ohne hello heißt der Client „unbekannt“). Mehrere Verbindungen sind möglich, aber nur der
 //! Besitzer darf schreiben (`scene`, `sliced`, `clear`, `card`, `tip`); die erste Verbindung wird
@@ -79,7 +94,7 @@ use common::{
 };
 use egui::Context;
 use mesh_format::{Format, load_mesh};
-use nalgebra::{Rotation3, Vector2, Vector3};
+use nalgebra::{Matrix4, Rotation3, Vector2, Vector3};
 use serde::Deserialize;
 use slicer::geometry::{bounds::Bounds3D, mesh::Mesh};
 use tracing::{info, warn};
@@ -126,7 +141,13 @@ enum Command {
         /// Anzahl Stützen des Assistenten.
         #[serde(default)]
         supports: Option<usize>,
+        /// Nur Vorschau einer vorgeschlagenen Lage (Original unverändert bis „Übernehmen“)
+        #[serde(default)]
+        preview: bool,
     },
+    /// Lage-Vorschau übernehmen bzw. verwerfen (Antwort `ok <json>`)
+    ApplyPreview,
+    DiscardPreview,
     Status {
         text: String,
         #[serde(default)]
@@ -276,6 +297,9 @@ struct SceneModel {
     /// Modell-ID aus `export_model`: dieses Objekt ist das (gedrehte) Original
     #[serde(default)]
     replaces: Option<u32>,
+    /// Markierungspunkte (Rolle `marker`), Plattform-Koordinaten
+    #[serde(default)]
+    points: Option<Vec<[f32; 3]>>,
 }
 
 /// Ein Objekt einer Szene des Assistenten (Netz in Plattform-Koordinaten).
@@ -286,6 +310,7 @@ struct SceneObject {
     color: Option<[f32; 3]>,
     role: LiveRole,
     replaces: Option<u32>,
+    points: Option<Vec<Vector3<f32>>>,
 }
 
 /// Lage eines Modells (Position, Drehung in Bogenmaß, Skalierung), z. B. beim Export.
@@ -309,7 +334,9 @@ pub enum LiveRole {
     Model,
     /// Stützen + Raft zum Modell
     Supports,
-    /// alles andere (z. B. Insel-Marker) oder ohne Angabe
+    /// Hinweis-Markierung (z. B. Inseln ohne Halt): kein Objekt, nur Punkte in der Ansicht
+    Marker,
+    /// alles andere oder ohne Angabe
     Other,
 }
 
@@ -318,6 +345,7 @@ impl LiveRole {
         match role {
             Some("model") => LiveRole::Model,
             Some("supports") => LiveRole::Supports,
+            Some("marker") => LiveRole::Marker,
             _ => LiveRole::Other,
         }
     }
@@ -345,6 +373,7 @@ enum Message {
         models: Vec<SceneObject>,
         rotation_deg: Option<[f32; 3]>,
         supports: Option<usize>,
+        preview: bool,
         from: String,
     },
     /// Protokolleintrag (Statuszeile eines Clients oder Ereignis des Live-Kanals)
@@ -481,6 +510,35 @@ pub struct Live {
     linked: Option<ModelId>,
     /// vom Assistenten schon platzierte Modelle (folgen dann jeder Szene, auch ohne Stützen)
     placed: HashSet<ModelId>,
+    /// offene Lage-Vorschau
+    preview: Option<OrientPreview>,
+    /// Drehung der zuletzt übernommenen Vorschau (Antwort auf ein spätes `apply_preview`)
+    applied: Option<[f32; 3]>,
+    /// Chat-Eintrag des Vorschlags mit „Übernehmen“ (Antwort wird beim Auflösen gesetzt)
+    preview_tip: Option<usize>,
+    /// Markierungen der aktuellen Szene
+    markers: Vec<MarkerGroup>,
+}
+
+/// Lage-Vorschau des Assistenten: wie Modell `model` gezeichnet wird, solange sie offen ist.
+#[derive(Clone, Debug)]
+pub struct OrientPreview {
+    pub model: ModelId,
+    /// Vorschau-Lage eines eigenen Modells (Position, Drehung); `None`: Kopie des Assistenten,
+    /// die schon so liegt
+    placement: Option<(Vector3<f32>, Vector3<f32>)>,
+    /// Zeichen-Transformation an Stelle der eigenen (nur eigene Modelle)
+    pub transform: Option<Matrix4<f32>>,
+    /// Bounds in der Vorschau-Lage
+    pub bounds: Bounds3D,
+    pub rotation_deg: Option<[f32; 3]>,
+}
+
+/// Markierungen eines Szenen-Objekts (Name als Hinweis beim Überfahren).
+#[derive(Clone, Debug)]
+pub struct MarkerGroup {
+    pub name: String,
+    pub points: Vec<Vector3<f32>>,
 }
 
 /// Der Live-Kanal ließ sich nicht starten.
@@ -574,7 +632,21 @@ impl Live {
             exports: HashMap::new(),
             linked: None,
             placed: HashSet::new(),
+            preview: None,
+            applied: None,
+            preview_tip: None,
+            markers: Vec::new(),
         })
+    }
+
+    /// Offene Lage-Vorschau des Assistenten.
+    pub fn preview(&self) -> Option<&OrientPreview> {
+        self.preview.as_ref()
+    }
+
+    /// Markierungen der aktuellen Szene (z. B. Inseln ohne Halt).
+    pub fn markers(&self) -> &[MarkerGroup] {
+        &self.markers
     }
 
     /// Mindestens ein Client verbunden.
@@ -631,9 +703,11 @@ impl Live {
     /// Angaben des Assistenten zu einem Live-Objekt (`None` für eigene Modelle des Nutzers).
     pub fn model_info(&self, id: ModelId) -> Option<LiveModelInfo> {
         if self.linked == Some(id) {
+            // offene Vorschau: das Original ist (noch) nicht gedreht
+            let previewing = self.preview.as_ref().is_some_and(|p| p.model == id);
             return Some(LiveModelInfo {
                 role: LiveRole::Model,
-                rotation_deg: self.rotation_deg,
+                rotation_deg: if previewing { None } else { self.rotation_deg },
                 supports: self.supports,
                 owner: None,
                 linked: true,
@@ -798,6 +872,8 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
             name: name.clone(),
         }),
         Command::VisibleFaces { ref name } => Some(Query::VisibleFaces { name: name.clone() }),
+        Command::ApplyPreview => Some(Query::ApplyPreview),
+        Command::DiscardPreview => Some(Query::DiscardPreview),
         _ => None,
     };
     if let Some(query) = query {
@@ -810,13 +886,16 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         | Command::ListResins
         | Command::SelectResin { .. }
         | Command::PickVisibleFaces { .. }
-        | Command::VisibleFaces { .. } => unreachable!("oben beantwortet"),
+        | Command::VisibleFaces { .. }
+        | Command::ApplyPreview
+        | Command::DiscardPreview => unreachable!("oben beantwortet"),
         Command::Scene {
             title,
             platform,
             models,
             rotation_deg,
             supports,
+            preview,
         } => {
             // Meshes im Listener-Thread laden, damit die UI nicht stockt
             let mut loaded = Vec::new();
@@ -831,6 +910,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
                     color: m.color,
                     role: LiveRole::parse(m.role.as_deref()),
                     replaces: m.replaces,
+                    points: m.points.map(|p| p.into_iter().map(Vector3::from).collect()),
                 });
             }
             Message::Scene {
@@ -839,6 +919,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
                 models: loaded,
                 rotation_deg,
                 supports,
+                preview,
                 from,
             }
         }
@@ -883,6 +964,8 @@ struct SceneData {
     models: Vec<SceneObject>,
     rotation_deg: Option<[f32; 3]>,
     supports: Option<usize>,
+    /// nur Vorschau einer Lage (bis „Übernehmen“)
+    preview: bool,
 }
 
 /// Aktuelle Szene und die vorige samt ihren Karten (ein Schritt zurück).
@@ -920,7 +1003,12 @@ pub fn process(app: &mut App, _ctx: &Context) {
             Message::Tip(tab, tip) => {
                 if !(tip.title.is_empty() && tip.text.is_empty()) {
                     let Tip { title, kind, text, options, actions } = tip;
+                    let resolves_preview = actions.iter().flatten().any(|a| matches!(a, TipAction::ApplyPreview | TipAction::DiscardPreview));
                     app.assistant_chat.push_tip(&tab, &title, &kind, &text, options, actions);
+                    if resolves_preview {
+                        let index = app.assistant_chat.entries().len().saturating_sub(1);
+                        app.live.as_mut().unwrap().preview_tip = Some(index);
+                    }
                     // eine Rückfrage braucht eine Antwort: eingeklappte Leiste aufklappen
                     app.config.ui.assistant_collapsed = false;
                 }
@@ -962,16 +1050,21 @@ pub fn process(app: &mut App, _ctx: &Context) {
                 models,
                 rotation_deg,
                 supports,
+                preview,
                 from,
             } => {
-                let count = models.len();
-                let scene = SceneData { title, platform, models, rotation_deg, supports };
+                let count = models.iter().filter(|o| o.role != LiveRole::Marker).count();
+                let scene = SceneData { title, platform, models, rotation_deg, supports, preview };
                 remember_current(app.live.as_mut().unwrap());
                 apply_scene(app, scene);
-                let text = format!("{} {from} ({count} {})", tr!("Scene updated by"), tr!("objects"));
-                app.assistant_chat.push_system(match is_chat(&from) {
-                    true => format!("{} ({count} {})", tr!("Scene updated"), tr!("objects")),
-                    false => text.clone(),
+                let text = match preview {
+                    true => format!("{} {from}", tr!("Placement preview by")),
+                    false => format!("{} {from} ({count} {})", tr!("Scene updated by"), tr!("objects")),
+                };
+                app.assistant_chat.push_system(match (is_chat(&from), preview) {
+                    (true, true) => tr!("Placement preview – apply or discard").to_owned(),
+                    (true, false) => format!("{} ({count} {})", tr!("Scene updated"), tr!("objects")),
+                    (false, _) => text.clone(),
                 });
                 app.live.as_mut().unwrap().push_log(text);
             }
@@ -1006,8 +1099,12 @@ fn from_own_chat(clients: &Mutex<Clients>, text: &str) -> bool {
 }
 
 /// Merkt die aktuelle Szene samt Karten als vorige (vor einer neuen Szene oder dem Leeren).
+/// Eine noch offene Lage-Vorschau wird nicht gemerkt („Verwerfen“ bzw. „Vorige Szene“ führen
+/// zur Szene davor).
 fn remember_current(live: &mut Live) {
-    if let Some(current) = live.memory.current.take() {
+    if let Some(current) = live.memory.current.take()
+        && !(current.preview && live.preview.is_some())
+    {
         live.memory.previous = Some((Some(current), live.cards.clone()));
     }
 }
@@ -1141,7 +1238,7 @@ fn place_linked(
 /// gedreht/verschoben ([`place_linked`]), die übrigen Objekte folgen ihm.
 fn apply_scene(app: &mut App, scene: SceneData) {
     app.live.as_mut().unwrap().memory.current = Some(scene.clone());
-    let SceneData { title, platform, models, rotation_deg, supports } = scene;
+    let SceneData { title, platform, models, rotation_deg, supports, preview } = scene;
     if let Some(p) = platform {
         let cfg = &mut app.project.slice_config;
         cfg.platform_resolution = Vector2::new(p.resolution_px[0], p.resolution_px[1]);
@@ -1156,6 +1253,7 @@ fn apply_scene(app: &mut App, scene: SceneData) {
     // eigenes Modell an Stelle einer Kopie?
     let has_supports = models.iter().any(|o| o.role == LiveRole::Supports);
     let mut linked: Option<(ModelId, Linked)> = None;
+    let mut orient_preview: Option<OrientPreview> = None;
     for obj in models.iter().filter(|o| o.role == LiveRole::Model) {
         let Some(id) = obj.replaces.map(ModelId::from_raw) else { continue };
         let live = app.live.as_ref().unwrap();
@@ -1163,6 +1261,22 @@ fn apply_scene(app: &mut App, scene: SceneData) {
             continue;
         };
         let Some(model) = app.project.models.iter_mut().find(|m| m.id == id) else { continue };
+        if preview {
+            // Vorschau: Lage an einer Kopie bestimmen (auf der Platte), das Original bleibt
+            let mut ghost = Model::from_mesh(model.mesh.clone());
+            if let Some(result) = place_linked(&mut ghost, base, &obj.mesh, rotation_deg, false, true, &platform_size) {
+                orient_preview = Some(OrientPreview {
+                    model: id,
+                    placement: Some((ghost.mesh.position(), ghost.mesh.rotation())),
+                    transform: Some(*ghost.mesh.transformation_matrix()),
+                    bounds: ghost.bounds.clone(),
+                    rotation_deg,
+                });
+                linked = Some((id, result));
+                break;
+            }
+            continue;
+        }
         if let Some(result) = place_linked(model, base, &obj.mesh, rotation_deg, has_supports, placed, &platform_size) {
             if let Some((pos, rot)) = result.before {
                 app.history.track_model(id, ModelAction::Transform(pos, rot));
@@ -1175,13 +1289,20 @@ fn apply_scene(app: &mut App, scene: SceneData) {
 
     let mut ids = Vec::new();
     let mut roles = Vec::new();
+    let mut markers = Vec::new();
     for obj in models {
-        let SceneObject { name, mut mesh, color, role, .. } = obj;
+        let SceneObject { name, mut mesh, color, role, points, .. } = obj;
         let shift = match &linked {
             Some(_) if role == LiveRole::Model => continue, // das Original steht schon da
             Some((_, l)) => l.shift,
             None => Vector3::zeros(),
         };
+        if role == LiveRole::Marker {
+            // Hinweis, kein Objekt: nur die Punkte merken
+            let points = points.unwrap_or_else(|| marker_points(&mesh));
+            markers.push(MarkerGroup { name, points: points.into_iter().map(|p| p + shift).collect() });
+            continue;
+        }
         if shift != Vector3::zeros() {
             mesh.set_position(mesh.position() + shift);
         }
@@ -1202,9 +1323,24 @@ fn apply_scene(app: &mut App, scene: SceneData) {
         app.state.selected.clear();
         app.state.selected.model_clicked(id, false);
     }
+    // Vorschau ohne eigenes Original: die Kopie des Assistenten ist die Vorschau
+    if preview && orient_preview.is_none()
+        && let Some(i) = roles.iter().position(|r| *r == LiveRole::Model)
+        && let Some(model) = app.project.models.iter().find(|m| m.id == ids[i])
+    {
+        orient_preview = Some(OrientPreview {
+            model: model.id,
+            placement: None,
+            transform: None,
+            bounds: model.bounds.clone(),
+            rotation_deg,
+        });
+    }
     let live = app.live.as_mut().unwrap();
     live.models = ids;
     live.roles = roles;
+    live.markers = markers;
+    live.preview = orient_preview;
     live.linked = linked.as_ref().map(|(id, _)| *id);
     let view_all = match &linked {
         Some((_, l)) => l.rotated,
@@ -1242,7 +1378,126 @@ fn remove_live_models(app: &mut App) {
     live.linked = None;
     live.rotation_deg = None;
     live.supports = None;
+    live.markers.clear();
+    live.preview = None;
     app.project.models.retain(|m| !ids.contains(&m.id));
+}
+
+/// Offene Lage-Vorschau für Modell `id` (zum Zeichnen und für „Alles anzeigen“).
+pub fn preview_of(app: &App, id: ModelId) -> Option<&OrientPreview> {
+    app.live.as_ref()?.preview.as_ref().filter(|p| p.model == id)
+}
+
+/// „Übernehmen“: dreht das Original in die Vorschau-Lage (Verlaufseintrag, ⌘Z) bzw. behält die
+/// Kopie des Assistenten. Ohne offene Vorschau: `already`, falls eben übernommen, sonst Fehler.
+pub fn apply_preview(app: &mut App) -> Result<serde_json::Value, String> {
+    let live = app.live.as_mut().ok_or_else(|| tr!("Live link is not running").to_owned())?;
+    let Some(preview) = live.preview.take() else {
+        return match live.applied {
+            Some(r) => Ok(serde_json::json!({"applied": true, "already": true, "rotation_deg": r})),
+            None => Err(tr!("No placement preview open").to_owned()),
+        };
+    };
+    let platform = app.project.slice_config.platform_size;
+    let mut name = String::new();
+    if let Some(model) = app.project.models.iter_mut().find(|m| m.id == preview.model) {
+        name = model.name.clone();
+        if let Some((position, rotation)) = preview.placement {
+            let old = (model.mesh.position(), model.mesh.rotation());
+            model.set_rotation(&platform, rotation);
+            model.set_position(&platform, position);
+            app.history.track_model(preview.model, ModelAction::Transform(old.0, old.1));
+            live.placed.insert(preview.model);
+        }
+    } else if preview.placement.is_some() {
+        return Err(tr!("The model is no longer in the scene").to_owned());
+    }
+    if let Some(current) = live.memory.current.as_mut() {
+        current.preview = false;
+    }
+    let rotation = preview.rotation_deg.unwrap_or_default();
+    live.applied = Some(rotation);
+    let tip = live.preview_tip.take();
+    let text = tr!("Placement applied");
+    live.push_log_level(text, LogLevel::Ok);
+    resolve_tip(app, tip, tr!("Apply"));
+    app.assistant_chat.push_system(text);
+    Ok(serde_json::json!({"applied": true, "rotation_deg": rotation, "model": name}))
+}
+
+/// „Verwerfen“: Vorschau schließen und die Szene davor wiederherstellen (Original unverändert).
+pub fn discard_preview(app: &mut App) -> Result<serde_json::Value, String> {
+    let live = app.live.as_mut().ok_or_else(|| tr!("Live link is not running").to_owned())?;
+    if live.preview.take().is_none() {
+        return Err(tr!("No placement preview open").to_owned());
+    }
+    live.memory.current = None;
+    let tip = live.preview_tip.take();
+    match live.memory.previous.take() {
+        Some((scene, cards)) => {
+            live.cards = cards;
+            match scene {
+                Some(scene) => apply_scene(app, scene),
+                None => remove_live_models(app),
+            }
+        }
+        None => remove_live_models(app),
+    }
+    app.state.pending_view_all = true;
+    let text = tr!("Placement preview discarded");
+    app.live.as_mut().unwrap().push_log(text);
+    resolve_tip(app, tip, tr!("Discard"));
+    app.assistant_chat.push_system(text);
+    Ok(serde_json::json!({"discarded": true}))
+}
+
+/// Antwort am Vorschlag `index` setzen, falls er noch offen ist (Klick in der Leiste statt im Chat).
+fn resolve_tip(app: &mut App, index: Option<usize>, answer: &str) {
+    use crate::system::assistant_chat::ChatEntry;
+    if let Some(i) = index
+        && let Some(ChatEntry::Tip { answer: None, .. }) = app.assistant_chat.entries().get(i)
+    {
+        app.assistant_chat.set_tip_answer(i, Some(answer.to_owned()));
+    }
+}
+
+/// Mitte jedes zusammenhängenden Teils eines Netzes (Plattform-Koordinaten). Ecken an gleicher
+/// Stelle gelten als verbunden (STL speichert jede Ecke je Dreieck einzeln).
+fn marker_points(mesh: &Mesh) -> Vec<Vector3<f32>> {
+    let transform = mesh.transformation_matrix();
+    let verts: Vec<Vector3<f32>> = mesh.vertices().iter().map(|v| (transform * v.push(1.0)).xyz()).collect();
+    // gleiche Lage (auf 1 µm) → gleicher Vertreter
+    let mut first = HashMap::new();
+    let key = |v: &Vector3<f32>| v.map(|x| (x * 1000.0).round() as i64);
+    let rep: Vec<usize> = (0..verts.len()).map(|i| *first.entry(key(&verts[i])).or_insert(i)).collect();
+    let mut parent: Vec<usize> = (0..verts.len()).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for face in mesh.faces() {
+        let a = find(&mut parent, rep[face[0] as usize]);
+        for &v in &face[1..] {
+            let b = find(&mut parent, rep[v as usize]);
+            parent[b] = a;
+        }
+    }
+    let mut groups: HashMap<usize, Bounds3D> = HashMap::new();
+    let mut order = Vec::new();
+    for face in mesh.faces() {
+        let root = find(&mut parent, rep[face[0] as usize]);
+        let b = groups.entry(root).or_insert_with(|| {
+            order.push(root);
+            Bounds3D::empty()
+        });
+        for &v in face {
+            b.expand_point(&verts[v as usize]);
+        }
+    }
+    order.iter().map(|r| groups[r].center()).collect()
 }
 
 #[cfg(test)]
@@ -1376,6 +1631,11 @@ mod tests {
                                 seen.push(format!("faces {name:?}"));
                                 Ok(Reply::Json(serde_json::json!({"regions": [{"faces": [4, 5], "side": "vorne"}]})))
                             }
+                            Query::ApplyPreview => {
+                                seen.push("apply_preview".to_owned());
+                                Ok(Reply::Json(serde_json::json!({"applied": true, "rotation_deg": [90, 0, 0]})))
+                            }
+                            Query::DiscardPreview => Err("Keine Lage-Vorschau offen".to_owned()),
                         };
                         reply.send(r).unwrap();
                     }
@@ -1408,6 +1668,11 @@ mod tests {
         let faces = handle(r#"{"cmd":"visible_faces","name":"Hook"}"#, &tx, &clients, &mut b).unwrap().unwrap();
         let v: serde_json::Value = serde_json::from_str(&faces).unwrap();
         assert_eq!(v["regions"][0]["faces"], serde_json::json!([4, 5]));
+        // Lage-Vorschau: nur der Besitzer; Antwort als JSON bzw. Fehler
+        assert!(handle(r#"{"cmd":"apply_preview"}"#, &tx, &clients, &mut b).is_err());
+        let applied = handle(r#"{"cmd":"apply_preview"}"#, &tx, &clients, &mut a).unwrap().unwrap();
+        assert!(applied.contains("\"applied\":true"), "{applied}");
+        assert!(handle(r#"{"cmd":"discard_preview"}"#, &tx, &clients, &mut a).is_err());
         drop(tx);
         let seen = ui.join().unwrap();
         assert_eq!(seen[0], "list_models");
@@ -1419,6 +1684,7 @@ mod tests {
         );
         assert_eq!(seen[4], r#"pick Some("Welche Seiten sollen schön werden?") None"#);
         assert_eq!(seen[5], r#"faces Some("Hook")"#);
+        assert_eq!(seen[6], "apply_preview");
     }
 
     fn cube_mesh(size: f32) -> Mesh {
@@ -1433,6 +1699,49 @@ mod tests {
             [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
         ];
         Mesh::new(verts, faces)
+    }
+
+    /// Markierungen ohne `points`: Mitte je zusammenhängendem Teil, auch bei STL-Dreieckssuppe
+    /// (jede Ecke einzeln gespeichert).
+    #[test]
+    fn marker_points_per_part() {
+        let soup = |m: &Mesh, offset: Vector3<f32>| -> (Vec<Vector3<f32>>, Vec<[u32; 3]>) {
+            let mut verts = Vec::new();
+            let mut faces = Vec::new();
+            for f in m.faces() {
+                let n = verts.len() as u32;
+                verts.extend(f.iter().map(|&i| m.vertices()[i as usize] + offset));
+                faces.push([n, n + 1, n + 2]);
+            }
+            (verts, faces)
+        };
+        let cube = cube_mesh(1.0);
+        let (mut verts, mut faces) = soup(&cube, Vector3::zeros());
+        let (v2, f2) = soup(&cube, Vector3::new(10.0, 0.0, 5.0));
+        let n = verts.len() as u32;
+        verts.extend(v2);
+        faces.extend(f2.into_iter().map(|f| f.map(|i| i + n)));
+        let points = marker_points(&Mesh::new(verts, faces));
+        assert_eq!(points.len(), 2, "{points:?}");
+        assert!((points[0] - Vector3::new(1.0, 0.5, 1.5)).norm() < 1e-4, "{points:?}");
+        assert!((points[1] - Vector3::new(11.0, 0.5, 6.5)).norm() < 1e-4, "{points:?}");
+    }
+
+    /// Szene mit Vorschau und Markierungen: `preview`, Rolle `marker` und `points` kommen an.
+    #[test]
+    fn scene_preview_and_marker_parse() {
+        let cmd: Command = serde_json::from_str(
+            r#"{"cmd":"scene","preview":true,"models":[{"name":"M","path":"/x.stl","role":"model","replaces":3},
+            {"name":"Inseln","path":"/y.stl","role":"marker","points":[[1,2,3]]}]}"#,
+        )
+        .unwrap();
+        let Command::Scene { preview, models, .. } = cmd else { panic!() };
+        assert!(preview);
+        assert_eq!(LiveRole::parse(models[1].role.as_deref()), LiveRole::Marker);
+        assert_eq!(models[1].points.as_deref(), Some(&[[1.0, 2.0, 3.0]][..]));
+        // ältere Clients ohne `preview`
+        let cmd: Command = serde_json::from_str(r#"{"cmd":"scene","models":[]}"#).unwrap();
+        assert!(matches!(cmd, Command::Scene { preview: false, .. }));
     }
 
     /// Szene des Assistenten mit `replaces`: das Original wird gedreht (R = Rz·Ry·Rx relativ zur

@@ -55,6 +55,9 @@ pub enum Query {
     PickVisibleFaces { question: Option<String>, name: Option<String> },
     /// gespeicherte Sichtflächen eines Modells
     VisibleFaces { name: Option<String> },
+    /// Lage-Vorschau übernehmen bzw. verwerfen ([`super::live::apply_preview`])
+    ApplyPreview,
+    DiscardPreview,
 }
 
 /// Antwort der UI. Das Schreiben der STL übernimmt der Listener-Thread ([`finish`]).
@@ -73,6 +76,10 @@ pub enum TipAction {
     /// Sichtflächen in der 3D-Ansicht wählen (Modell-ID, sonst das gewählte Modell); die
     /// Antwort an Claude kommt mit „Fertig“
     PickVisibleFaces(Option<u32>),
+    /// Lage-Vorschau übernehmen (`"action":"apply_preview"`)
+    ApplyPreview,
+    /// Lage-Vorschau verwerfen (`"action":"discard_preview"`)
+    DiscardPreview,
 }
 
 static CTX: OnceLock<Context> = OnceLock::new();
@@ -384,6 +391,8 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
             ask_visible_faces(app, question.as_deref(), name.as_deref()).map(Reply::Json)
         }
         Query::VisibleFaces { name } => visible_faces(app, name.as_deref()).map(Reply::Json),
+        Query::ApplyPreview => super::live::apply_preview(app).map(Reply::Json),
+        Query::DiscardPreview => super::live::discard_preview(app).map(Reply::Json),
         Query::SelectResin { name } => {
             let (stem, resin) = select_resin(app, &name)?;
             let text = format!("{} {}", tr!("Resin selected:"), resin.name);
@@ -411,6 +420,17 @@ pub fn run_action(app: &mut App, action: TipAction) {
         },
         TipAction::PickVisibleFaces(model) => {
             crate::interface::face_pick::start(app, model.map(ModelId::from_raw), None);
+        }
+        // Fehler (keine Vorschau mehr offen) nur ins Protokoll – die Antwort ging schon an Claude
+        TipAction::ApplyPreview => {
+            if let Err(err) = super::live::apply_preview(app) {
+                tracing::warn!("Vorschau übernehmen: {err}");
+            }
+        }
+        TipAction::DiscardPreview => {
+            if let Err(err) = super::live::discard_preview(app) {
+                tracing::warn!("Vorschau verwerfen: {err}");
+            }
         }
     }
 }
@@ -532,5 +552,9 @@ mod tests {
     fn tip_action_json() {
         let a: TipAction = serde_json::from_str(r#"{"select_resin":"elegoo-grau"}"#).unwrap();
         assert_eq!(a, TipAction::SelectResin("elegoo-grau".into()));
+        let a: TipAction = serde_json::from_str(r#""apply_preview""#).unwrap();
+        assert_eq!(a, TipAction::ApplyPreview);
+        let a: TipAction = serde_json::from_str(r#""discard_preview""#).unwrap();
+        assert_eq!(a, TipAction::DiscardPreview);
     }
 }

@@ -362,15 +362,21 @@ impl BaseResources {
             .unwrap_or(f32::from_bits(u32::MAX));
 
         self.write_uniforms(gcx, app, &pass.group_layout, |app, gcx, model_id| {
+            // mslicer-ai: Lage-Vorschau des Assistenten – in der Vorschau-Lage, gelb getönt
+            let preview = crate::system::live::preview_of(app, model_id).map(|p| p.transform);
             let model = app.project.model(model_id).unwrap();
             model.get_buffers(&gcx.device);
 
-            let model_transform = *model.mesh.transformation_matrix();
+            let model_transform = preview.flatten().unwrap_or(*model.mesh.transformation_matrix());
+            let mut model_color: Vector3<f32> = model.color.to_srgb().into();
+            if preview.is_some() {
+                model_color = model_color * 0.3 + Vector3::new(0.95, 0.74, 0.25) * 0.7;
+            }
             let base = Uniforms {
                 transform: view_projection * model_transform,
                 model_transform,
                 build_volume,
-                model_color: model.color.to_srgb().into(),
+                model_color,
                 render_style,
                 overhang_angle,
                 id: model.id.raw(),

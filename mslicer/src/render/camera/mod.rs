@@ -128,6 +128,56 @@ impl Camera {
         let base_size = aspect.min(1.0) * (self.fov / 2.0).sin();
         self.distance = r / base_size;
     }
+
+    /// mslicer-ai: „Alles anzeigen“ in einen Teil der Ansicht. Die Kugel (`center`, `r`) soll
+    /// vollständig im Rechteck `free` liegen (normierte Bildschirmkoordinaten, -1..1, y nach
+    /// oben); dazu werden Abstand und Zielpunkt gesetzt (Ziel seitlich versetzt, damit die
+    /// Kugel in der Mitte des freien Bereichs erscheint). Ungültige Eingaben (Seitenverhältnis
+    /// 0/NaN, leerer Bereich) ändern nichts und liefern `false`.
+    pub fn fit_sphere(
+        &mut self,
+        projection: Projection,
+        aspect: f32,
+        center: Vector3<f32>,
+        r: f32,
+        free: [Vector2<f32>; 2],
+    ) -> bool {
+        let [lo, hi] = free;
+        let half = (hi - lo) / 2.0;
+        let mid = (hi + lo) / 2.0;
+        let valid = |x: f32| x.is_finite() && x > 0.0;
+        if !(valid(aspect) && valid(half.x) && valid(half.y) && r.is_finite() && center.iter().all(|x| x.is_finite())) {
+            return false;
+        }
+        let r = r.max(1.0);
+        let half_fov = self.fov / 2.0;
+        // Halbe Ausdehnung des sichtbaren Bereichs in Höhe/Breite je Abstand 1
+        let (distance, unit) = match projection {
+            Projection::Perspective => {
+                let t = half_fov.tan();
+                // kleinster Öffnungswinkel des freien Bereichs (Tangens)
+                let tan = (half.y * t).min(half.x * aspect * t);
+                (r * (1.0 + tan * tan).sqrt() / tan, t)
+            }
+            Projection::Orthographic => {
+                let s = half_fov.sin();
+                (r / (s * half.y.min(half.x * aspect)), s)
+            }
+        };
+        if !valid(distance) {
+            return false;
+        }
+        let forward = -self.position(1.0).normalize();
+        let right = forward.cross(&self.up()).normalize();
+        let up = right.cross(&forward).normalize();
+        let offset = right * (mid.x * aspect * unit * distance) + up * (mid.y * unit * distance);
+        if !offset.iter().all(|x| x.is_finite()) {
+            return false;
+        }
+        self.distance = distance;
+        self.target = center - offset;
+        true
+    }
 }
 
 impl Projection {
@@ -149,5 +199,44 @@ impl Default for Camera {
             distance: 150.0,
             fov: FRAC_PI_2,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// „Alles anzeigen“: Kugel landet mittig im freien Bereich und ragt nicht hinaus; ungültige
+    /// Seitenverhältnisse (erster Frame) ändern nichts.
+    #[test]
+    fn fit_sphere_into_free_area() {
+        let center = Vector3::new(10.0, -5.0, 20.0);
+        let r = 30.0;
+        // frei: rechts von der Objekte-Karte, links von der Ergebnis-Karte, ganze Höhe
+        let free = [Vector2::new(-0.5, -0.9), Vector2::new(0.4, 0.9)];
+        for projection in Projection::ALL {
+            let aspect = 16.0 / 9.0;
+            let mut camera = Camera::default();
+            assert!(camera.fit_sphere(projection, aspect, center, r, free));
+            let vp = camera.view_projection_matrix(projection, aspect);
+            let ndc = |p: Vector3<f32>| {
+                let c = vp * p.push(1.0);
+                c.xy() / c.w
+            };
+            let mid = ndc(center);
+            assert!((mid - Vector2::new(-0.05, 0.0)).norm() < 0.02, "{} {mid:?}", projection.name());
+            for d in [Vector3::x(), Vector3::y(), Vector3::z()] {
+                for s in [-1.0, 1.0] {
+                    let p = ndc(center + d * r * s);
+                    assert!(p.x >= -0.5 - 1e-3 && p.x <= 0.4 + 1e-3, "{} {p:?}", projection.name());
+                    assert!(p.y >= -0.9 - 1e-3 && p.y <= 0.9 + 1e-3, "{} {p:?}", projection.name());
+                }
+            }
+        }
+        let mut camera = Camera::default();
+        for aspect in [0.0, f32::NAN, f32::INFINITY] {
+            assert!(!camera.fit_sphere(Projection::Perspective, aspect, center, r, free));
+        }
+        assert_eq!(camera.distance, Camera::default().distance);
     }
 }

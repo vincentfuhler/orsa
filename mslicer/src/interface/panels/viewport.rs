@@ -28,6 +28,14 @@ const TOGGLE_HOVER_TIP: &str = "Toggle hover overlay.\nShift click to toggle det
 pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
 
+    // mslicer-ai: „Alles anzeigen“ erst mit gültiger Größe der Ansicht (im ersten Frame ist die
+    // gemerkte Größe noch 0 – das ergab unendlichen Abstand und eine leere Szene)
+    if app.state.pending_view_all && crate::interface::ribbon::fit_view(app, rect) {
+        app.state.pending_view_all = false;
+    }
+    if !app.camera.distance.is_finite() || !app.camera.target.iter().all(|x| x.is_finite()) {
+        app.camera = Default::default();
+    }
     let aspect = rect.width() / rect.height();
     let px = ui.input(|i| i.pointer.latest_pos()).unwrap_or_default();
     let uv = (px - rect.min) / rect.size();
@@ -126,6 +134,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let size = (Vector2::new(rect.width(), rect.height()) * scale_factor).map(|x| x.round() as u32);
     let callback = app.get_workspace_render_callback(size);
     painter.add(Callback::new_paint_callback(rect, callback));
+    crate::interface::scene_hints::markers(app, painter, rect, &vp, response.hover_pos());
 
     paint_area_selection(painter, app, &rect, px);
     let gizmo = app.config.render.basis_size;
@@ -136,6 +145,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
         tool_keys_and_hint(app, ui, &rect);
     }
     crate::interface::cards::ui(app, ctx, rect, true);
+    crate::interface::scene_hints::orient_preview(app, ctx, ui, rect, &vp);
 
     // Can't just use `response.contains_pointer()` since the hover overlay can
     // take focus away from the viewport.

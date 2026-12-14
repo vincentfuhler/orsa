@@ -14,6 +14,7 @@ pub mod keybinds;
 pub mod panels;
 pub mod popup;
 pub mod ribbon;
+pub mod scene_hints;
 pub mod settings;
 pub mod shortcuts;
 pub mod theme;
@@ -22,10 +23,8 @@ pub mod tools;
 pub fn ui(app: &mut App, ctx: &Context) {
     elements::ui(app, ctx);
 
-    // mslicer-ai: nach Import/Projekt laden/neuer Live-Szene alles ins Bild holen
-    if mem::take(&mut app.state.pending_view_all) {
-        ribbon::view_all(app);
-    }
+    // mslicer-ai: „Alles anzeigen“ (nach Import, Projekt laden, neuer Live-Szene) führt die
+    // 3D-Ansicht aus, sobald ihre Größe feststeht (`panels::viewport`)
     if mem::take(&mut app.state.queue_reset_ui) {
         app.panels.reset_ui(&mut app.config.ui);
     }
