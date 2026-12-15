@@ -1976,7 +1976,12 @@ mod tests {
 
         // andere Instanz beendet → „Erneut versuchen“ gelingt
         drop(other);
-        assert!(bind(port).is_ok());
+        // Parallel laufende Tests können den freien Port kurz selbst belegen – daher mehrere Versuche
+        let freed = (0..50).any(|_| bind(port).is_ok() || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            false
+        });
+        assert!(freed, "Port {port} nach dem Freigeben nicht bindbar");
     }
 
     #[test]
