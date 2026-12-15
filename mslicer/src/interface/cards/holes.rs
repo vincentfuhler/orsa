@@ -1,0 +1,326 @@
+//! ORSA: Karten-Teile für Ablauf- und Belüftungslöcher (Bedienkonzept L2, L4, L5).
+//!
+//! - Vorschau-Karte „Löcher“ im Fuß der Ergebnis-Karte (wie die Lage-Vorschau): Liste mit
+//!   Häkchen und „Zeigen“, Vorher/Nachher, „Stützen danach neu erzeugen“, „Bohren“/„Verwerfen“;
+//!   während des Rechnens bzw. Bohrens ein Fortschritt.
+//! - Rückmeldung nach dem Bohren oben in der Ergebnis-Karte: „Harzfalle behoben – …“ kurz mit
+//!   grünem Haken; ein Rest bleibt mit „Loch zu klein?“, „Ø vergrößern“ und „Loch vorschlagen“.
+//! - Objekte-Karte: „Löcher n“ aufklappbar (Ø, Zweck, „Zeigen“).
+//! - Slice-Ergebnis: Ist jedes Loch in den Schichten offen geblieben?
+
+use egui::{Align, Button, Checkbox, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, RichText, Sense, Spinner, Stroke, Ui, vec2};
+
+use super::{App, LEFT_WIDTH, RIGHT_WIDTH, SHOW_WIDTH, Style, Tone, note, row, row_signal};
+use crate::{
+    core::project::holes::{HoleBusy, ZoneFilter},
+    interface::{
+        holes::{self, FIXED_NOTE, hole_color},
+        signal::Signal,
+    },
+};
+
+/// Gibt es etwas für den Fuß der Ergebnis-Karte (offene Vorschau oder laufender Vorschlag)?
+pub(super) fn footer_needed(app: &App) -> bool {
+    holes::active_model(app).is_some_and(|i| {
+        let h = &app.project.models[i].holes;
+        h.preview.is_some() || h.busy == Some(HoleBusy::Suggesting)
+    })
+}
+
+/// Laufzeit einer Hintergrund-Aufgabe in Sekunden („1,2 s“).
+fn elapsed(at: Option<std::time::Instant>) -> String {
+    let s = at.map_or(0.0, |t| t.elapsed().as_secs_f64());
+    format!("{} s", crate::i18n::fixed(s, 1))
+}
+
+/// Zeile mit Drehkreisel und Text (Fortschritt ohne Prozentangabe: das Mesh-Boolean meldet keinen).
+fn progress(ui: &mut Ui, st: &Style, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add(Spinner::new().size(14.0).color(hole_color(st.dark)));
+        ui.add(Label::new(RichText::new(text).size(12.0).color(st.value)).wrap());
+    });
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+}
+
+/// Fuß-Abschnitt „Löcher – Vorschau“ der Ergebnis-Karte.
+pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
+    let Some(i) = holes::active_model(app) else { return };
+    let color = hole_color(st.dark);
+    #[derive(Default)]
+    struct Clicks {
+        toggle: Option<usize>,
+        show: Option<usize>,
+        regenerate: Option<bool>,
+        decision: Option<bool>,
+    }
+    let mut c = Clicks::default();
+    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 }).show(ui, |ui| {
+        ui.set_width(RIGHT_WIDTH - 24.0);
+        Frame::new()
+            .stroke(Stroke::new(1.0_f32, color))
+            .corner_radius(CornerRadius::same(2))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                let inner = RIGHT_WIDTH - 24.0 - 22.0;
+                ui.set_width(inner);
+                ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+                let model = &app.project.models[i];
+                let h = &model.holes;
+                ui.horizontal(|ui| {
+                    ui.add(Label::new(RichText::new(tr!("Holes")).size(12.0).strong().color(st.value)).wrap());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(tr!("Preview")).size(11.0).color(color));
+                    });
+                });
+                let Some(preview) = h.preview.as_ref() else {
+                    // Vorschläge werden gerechnet (noch keine Vorschau)
+                    progress(ui, st, &format!("{} {}", tr!("Suggesting holes …"), elapsed(h.busy_at)));
+                    return;
+                };
+                let drilling = h.busy == Some(HoleBusy::Drilling);
+                let suggesting = h.busy == Some(HoleBusy::Suggesting);
+                // Liste: Häkchen, „1 · Ablauf · Ø 3 mm · unten“, „Zeigen“
+                for (k, hole) in preview.holes.iter().enumerate() {
+                    let mut on = preview.selected.get(k).copied().unwrap_or(true);
+                    let text = holes::hole_line(model, hole, k);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let w = inner - SHOW_WIDTH - 6.0;
+                        ui.allocate_ui(vec2(w, 0.0), |ui| {
+                            ui.set_width(w);
+                            let check = Checkbox::new(&mut on, RichText::new(text).size(12.0).color(st.value));
+                            if ui.add_enabled(!drilling, check).changed() {
+                                c.toggle = Some(k);
+                            }
+                        });
+                        let label = RichText::new(crate::i18n::tr_ctx("risk zone", "Show")).size(11.0).color(st.value);
+                        if (ui.add_sized(vec2(SHOW_WIDTH, 18.0), Button::new(label).corner_radius(CornerRadius::same(2))))
+                            .on_hover_text(tr!("Move the view to this hole"))
+                            .clicked()
+                        {
+                            c.show = Some(k);
+                        }
+                    });
+                }
+                // Vorher/Nachher (auf einer gebohrten Kopie gerechnet)
+                ui.add_space(2.0);
+                let pending = preview.pending();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr!("Before → after")).size(11.0).color(st.weak));
+                    if pending {
+                        ui.add(Spinner::new().size(11.0).color(st.weak));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                    }
+                });
+                let effects = preview.chosen_effects();
+                ui.scope(|ui| {
+                    if pending {
+                        ui.multiply_opacity(0.5);
+                    }
+                    if preview.chosen().is_empty() {
+                        note(ui, st, tr!("No hole ticked."));
+                    } else if effects.is_empty() && !pending {
+                        note(ui, st, tr!("No change to suction cups, resin traps or cavities expected."));
+                    }
+                    for e in &effects {
+                        let signal = if e.fixed() { Signal::Green } else { Signal::Yellow };
+                        row_signal(ui, st, Some(signal), &e.preview_text, "", if e.fixed() { Tone::Normal } else { Tone::Warn });
+                    }
+                });
+                // Stützen danach neu erzeugen (nur mit Stützen; Standard an)
+                if model.supports.active().is_some() {
+                    let mut regen = preview.regenerate_supports;
+                    let text = RichText::new(tr!("Generate supports again afterwards")).size(12.0).color(st.value);
+                    let resp = ui.add_enabled(!drilling, Checkbox::new(&mut regen, text)).on_hover_text(tr!(
+                        "Supports in a hole are always removed. With this, all supports are generated again with the current settings – ⌘Z undoes holes and supports in one step."
+                    ));
+                    if resp.changed() {
+                        c.regenerate = Some(regen);
+                    }
+                }
+                if drilling {
+                    progress(ui, st, &format!("{} {}", tr!("Drilling holes …"), elapsed(h.busy_at)));
+                } else if suggesting {
+                    progress(ui, st, &format!("{} {}", tr!("Suggesting holes …"), elapsed(h.busy_at)));
+                }
+                let can_drill = !preview.chosen().is_empty() && !pending && h.busy.is_none();
+                ui.horizontal(|ui| c.decision = holes::decision_buttons(ui, Some(ui.available_width()), can_drill, !drilling));
+            });
+    });
+    if let Some(k) = c.toggle {
+        holes::toggle(app, i, k);
+    }
+    if let Some(regen) = c.regenerate
+        && let Some(p) = app.project.models[i].holes.preview.as_mut()
+    {
+        p.regenerate_supports = regen;
+    }
+    if let Some(k) = c.show {
+        let model = &app.project.models[i];
+        if let Some(h) = model.holes.preview.as_ref().and_then(|p| p.holes.get(k)).cloned() {
+            holes::show(&mut app.state, &app.project.models[i], &h, true);
+        }
+    }
+    match c.decision {
+        Some(true) => holes::drill(app, i),
+        Some(false) => holes::discard(app, i),
+        None => {}
+    }
+}
+
+/// Rückmeldung nach dem Bohren (L5) bzw. Hinweis zur letzten Loch-Aktion – oben in der
+/// Ergebnis-Karte (Ausrichten, Stützen). `true`, wenn etwas gezeigt wurde.
+pub(super) fn feedback(app: &mut App, ui: &mut Ui, st: &Style) -> bool {
+    let Some(i) = super::focus_model(app) else { return false };
+    let model = &app.project.models[i];
+    let h = &model.holes;
+    let recent = h.drilled_at.is_some_and(|t| t.elapsed() < FIXED_NOTE);
+    let fixed: Vec<String> = h.last_effects.iter().filter(|e| e.fixed() && recent).map(|e| e.result_text.clone()).collect();
+    let rest: Vec<Rest> = (h.last_effects.iter())
+        .filter(|e| !e.fixed())
+        .map(|e| Rest { effect: e.clone(), enlarge: holes::can_enlarge(model, e) })
+        .collect();
+    let note_text = h.note.clone();
+    if fixed.is_empty() && rest.is_empty() && note_text.is_none() {
+        return false;
+    }
+    if let Some(t) = h.drilled_at.filter(|_| recent) {
+        ui.ctx().request_repaint_after(FIXED_NOTE.saturating_sub(t.elapsed()) + std::time::Duration::from_millis(50));
+    }
+    let busy = h.busy.is_some() || h.preview.is_some();
+    let mut enlarge = None;
+    let mut suggest = None;
+    super::block(ui, st, tr!("Holes"), "", Tone::Weak, |ui| {
+        for text in &fixed {
+            let line = format!("{} {text}", egui_phosphor::regular::CHECK);
+            ui.add(Label::new(RichText::new(line).size(12.0).color(st.ok)).wrap());
+        }
+        for (k, r) in rest.iter().enumerate() {
+            row_signal(ui, st, Some(Signal::Yellow), &r.effect.result_text, "", Tone::Warn);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let small = |t: &str| Button::new(RichText::new(t).size(11.5).color(st.value)).corner_radius(CornerRadius::same(2));
+                let tip = |resp: egui::Response| resp.on_disabled_hover_text(tr!("Apply or discard the hole preview first"));
+                let more = format!("Ø +{} mm", holes::diameter_text(holes::ENLARGE_MM));
+                let resp = ui.add_enabled(!busy && r.enlarge, small(tr!("Enlarge Ø"))).on_hover_text(format!("{} ({more})", tr!("Preview with larger holes")));
+                if tip(resp).clicked() {
+                    enlarge = Some(k);
+                }
+                let resp = ui.add_enabled(!busy, small(tr!("Suggest hole"))).on_hover_text(tr!("Suggest another hole for what is left"));
+                if tip(resp).clicked() {
+                    suggest = Some(k);
+                }
+            });
+        }
+        if let Some(n) = &note_text {
+            note(ui, st, n);
+        }
+    });
+    if let Some(k) = enlarge {
+        holes::enlarge(app, i, &rest[k].effect);
+    }
+    if let Some(k) = suggest {
+        holes::suggest(app, i, Some(holes::rest_filter(&rest[k].effect)));
+    }
+    true
+}
+
+/// Rest nach dem Bohren (Zone nicht ganz behoben).
+struct Rest {
+    effect: ::holes::ZoneEffect,
+    /// „Ø vergrößern“ möglich
+    enlarge: bool,
+}
+
+/// Text des Knopfs „Loch vorschlagen“ an einer Risiko-Zeile (Hohlraum braucht meist zwei).
+pub(super) fn suggest_label(filter: &ZoneFilter) -> &'static str {
+    match filter.kind {
+        analyze::PocketKind::ClosedCavity => tr!("Suggest drain holes"),
+        _ => tr!("Suggest hole"),
+    }
+}
+
+/// Knopf „Loch vorschlagen“ unter einer Risiko-Zeile (rechtsbündig unter „Zeigen“); `true` bei
+/// Klick. Gesperrt, solange für das Modell schon etwas zu Löchern läuft oder offen ist.
+pub(super) fn suggest_button(ui: &mut Ui, st: &Style, filter: &ZoneFilter, enabled: bool) -> bool {
+    let mut clicked = false;
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        let text = RichText::new(format!("{} {}", egui_phosphor::regular::DROP, suggest_label(filter))).size(11.0).color(hole_color(st.dark));
+        let resp = ui
+            .add_enabled(enabled, Button::new(text).corner_radius(CornerRadius::same(2)))
+            .on_hover_text(tr!("Shows suggested drain or vent holes for this spot as a preview – nothing is drilled yet."))
+            .on_disabled_hover_text(tr!("Apply or discard the hole preview first"));
+        clicked = resp.clicked();
+    });
+    clicked
+}
+
+/// Objekte-Karte: Zeile „Löcher n“ (nur mit Löchern), aufklappbar mit Ø, Zweck und „Zeigen“.
+pub(super) fn objects_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
+    let model = &app.project.models[i];
+    let n = model.holes.count();
+    if n == 0 {
+        return;
+    }
+    let id = Id::new(("orsa_objects_holes", model.id.raw()));
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let arrow = if open { egui_phosphor::regular::CARET_DOWN } else { egui_phosphor::regular::CARET_RIGHT };
+    let width = LEFT_WIDTH - 38.0;
+    let label = format!("{arrow} {}", tr!("Holes"));
+    let resp = ui
+        .scope(|ui| {
+            ui.set_width(width);
+            row(ui, st, &label, &crate::i18n::thousands(n), Tone::Normal);
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if open { tr!("Hide the list of holes") } else { tr!("Show the list of holes") });
+    if resp.clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(id, !open));
+    }
+    if !open {
+        return;
+    }
+    let mut show = None;
+    for (k, h) in model.holes.list().iter().enumerate() {
+        let text = holes::hole_line(model, h, k);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let w = width - SHOW_WIDTH - 6.0;
+            ui.allocate_ui(vec2(w, 0.0), |ui| {
+                ui.set_width(w);
+                ui.add(Label::new(RichText::new(format!("   {text}")).size(11.5).color(st.label)).wrap());
+            });
+            let label = RichText::new(crate::i18n::tr_ctx("risk zone", "Show")).size(11.0).color(st.value);
+            if (ui.add_sized(vec2(SHOW_WIDTH, 18.0), Button::new(label).corner_radius(CornerRadius::same(2))))
+                .on_hover_text(tr!("Move the view to this hole"))
+                .clicked()
+            {
+                show = Some(h.clone());
+            }
+        });
+    }
+    if let Some(h) = show {
+        holes::show(&mut app.state, &app.project.models[i], &h, false);
+    }
+}
+
+/// Slice-Ergebnis: Löcher, die in den Schichten verschlossen sind („Loch Nr. 2 ist im Slice
+/// verschlossen“), bzw. „alle offen“.
+pub(super) fn slice_rows(app: &App, ui: &mut Ui, st: &Style) {
+    let Some(op) = app.slice_operation.as_ref() else { return };
+    let Some(check) = op.hole_check() else { return };
+    if check.holes == 0 {
+        return;
+    }
+    if check.closed.is_empty() {
+        row(ui, st, tr!("Holes in the layers"), &format!("{} ({})", tr!("all open"), crate::i18n::thousands(check.holes)), Tone::Ok);
+        return;
+    }
+    for c in &check.closed {
+        let text = tr!("Hole no. {n} of {model} is closed in the slice").replace("{n}", &c.number.to_string()).replace("{model}", &c.model);
+        row_signal(ui, st, Some(Signal::Red), &text, "", Tone::Bad);
+    }
+    note(ui, st, tr!("Something fills the hole in the layers (e.g. a support) – resin cannot drain there."));
+}

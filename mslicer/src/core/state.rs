@@ -137,6 +137,12 @@ pub struct UiState {
     pub risks_hidden: bool,
     /// ORSA: „Zeigen“ einer Risiko-Zone – Kamera fährt hin, die Zone pulsiert
     pub risk_focus: Option<RiskFocus>,
+    /// ORSA: „Zeigen“ eines Lochs (Vorschau oder gebohrt) – Kamera fährt hin, Ring pulsiert
+    pub hole_focus: Option<crate::interface::holes::HoleFocus>,
+    /// ORSA: Lochwände in der Loch-Farbe zeichnen (Reiter Ausrichten und Stützen)
+    pub show_hole_walls: bool,
+    /// ORSA: Zeilen für den Chat-Verlauf aus Hintergrund-Aufgaben (z. B. „Löcher gebohrt: 2“)
+    pub chat_notes: Vec<String>,
 
     // slice preview
     pub preview_layer: usize,

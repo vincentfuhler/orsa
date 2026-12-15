@@ -530,7 +530,15 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
         Query::HolePreview { id, holes, effects, regenerate_supports } => {
             hole_preview(app, id, &holes, effects, regenerate_supports).map(Reply::Json)
         }
-        Query::ApplyHolePreview { id } => apply_hole_preview(app, id, true).map(Reply::Json),
+        Query::ApplyHolePreview { id } => {
+            // synchron (Tests, Aufrufer ohne Antwortkanal): im aufrufenden Thread bohren
+            let index = preview_model(app, id)?;
+            let model_id = app.project.models[index].id;
+            let done = crate::core::project::holes::apply_preview(&mut app.project, &mut app.history, model_id, true)
+                .map_err(|e| format!("{e:#}"))?;
+            app.tasks.extend_boxed(done.tasks);
+            Ok(Reply::Json(done.reply))
+        }
         Query::DiscardHolePreview { id } => discard_hole_preview(app, id).map(Reply::Json),
         Query::SelectResin { name } => {
             let (stem, resin) = select_resin(app, &name)?;
@@ -573,7 +581,7 @@ pub fn run_action(app: &mut App, action: TipAction) {
         }
         // Klick des Nutzers = Zustimmung: ORSA bohrt selbst (kein Assistenten-Schritt)
         TipAction::ApplyHolePreview => {
-            if let Err(err) = apply_hole_preview(app, None, false) {
+            if let Err(err) = apply_hole_preview(app, None, false, None) {
                 app.assistant_chat.push_system(err);
             }
         }
@@ -642,22 +650,69 @@ fn preview_model(app: &App, id: Option<u32>) -> Result<usize, String> {
     }
 }
 
-/// „Bohren“ einer Loch-Vorschau (`assistant`: über den Live-Kanal statt Klick).
-pub fn apply_hole_preview(app: &mut App, id: Option<u32>, assistant: bool) -> Result<Value, String> {
+/// „Bohren“ einer Loch-Vorschau (`assistant`: über den Live-Kanal statt Klick). Gebohrt wird im
+/// Hintergrund ([`crate::task::DrillHoles`]); `done` bekommt die Antwort danach.
+pub fn apply_hole_preview(app: &mut App, id: Option<u32>, assistant: bool, done: Option<crate::task::DrillDone>) -> Result<(), String> {
     let index = preview_model(app, id)?;
-    let model_id = app.project.models[index].id;
-    let done = crate::core::project::holes::apply_preview(&mut app.project, &mut app.history, model_id, assistant)
-        .map_err(|e| format!("{e:#}"))?;
-    app.tasks.extend_boxed(done.tasks);
-    let n = done.reply["holes"].as_u64().unwrap_or(0);
-    app.assistant_chat.push_system(format!("{} {n}", tr!("Holes drilled:")));
-    Ok(done.reply)
+    let task = crate::task::DrillHoles::from_preview(&mut app.project.models[index], assistant, done)?;
+    app.tasks.add(task);
+    Ok(())
+}
+
+/// `set_holes` im Hintergrund: wie [`set_holes`], die Antwort geht über `done`.
+pub fn set_holes_async(
+    app: &mut App,
+    id: u32,
+    holes: &[holes::Hole],
+    regenerate: bool,
+    effects: Vec<holes::ZoneEffect>,
+    done: crate::task::DrillDone,
+) -> Result<(), String> {
+    let index = model_index(app, id)?;
+    let (world, scale) = export_frame(app, index);
+    let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
+    if local.len() > 64 {
+        return Err(format!("zu viele Löcher ({})", local.len()));
+    }
+    let model = &mut app.project.models[index];
+    if model.holes.busy == Some(crate::core::project::holes::HoleBusy::Drilling) {
+        return Err(tr!("Holes are already being drilled").to_owned());
+    }
+    let task = crate::task::DrillHoles::start(model, local, regenerate, effects, true, Some(done));
+    app.tasks.add(task);
+    Ok(())
+}
+
+/// Anfrage beantworten; Bohren (`set_holes`, `apply_hole_preview`) läuft im Hintergrund und
+/// antwortet erst danach – der UI-Thread wartet nicht auf das Mesh-Boolean.
+pub fn answer_to(app: &mut App, query: Query, reply: std::sync::mpsc::Sender<Result<Reply, String>>) {
+    let deferred = |reply: std::sync::mpsc::Sender<Result<Reply, String>>| -> crate::task::DrillDone {
+        Box::new(move |r: Result<Value, String>| {
+            let _ = reply.send(r.map(Reply::Json));
+        })
+    };
+    let started = match query {
+        Query::SetHoles { id, holes, regenerate_supports, effects } => {
+            set_holes_async(app, id, &holes, regenerate_supports, effects, deferred(reply.clone()))
+        }
+        Query::ApplyHolePreview { id } => apply_hole_preview(app, id, true, Some(deferred(reply.clone()))),
+        query => {
+            let _ = reply.send(answer(app, query));
+            return;
+        }
+    };
+    if let Err(e) = started {
+        let _ = reply.send(Err(e));
+    }
 }
 
 /// „Verwerfen“ einer Loch-Vorschau.
 pub fn discard_hole_preview(app: &mut App, id: Option<u32>) -> Result<Value, String> {
     let index = preview_model(app, id)?;
     let model = &mut app.project.models[index];
+    if model.holes.busy == Some(crate::core::project::holes::HoleBusy::Drilling) {
+        return Err(tr!("Holes are already being drilled").to_owned());
+    }
     if model.holes.preview.take().is_none() {
         return Err(tr!("No hole preview open").to_owned());
     }

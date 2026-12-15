@@ -53,6 +53,14 @@ impl App {
 
         info!("Starting slicing operation");
 
+        // ORSA: gebohrte Löcher (Weltlage) für die Prüfung nach dem Slicen
+        let hole_refs: Vec<crate::core::slice::hole_check::HoleRef> = (self.project.models.iter())
+            .filter(|m| !m.hidden)
+            .flat_map(|m| {
+                let world = crate::core::project::holes::to_world(&m.mesh, m.holes.list());
+                world.into_iter().enumerate().map(|(k, hole)| crate::core::slice::hole_check::HoleRef { model: m.name.clone(), number: k + 1, hole })
+            })
+            .collect();
         let slice_config = self.project.slice_config.clone();
         let slice_height = slice_config.slice_height.get::<Milimeter>();
         let platform_size = (slice_config.platform_size.xy()).map(|x| x.get::<Milimeter>());
@@ -139,6 +147,14 @@ impl App {
                         let mut config = slicer.slice_config;
 
                         post_processing.process(&mut config, &mut layers, post_process);
+                        if !hole_refs.is_empty() {
+                            let size = config.platform_size.xy().map(|x| x.get::<Milimeter>());
+                            let check = crate::core::slice::hole_check::check_holes(&hole_refs, &layers, config.platform_resolution, size);
+                            if !check.closed.is_empty() {
+                                info!("Löcher im Slice verschlossen: {:?}", check.closed);
+                            }
+                            *slice_operation.hole_check.lock() = Some(check);
+                        }
                         slice_operation.add_raster_result(config, layers, triangles);
                     }
                     SliceMode::Vector => {

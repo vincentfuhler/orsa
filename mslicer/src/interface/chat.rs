@@ -165,19 +165,41 @@ pub(crate) fn armed_click(ui: &Ui, resp: &egui::Response, what: &str) -> Option<
         }
         shown
     });
+    // sichtbare Rückmeldung zu einem eben verworfenen Klick (auch für Bedienungshilfen: der
+    // Tooltip steht im AccessKit-Baum)
+    let notice = resp.id.with("orsa_click_ignored");
+    if let Some(at) = ctx.data(|d| d.get_temp::<f64>(notice)) {
+        let left = IGNORED_NOTICE - (now - at);
+        if left > 0.0 && resp.enabled() {
+            resp.show_tooltip_text(tr!("Not ready yet – please click again."));
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+        } else {
+            ctx.data_mut(|d| d.remove_temp::<f64>(notice));
+        }
+    }
     if !resp.clicked() {
         return None;
     }
     let origin = click_origin(ctx, resp);
+    // Maßgeblich ist die Zeit seit dem Erscheinen (Eingabezeit des Frames, in dem die Aktion
+    // ankommt), nicht die Zahl der Frames dazwischen: Ein Knopf, der im Hintergrundfenster ohne
+    // neue Frames schon lange im Baum steht, ist scharf. Nur im Erscheinungs-Frame selbst zählt
+    // nie etwas.
     if pass <= shown.pass || now - shown.time < ARM_DELAY {
         tracing::info!(
             "Klick ignoriert ({origin}): {what} – erst seit {:.0} ms sichtbar",
             (now - shown.time) * 1000.0
         );
+        ctx.data_mut(|d| d.insert_temp(notice, now));
+        ctx.request_repaint();
         return None;
     }
+    ctx.data_mut(|d| d.remove_temp::<f64>(notice));
     Some(origin)
 }
+
+/// So lange (s) steht nach einem verworfenen Klick der Hinweis „Noch nicht bereit“ am Knopf.
+const IGNORED_NOTICE: f64 = 2.0;
 
 /// Herkunft des Klicks auf `resp` in diesem Durchlauf.
 fn click_origin(ctx: &Context, resp: &egui::Response) -> Origin {
@@ -910,6 +932,7 @@ fn history(app: &mut App, ui: &mut Ui) {
     if entries.iter().all(|e| matches!(e, ChatEntry::System(_))) {
         ScrollArea::vertical()
             .id_salt("mslicer_ai_chat_empty")
+            .scroll_source(NO_DRAG_SCROLL)
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
@@ -1497,6 +1520,22 @@ fn step_names(steps: &[Step]) -> String {
     out
 }
 
+/// Scrollen per Mausrad, Trackpad und Rollbalken, nicht per Ziehen (siehe [`transcript_area`]).
+const NO_DRAG_SCROLL: egui::scroll_area::ScrollSource =
+    egui::scroll_area::ScrollSource { drag: false, ..egui::scroll_area::ScrollSource::ALL };
+
+/// Scrollbereich des Verlaufs. Ohne „Ziehen zum Scrollen“: Das legt egui als Fläche über den
+/// ganzen Inhalt, im AccessKit-Baum nach ihm – die Trefferprüfung der Bedienungshilfen (Element
+/// an einer Stelle, dann AXPress) landete auf dieser Fläche statt auf dem Antwortknopf, sobald der
+/// Verlauf scrollt (H2). Mausrad, Trackpad und Rollbalken scrollen weiter.
+fn transcript_area() -> ScrollArea {
+    ScrollArea::vertical()
+        .id_salt("mslicer_ai_chat_history")
+        .scroll_source(NO_DRAG_SCROLL)
+        .stick_to_bottom(true)
+        .auto_shrink([false, false])
+}
+
 /// `scene` = aktueller Inhalts-Stand der Szene ([`crate::core::history::History::state`]).
 fn transcript(
     ui: &mut Ui,
@@ -1520,10 +1559,7 @@ fn transcript(
     let setup = chat.connection().needs_setup();
     let terminal_login = st.terminal_login;
 
-    let out = ScrollArea::vertical()
-        .id_salt("mslicer_ai_chat_history")
-        .stick_to_bottom(true)
-        .auto_shrink([false, false])
+    let out = transcript_area()
         .show(ui, |ui| {
             ui.add_space(10.0);
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -2652,6 +2688,7 @@ fn input(app: &mut App, ui: &mut Ui) {
             }
             ScrollArea::vertical()
                 .id_salt("mslicer_ai_chat_input_scroll")
+                .scroll_source(NO_DRAG_SCROLL)
                 .max_height(INPUT_ROWS * row_h + 4.0)
                 .auto_shrink([false, true])
                 .stick_to_bottom(true)
@@ -3568,5 +3605,104 @@ mod tests {
         assert!(acts.is_empty());
         h.frame(0.4, vec![ax_click(ids[0])], |ui| tip_block(ui, &tip_view("Frage", &options), false, false, &mut acts));
         assert_eq!(answers(&acts).len(), 1);
+    }
+
+    /// H2: Ein Antwortknopf, der schon länger als [`ARM_DELAY`] im Baum steht, nimmt eine
+    /// AX-Aktion an, auch wenn dazwischen kein Frame gezeichnet wurde (Fenster im Hintergrund).
+    /// Im ersten Frame nach dem Erscheinen zählt sie nicht (P1) – dann steht ein Hinweis am Knopf.
+    #[test]
+    fn ax_click_counts_by_time_not_frames() {
+        let options = vec!["Bohren".to_owned(), "So lassen".to_owned()];
+        let title = "Loch bohren?";
+        let ids = option_ids(title, &options);
+        let draw = |h: &mut Ax, dt: f64, events: Vec<egui::Event>, acts: &mut Vec<Act>| {
+            h.frame(dt, events, |ui| tip_block(ui, &tip_view(title, &options), false, false, acts))
+        };
+
+        // erscheint, dann 5 s kein Frame; die Aktion weckt den nächsten
+        let mut h = Ax::new();
+        let mut acts = Vec::new();
+        draw(&mut h, 0.0, vec![], &mut acts);
+        draw(&mut h, 5.0, vec![ax_click(ids[0])], &mut acts);
+        assert_eq!(answers(&acts), [("Bohren".to_owned(), Origin::Accessibility)]);
+        assert_eq!(Origin::Accessibility.to_string(), "Bedienungshilfe (AccessKit)");
+
+        // erster Frame nach dem Erscheinen: verworfen, mit sichtbarem Hinweis
+        let mut h = Ax::new();
+        let mut acts = Vec::new();
+        draw(&mut h, 0.0, vec![], &mut acts);
+        draw(&mut h, 0.016, vec![ax_click(ids[0])], &mut acts);
+        assert!(acts.is_empty(), "eben erst erschienen");
+        let out = draw(&mut h, 0.016, vec![], &mut acts);
+        let notice = tr!("Not ready yet – please click again.");
+        let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+        assert!(
+            nodes.iter().any(|(_, n)| n.value().as_deref() == Some(notice)),
+            "Hinweis am Knopf"
+        );
+        // danach zählt die nächste Aktion, und der Hinweis verschwindet
+        draw(&mut h, 0.4, vec![ax_click(ids[0])], &mut acts);
+        assert_eq!(answers(&acts), [("Bohren".to_owned(), Origin::Accessibility)]);
+        let out = draw(&mut h, 0.016, vec![], &mut acts);
+        let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+        assert!(!nodes.iter().any(|(_, n)| n.value().as_deref() == Some(notice)));
+    }
+
+    /// Trefferprüfung wie bei AccessKit (macOS: Element an einer Stelle): Kinder von hinten,
+    /// verborgene Teilbäume und namenlose Behälter übersprungen.
+    fn hit(out: &egui::FullOutput, p: egui::Pos2) -> Option<egui::accesskit::NodeId> {
+        use egui::accesskit::{Node, NodeId, Role};
+        let update = out.platform_output.accesskit_update.as_ref().expect("AccessKit an");
+        let map: std::collections::HashMap<NodeId, Node> = update.nodes.iter().cloned().collect();
+        fn walk(map: &std::collections::HashMap<NodeId, Node>, id: NodeId, p: egui::Pos2) -> Option<NodeId> {
+            let node = &map[&id];
+            if node.is_hidden() {
+                return None;
+            }
+            if let Some(hit) = node.children().iter().rev().find_map(|c| walk(map, *c, p)) {
+                return Some(hit);
+            }
+            let (x, y) = (p.x as f64, p.y as f64);
+            let inside = node.bounds().is_some_and(|b| b.x0 <= x && x < b.x1 && b.y0 <= y && y < b.y1);
+            (inside && node.role() != Role::GenericContainer).then_some(id)
+        }
+        walk(&map, update.tree.as_ref().unwrap().root, p)
+    }
+
+    /// H2: Antwortknöpfe am Ende eines langen (scrollenden) Verlaufs sind Knöpfe mit Namen und
+    /// Klick-Aktion, und die Trefferprüfung an ihrer Mitte findet sie (nicht die Ziehfläche des
+    /// Scrollbereichs); AXPress darauf beantwortet die Frage.
+    #[test]
+    fn answer_buttons_in_long_transcript_are_hit() {
+        let options = vec!["Bohren".to_owned(), "So lassen".to_owned()];
+        let title = "Loch bohren?";
+        let mut h = Ax::new();
+        let mut acts = Vec::new();
+        let mut draw = |h: &mut Ax, dt: f64, events: Vec<egui::Event>| {
+            h.frame(dt, events, |ui| {
+                transcript_area().show(ui, |ui| {
+                    for i in 0..60 {
+                        ui.label(format!("Zeile {i} des Verlaufs"));
+                    }
+                    tip_block(ui, &tip_view(title, &options), false, false, &mut acts);
+                });
+            })
+        };
+        draw(&mut h, 0.0, vec![]);
+        let out = draw(&mut h, 1.0, vec![]);
+        let mut targets = Vec::new();
+        for label in &options {
+            let (id, pos) = button(&out, label);
+            let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+            let node = &nodes.iter().find(|(n, _)| *n == id).unwrap().1;
+            assert!(node.supports_action(egui::accesskit::Action::Click), "{label}: Klick-Aktion");
+            assert!(!node.is_disabled(), "{label}: bedienbar");
+            assert!(pos.y < 800.0, "{label}: zu sehen (ans Ende gescrollt)");
+            assert_eq!(hit(&out, pos), Some(id), "{label}: Trefferprüfung");
+            targets.push(id);
+        }
+        draw(&mut h, 1.0, vec![ax_click(targets[1])]);
+        drop(draw);
+        assert_eq!(answers(&acts), [("So lassen".to_owned(), Origin::Accessibility)]);
     }
 }

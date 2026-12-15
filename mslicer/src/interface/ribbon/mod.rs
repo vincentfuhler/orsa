@@ -381,6 +381,37 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
     });
 
     assistant(app, ui, RibbonTab::Orient);
+    holes_group(app, ui);
+}
+
+/// ORSA: Gruppe „Löcher“ rechts neben dem Assistenten (Bedienkonzept L1 folgt; jetzt nur
+/// „Löcher vorschlagen“ – ORSA schlägt vor, ohne Chat, und zeigt die Vorschau-Karte).
+fn holes_group(app: &mut App, ui: &mut Ui) {
+    let target = crate::interface::cards::focus_model(app);
+    let busy = target.is_some_and(|i| {
+        let h = &app.project.models[i].holes;
+        h.busy.is_some() || h.preview.is_some()
+    });
+    let placement = app.live.as_ref().and_then(|l| l.preview()).is_some();
+    group(ui, tr!("Holes"), |ui| {
+        ui.vertical(|ui| {
+            let resp = small(ui, icon!("cavity"), tr!("Suggest Holes"), "", target.is_some() && !busy && !placement);
+            let resp = if target.is_none() {
+                resp.on_disabled_hover_text(tr!("Load a model first."))
+            } else if busy {
+                resp.on_disabled_hover_text(tr!("Apply or discard the hole preview first"))
+            } else if placement {
+                resp.on_disabled_hover_text(tr!("Apply or discard the placement first"))
+            } else {
+                resp.on_hover_text(tr!("Suggests drain and vent holes for suction cups, resin traps and cavities as a preview – nothing is drilled yet."))
+            };
+            if resp.clicked()
+                && let Some(i) = target
+            {
+                crate::interface::holes::suggest(app, i, None);
+            }
+        });
+    });
 }
 
 fn supports_tab(app: &mut App, ui: &mut Ui) {

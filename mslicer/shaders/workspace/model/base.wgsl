@@ -18,7 +18,12 @@ const PREVIEW_MIX: f32 = 0.45;
 const RISK_MIX: f32 = 0.7;
 const RISK_DOT_PX: f32 = 7.0;
 const RISK_DOT_R: f32 = 1.6;
-const PULSE_MIX: f32 = 0.75;
+// Puls einer gezeigten Zone: zwischen ihrer Farbe und einer helleren Fassung derselben Farbe
+// (Rot ↔ helleres Rot, Gelb ↔ helleres Gelb) – nicht nach Weiß, sonst ist Rot kaum zu erkennen
+const PULSE_GAIN: f32 = 1.45;
+const PULSE_LIFT: f32 = 0.12;
+// ORSA: Wände gebohrter Löcher dezent in der Loch-Farbe (`hole_color`), Anteil
+const HOLE_MIX: f32 = 0.6;
 // ORSA: „Zeigen“ einer verdeckten Zone – von ihren Verdeckern (Bereiche `fade`: Modelle, Stützen,
 // Streben, Raft) bleibt nur jedes SEE_THROUGH_PX-te Pixel je Richtung (stark durchscheinend), die
 // pulsierende Zone voll
@@ -46,7 +51,9 @@ struct Context {
     risk_dots: u32,
     risk_yellow_color: vec3f,
     risk_red_color: vec3f,
-    fade: vec2u
+    fade: vec2u,
+    hole_wall: vec2u,
+    hole_color: vec3f
 }
 
 struct VertexOutput {
@@ -109,6 +116,9 @@ fn render(is_front: bool, in: VertexOutput, index: u32, normal: vec3f) -> vec4f 
             }
 
             color = mark(color, index, in.position.xy);
+            if in_ranges(index, ctx.hole_wall) {
+                color = mix(color, ctx.hole_color, HOLE_MIX);
+            }
             color = risk(color, index, in.position.xy);
             color = select(color, SELECTED_COLOR, in_ranges(index, ctx.selected));
             color = select(vec3f(.5), color, is_front);
@@ -139,12 +149,14 @@ fn mark(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
     return color;
 }
 
-// ORSA: Risiko-Overlay (Rot vor Gelb) und Puls einer gezeigten Zone.
+// ORSA: Risiko-Overlay (Rot vor Gelb) und Puls einer gezeigten Zone (zwischen ihrer Farbe und
+// einer helleren Fassung derselben).
 fn risk(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
     var out = color;
     let red = in_ranges(index, ctx.risk_red);
-    if red || in_ranges(index, ctx.risk_yellow) {
-        let tone = select(ctx.risk_yellow_color, ctx.risk_red_color, red);
+    let colored = red || in_ranges(index, ctx.risk_yellow);
+    let tone = select(ctx.risk_yellow_color, ctx.risk_red_color, red);
+    if colored {
         if ctx.risk_dots != 0u {
             out = mix(color, tone, RISK_MIX);
             let cell = fract(pixel / RISK_DOT_PX) - 0.5;
@@ -156,7 +168,10 @@ fn risk(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
         }
     }
     if ctx.pulse_level > 0.0 && in_ranges(index, ctx.pulse) {
-        out = mix(out, vec3f(1.0), PULSE_MIX * ctx.pulse_level);
+        // gefärbte Zone: flächig in ihrer Farbe (ohne Punktraster), sonst die Fläche selbst
+        let base = select(out, tone, colored);
+        let bright = min(base * PULSE_GAIN + vec3f(PULSE_LIFT), vec3f(1.0));
+        out = mix(base, bright, ctx.pulse_level);
     }
     return out;
 }

@@ -179,6 +179,9 @@ impl eframe::App for App {
             .set_max_mesh_size(self.config.ui.history_max_mesh_size);
         self.popup().render(ctx);
         self.tasks().poll();
+        for note in std::mem::take(&mut self.state.chat_notes) {
+            self.assistant_chat.push_system(note);
+        }
 
         // mslicer-ai: eigenes Farbschema (interface/theme.rs)
         let theme = interface::theme::apply(ctx, self.config.ui.theme);

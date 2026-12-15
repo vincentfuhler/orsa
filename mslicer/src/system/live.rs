@@ -1180,9 +1180,7 @@ pub fn process(app: &mut App, _ctx: &Context) {
                     app.config.ui.assistant_collapsed = false;
                 }
             }
-            Message::Query(query, reply) => {
-                let _ = reply.send(live_query::answer(app, query));
-            }
+            Message::Query(query, reply) => live_query::answer_to(app, query, reply),
             Message::Card(tab, card) => {
                 if !card.blocks.is_empty() {
                     app.assistant_chat.push_card(&tab, &card.title);

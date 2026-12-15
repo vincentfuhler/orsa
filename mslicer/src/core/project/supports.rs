@@ -296,6 +296,11 @@ impl Supports {
         self.frame.zip(self.turn).filter(|_| self.set.is_some())
     }
 
+    /// Herkunft des Satzes festlegen (der Satz bleibt).
+    pub fn set_origin(&mut self, origin: Origin) {
+        self.origin = origin;
+    }
+
     /// Herkunft des Satzes (Menüband oder Assistent).
     pub fn origin(&self) -> Origin {
         self.origin

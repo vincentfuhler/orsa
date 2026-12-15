@@ -38,6 +38,9 @@ pub struct GenerateSupports {
     regenerated: bool,
     /// Schritte: Netz vorbereitet, Stützen erzeugt
     progress: Progress,
+    /// ORSA: Herkunft des Ergebnisses statt „Menüband“ (Stützen nach dem Bohren durch den
+    /// Assistenten bleiben seine, H5)
+    origin: Option<Origin>,
     handle: TaskThread<Outcome>,
 }
 
@@ -78,6 +81,7 @@ impl GenerateSupports {
             model: model.id,
             name: tr!("Generating Supports"),
             regenerated: true,
+            origin: None,
             handle: TaskThread::spawn(clone!([progress], move || {
                 let input = EngineInput::new(&mesh, &faces, placement.as_ref());
                 progress.add_complete(1);
@@ -87,6 +91,12 @@ impl GenerateSupports {
             })),
             progress,
         }
+    }
+
+    /// Herkunft des Ergebnisses festlegen (z. B. Assistent nach `set_holes`).
+    pub fn with_origin(mut self, origin: Origin) -> Self {
+        self.origin = Some(origin);
+        self
     }
 
     /// Änderungen des Nutzers (z. B. Stütze setzen); ohne Stützen entsteht ein leerer Satz mit
@@ -101,6 +111,7 @@ impl GenerateSupports {
             model: model.id,
             name: tr!("Placing Support"),
             regenerated: false,
+            origin: None,
             progress: progress.clone(),
             handle: TaskThread::spawn(move || {
                 let input = EngineInput::new(&mesh, &faces, placement.as_ref());
@@ -137,6 +148,9 @@ impl Task for GenerateSupports {
                             false => StateChange::EditSupports,
                         };
                         adopt_result(model, app.history, change, (set, &report, frame), &platform);
+                        if let Some(origin) = self.origin {
+                            model.supports.set_origin(origin);
+                        }
                         // Risikokarte im Hintergrund (Bericht der Erzeugung wiederverwenden)
                         if let Some(check) = CheckRisks::start(model, Some(report)) {
                             return PollResult::complete().with_task(check);

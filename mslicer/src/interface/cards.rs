@@ -21,7 +21,7 @@ use crate::{
     core::{
         App,
         history::{Action, ModelAction},
-        project::{Collection, RenameState, model::ModelId},
+        project::{Collection, RenameState, holes::ZoneFilter, model::ModelId},
         state::Tool,
     },
     interface::{
@@ -35,6 +35,8 @@ use crate::{
     system::live::{Card, CardBlock, LiveModelInfo, LiveRole},
     task::{FileDialog, ReloadModel, SplitBodies},
 };
+
+mod holes;
 
 const LEFT_WIDTH: f32 = 260.0;
 const RIGHT_WIDTH: f32 = 290.0;
@@ -514,12 +516,15 @@ fn assistant_card(app: &App, tab: &str) -> Option<Card> {
 /// Risiken). Zugeklappte Blöcke erscheinen als einklappbarer Abschnitt ([`fold`]).
 /// `zones`: Zonen der Risikokarte von ORSA zum selben Stand (Text, Stufe, Id) – Risiko-Zeilen mit
 /// demselben Text bekommen „Zeigen“; ein Klick landet in `clicked`.
+#[allow(clippy::too_many_arguments)]
 fn show_assistant_card(
     ui: &mut Ui,
     st: &Style,
     card: &Card,
-    zones: &[(String, supportgen::risk::Level, u32)],
+    zones: &[(String, supportgen::risk::Level, u32, Option<ZoneFilter>)],
+    hole_ok: bool,
     clicked: &mut Option<u32>,
+    suggest: &mut Option<ZoneFilter>,
     mut after: impl FnMut(&mut Ui, &CardBlock),
 ) {
     for b in &card.blocks {
@@ -530,9 +535,15 @@ fn show_assistant_card(
                 let (tone, signal) = row_tone(r);
                 let zone = signal.and_then(|_| zones.iter().find(|(t, ..)| t == a));
                 match zone {
-                    Some((_, level, id)) => {
+                    Some((_, level, id, filter)) => {
                         if risk_row(ui, st, *level, a, v) {
                             *clicked = Some(*id);
+                        }
+                        // ORSA: Harzfalle, Saugnapf, Hohlraum – Abhilfe einen Klick entfernt (L4)
+                        if let Some(f) = filter
+                            && holes::suggest_button(ui, st, f, hole_ok)
+                        {
+                            *suggest = Some(f.clone());
                         }
                     }
                     None => row_signal(ui, st, signal, a, v, tone),
@@ -710,6 +721,12 @@ fn model_entry(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, focu
     }
     if focus == Some(i) {
         details(app, ui, st, i, tab);
+        // ORSA: gebohrte Löcher aufklappbar (Bedienkonzept L4: nur wenn welche da sind)
+        Frame::new().inner_margin(Margin { left: 26, right: 12, top: 0, bottom: 4 }).show(ui, |ui| {
+            ui.set_width(LEFT_WIDTH - 38.0);
+            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+            holes::objects_rows(app, ui, st, i);
+        });
     }
 }
 
@@ -828,11 +845,6 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
         },
         RibbonTab::Tools | RibbonTab::View => vec![(tr!("Supports"), supports)],
     };
-    // ORSA: gebohrte Löcher (Bedienkonzept L4: nur wenn welche da sind)
-    let mut rows = rows;
-    if m.holes.count() > 0 {
-        rows.push((tr!("Holes"), crate::i18n::thousands(m.holes.count())));
-    }
     Frame::new().inner_margin(Margin { left: 26, right: 12, top: 2, bottom: 4 }).show(ui, |ui| {
         ui.set_width(LEFT_WIDTH - 38.0);
         ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
@@ -1007,20 +1019,29 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
     let st = *st;
     // offene Lage-Vorschau des Assistenten (nur 3D-Ansicht): Übernehmen/Verwerfen im Fuß
     let preview = with_gizmo && app.config.ui.assistant && app.live.as_ref().and_then(|l| l.preview()).is_some();
+    // ORSA: offene Loch-Vorschau bzw. laufender Vorschlag (nur 3D-Ansicht): Karte „Löcher“ im Fuß
+    let hole_preview = with_gizmo && holes::footer_needed(app);
     // fester Fuß: nächster Schritt im Ablauf, beim Slicen dazu die Aktionen zum Ergebnis
-    let footer = (preview || tab == RibbonTab::Slice || continue_to(tab).is_some()).then_some(|ui: &mut Ui, app: &mut App| {
+    let footer = (preview || hole_preview || tab == RibbonTab::Slice || continue_to(tab).is_some()).then_some(|ui: &mut Ui, app: &mut App| {
         if preview {
             preview_footer(app, ui, &st);
+        }
+        if hole_preview {
+            holes::preview_footer(app, ui, &st);
         }
         if tab == RibbonTab::Slice {
             slice_footer(app, ui);
         } else if let Some((label, next)) = continue_to(tab) {
             // offene Vorschau: „Weiter“ wäre mehrdeutig (mit oder ohne die neue Lage?)
             let open = app.live.as_ref().and_then(|l| l.preview()).is_some();
-            let response = action(ui, label, !app.project.models.is_empty() && !open);
-            let response = match open {
-                true => response.on_disabled_hover_text(tr!("Apply or discard the placement first")),
-                false => response,
+            let holes_open = crate::interface::holes::active_model(app).is_some();
+            let response = action(ui, label, !app.project.models.is_empty() && !open && !holes_open);
+            let response = if open {
+                response.on_disabled_hover_text(tr!("Apply or discard the placement first"))
+            } else if holes_open {
+                response.on_disabled_hover_text(tr!("Drill or discard the holes first"))
+            } else {
+                response
             };
             if response.clicked() {
                 ribbon::set_active_tab(ui.ctx(), next);
@@ -1034,18 +1055,24 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
             current_placement_hint(ui, &st);
             ui.multiply_opacity(STALE_OPACITY);
         }
+        // ORSA: Rückmeldung nach dem Bohren (L5) oben in Ausrichten und Stützen
+        if with_gizmo && matches!(tab, RibbonTab::Orient | RibbonTab::Supports) {
+            holes::feedback(app, ui, &st);
+        }
         if let Some(c) = &assist {
             // „Zeigen“ an den Risiko-Zeilen: Zonen der eigenen Karte zum selben Stand
             let focus = (tab == RibbonTab::Supports).then(|| focus_model(app)).flatten();
             let zones: Vec<_> = focus
                 .and_then(|i| app.project.models[i].supports.risks())
-                .map(|m| m.zones.iter().map(|z| (z.text.clone(), z.level, z.id)).collect())
+                .map(|m| m.zones.iter().map(|z| (z.text.clone(), z.level, z.id, ZoneFilter::of_zone(z))).collect())
                 .unwrap_or_default();
+            let hole_ok = focus.is_some_and(|i| hole_suggest_enabled(app, i));
             let mut clicked = None;
+            let mut suggest = None;
             // Streben ausgeblendet: Hinweis auch hier (P9b), nicht nur in der Halt-Karte von ORSA
             let braces_hidden = focus.is_some_and(|i| braces_hint(app.config.ui.show_braces, &app.project.models[i].supports));
             let mut show_braces = false;
-            show_assistant_card(ui, &st, c, &zones, &mut clicked, |ui, b| {
+            show_assistant_card(ui, &st, c, &zones, hole_ok, &mut clicked, &mut suggest, |ui, b| {
                 if tab == RibbonTab::Supports {
                     show_braces |= assistant_braces_note(ui, &st, b, braces_hidden);
                     if block_has_flat_underside(b) {
@@ -1060,6 +1087,9 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
             if let (Some(id), Some(i)) = (clicked, focus) {
                 let model = app.project.models[i].id;
                 crate::interface::risk_overlay::show_zone(&mut app.state, model, id);
+            }
+            if let (Some(filter), Some(i)) = (suggest, focus) {
+                crate::interface::holes::suggest(app, i, Some(filter));
             }
         } else {
             match tab {
@@ -1395,38 +1425,51 @@ fn risks_block(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
     // Auswahl und Texte der Engine wie in der Karte des Assistenten: Top-3 (Stützen- und
     // Analyse-Risiken wie Saugnapf, Hohlraum, Harzfalle), „flache Unterseite“ immer, Rest
     // aufklappbar. Jede Risiko-Zeile in der Farbe ihrer Stufe mit Ampelpunkt und „Zeigen“.
-    type Line = (u32, supportgen::risk::Level, String, String);
-    let line = |z: &supportgen::RiskZone| (z.id, z.level, z.text.clone(), z.value_text.clone());
+    type Line = (u32, supportgen::risk::Level, String, String, Option<ZoneFilter>);
+    let line = |z: &supportgen::RiskZone| (z.id, z.level, z.text.clone(), z.value_text.clone(), ZoneFilter::of_zone(z));
     let shown: Vec<Line> = map.shown(3).into_iter().map(line).collect();
     let rest: Vec<Line> = map.zones.iter().filter(|z| !shown.iter().any(|s| s.0 == z.id)).map(line).collect();
     let (level, total, flat) = (map.level, map.zones.len(), map.flat_underside().is_some());
     let model = app.project.models[i].id;
+    let hole_ok = hole_suggest_enabled(app, i);
     let mut clicked = None;
-    block(ui, st, tr!("Risks"), &tag, Tone::of_level(level), |ui| {
-        for (id, level, a, b) in &shown {
+    let mut suggest = None;
+    let mut rows = |ui: &mut Ui, lines: &[Line]| {
+        for (id, level, a, b, filter) in lines {
             if risk_row(ui, st, *level, a, b) {
                 clicked = Some(*id);
             }
+            // ORSA: Harzfalle, Saugnapf, Hohlraum – „Loch vorschlagen“ öffnet die Vorschau (L4)
+            if let Some(f) = filter
+                && holes::suggest_button(ui, st, f, hole_ok)
+            {
+                suggest = Some(f.clone());
+            }
         }
-    });
+    };
+    block(ui, st, tr!("Risks"), &tag, Tone::of_level(level), |ui| rows(ui, &shown));
     if !rest.is_empty() {
         let title = format!("{} ({})", tr!("All"), crate::i18n::thousands(total));
         fold(ui, st, "orsa_card_fold_all_risks", &title, |ui| {
-            block_body(ui, st, false, |ui| {
-                for (id, level, a, b) in &rest {
-                    if risk_row(ui, st, *level, a, b) {
-                        clicked = Some(*id);
-                    }
-                }
-            });
+            block_body(ui, st, false, |ui| rows(ui, &rest));
         });
     }
     if let Some(id) = clicked {
         crate::interface::risk_overlay::show_zone(&mut app.state, model, id);
     }
+    if let Some(filter) = suggest {
+        crate::interface::holes::suggest(app, i, Some(filter));
+    }
     if flat {
         suggest_placement(app, ui, st);
     }
+}
+
+/// „Loch vorschlagen“ an Risiko-Zeilen bedienbar: keine Loch-Aufgabe und keine offene
+/// Loch-Vorschau an Modell `i`, keine Lage-Vorschau.
+fn hole_suggest_enabled(app: &App, i: usize) -> bool {
+    let h = &app.project.models[i].holes;
+    h.busy.is_none() && h.preview.is_none() && app.live.as_ref().and_then(|l| l.preview()).is_none()
 }
 
 /// Knopf „Lage vorschlagen“: bittet Claude im verbundenen Chat um eine gekippte Lage. Ohne
@@ -1503,6 +1546,7 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
             row(ui, st, tr!("Cost"), &format!("{} {}", de(volume * sliced.resin_cost / 1000.0, 2), sliced.currency.symbol()), Tone::Normal);
             let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (crate::i18n::count(s.defect_layers, tr!("layer"), tr!("layers")), Tone::Warn) };
             row(ui, st, tr!("Slicing Errors"), &text, tone);
+            holes::slice_rows(app, ui, st);
         }
         Some(s) => {
             row(ui, st, tr!("Duration"), &duration_text(s), Tone::Normal);
@@ -1530,6 +1574,7 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
             row(ui, st, tr!("Layers"), &crate::i18n::thousands(s.layers), Tone::Normal);
             let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (crate::i18n::count(s.defect_layers, tr!("layer"), tr!("layers")), Tone::Warn) };
             row(ui, st, tr!("Slicing Errors"), &text, tone);
+            holes::slice_rows(app, ui, st);
         }
         Some(_) => {
             row(ui, st, tr!("Resin"), &resin_name, resin_tone);
@@ -1926,7 +1971,7 @@ mod tests {
                     if assistant {
                         let mut clicked = None;
                         let mut after = Vec::new();
-                        show_assistant_card(ui, &st, &card, &[], &mut clicked, |ui, b| {
+                        show_assistant_card(ui, &st, &card, &[], false, &mut clicked, &mut None, |ui, b| {
                             assistant_braces_note(ui, &st, b, hidden);
                             after.push(b.head.clone());
                         });

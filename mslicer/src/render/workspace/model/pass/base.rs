@@ -24,6 +24,9 @@ use crate::{
     },
 };
 
+/// ORSA: Stärke des Risiko-Overlays während einer offenen Loch-Vorschau (Rest: Modellfarbe).
+const HOLE_PREVIEW_RISK: f32 = 0.35;
+
 pub struct BasePass {
     pipeline: RenderPipeline,
     group_layout: BindGroupLayout,
@@ -70,6 +73,9 @@ struct Uniforms {
     /// ORSA: „Zeigen“ einer verdeckten Zone – diese Bereiche (Verdecker) stark durchscheinend
     /// zeichnen (Punktraster; die pulsierende Zone bleibt voll), (start, length)
     fade: Vector2<u32>,
+    /// ORSA: Wände gebohrter Löcher (start, length) und ihre Farbe (sRGB, Loch-Farbe)
+    hole_wall: Vector2<u32>,
+    hole_color: Vector3<f32>,
 }
 
 /// Bereiche des Risiko-Overlays für ein Modell: Modell [gelb, rot], Stützen [gelb, rot] und die
@@ -91,6 +97,7 @@ struct Ranges {
     risk_red: Vec<[u32; 2]>,
     pulse: Vec<[u32; 2]>,
     fade: Vec<[u32; 2]>,
+    hole_wall: Vec<[u32; 2]>,
 }
 
 impl BasePass {
@@ -380,6 +387,7 @@ impl BaseResources {
                 uniform.risk_red = push(&r.risk_red);
                 uniform.pulse = push(&r.pulse);
                 uniform.fade = push(&r.fade);
+                uniform.hole_wall = push(&r.hole_wall);
 
                 let offset = uniform_buffer.write(&uniform);
                 self.uniform_offsets.push(offset.unwrap() as u32);
@@ -426,6 +434,10 @@ impl BaseResources {
         let show_braces = app.config.ui.show_braces;
         // Überhänge gedämpft, solange das Overlay etwas färbt (Farben nicht verwechselbar)
         let overhang_mix = if show_risks && crate::interface::risk_overlay::any_colored(app) { OVERHANG_DAMPED } else { 1.0 };
+        // ORSA: Lochwände dezent in der Loch-Farbe (Reiter Ausrichten und Stützen)
+        let hole_walls = app.state.show_hole_walls;
+        let c = crate::interface::holes::HOLE_CYAN;
+        let hole_color = Vector3::new(c.r(), c.g(), c.b()).map(|x| x as f32 / 255.0);
 
         self.write_uniforms(gcx, app, &pass.group_layout, |app, gcx, model_id| {
             // mslicer-ai: Lage-Vorschau des Assistenten – in der Vorschau-Lage, gelb getönt
@@ -462,6 +474,17 @@ impl BaseResources {
                 risk_yellow_color: RISK_YELLOW.into(),
                 risk_red_color: RISK_RED.into(),
                 fade: Vector2::zeros(),
+                hole_wall: Vector2::zeros(),
+                hole_color,
+            };
+            // ORSA: offene Loch-Vorschau – Risiko-Overlay der aktuellen Lage gedimmt (wie T6)
+            let base = match model.holes.preview.is_some() {
+                true => {
+                    let dim = |c: Vector3<f32>| model_color + (c - model_color) * HOLE_PREVIEW_RISK;
+                    let (y, r): (Vector3<f32>, Vector3<f32>) = (RISK_YELLOW.into(), RISK_RED.into());
+                    Uniforms { risk_yellow_color: dim(y), risk_red_color: dim(r), ..base }
+                }
+                false => base,
             };
 
             // mslicer-ai: im Sichtflächen-Modus statt des Dreiecks die ganze Fläche als Vorschau
@@ -507,6 +530,7 @@ impl BaseResources {
                 } else {
                     Vec::new()
                 },
+                hole_wall: if hole_walls { model.holes.wall_ranges().to_vec() } else { Vec::new() },
             };
             let mut out = vec![(Uniforms { pulse_level, ..base.clone() }, ranges)];
 
@@ -594,6 +618,8 @@ impl BaseResources {
                 risk_yellow_color: RISK_YELLOW.into(),
                 risk_red_color: RISK_RED.into(),
                 fade: Vector2::zeros(),
+                hole_wall: Vector2::zeros(),
+                hole_color: Vector3::zeros(),
             };
 
             let selected = Selected::default().into_inner();

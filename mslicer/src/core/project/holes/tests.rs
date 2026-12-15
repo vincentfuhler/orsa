@@ -207,3 +207,176 @@ fn preview_then_apply_selected() {
     assert_eq!(model.holes.last_effects.len(), 1, "nur die Zone des angehakten Lochs");
     assert!(apply_preview(&mut project, &mut history, id, false).is_err(), "keine Vorschau mehr");
 }
+
+// ---------------------------------------------------------------- Oberfläche L2, L4, L5
+
+/// Becher kopfüber (Öffnung zur Platte, Harzfalle) mit Stützen und Risikokarte.
+fn trap_project() -> (Project, ModelId, History) {
+    let (mut project, id) = cup_project();
+    let platform = project.slice_config.platform_size;
+    let mut history = History::default();
+    let model = project.model(id).unwrap();
+    model.set_rotation(&platform, Vector3::new(std::f32::consts::PI, 0.0, 0.0));
+    model.align_to_bed();
+    let input = EngineInput::new(&model.mesh, &[], None);
+    let (set, report) = run_generate(&input, None, &SupportParams::default(), true);
+    adopt_result(model, &mut history, StateChange::GenerateSupports, (set, &report, input.frame), &platform);
+    let mut state = crate::core::state::UiState::default();
+    crate::task::run_tasks(&mut project, &mut history, &mut state, Vec::new());
+    assert!(project.model(id).unwrap().supports.risks().is_some(), "Risikokarte gerechnet");
+    (project, id, history)
+}
+
+/// Aufgaben bis zum Ende abarbeiten.
+fn run(project: &mut Project, history: &mut History, tasks: Vec<Box<dyn crate::task::Task>>) -> crate::core::state::UiState {
+    let mut state = crate::core::state::UiState::default();
+    crate::task::run_tasks(project, history, &mut state, tasks);
+    state
+}
+
+/// L4 + L2 + L5: „Loch vorschlagen“ an der Harzfallen-Zone erzeugt im Hintergrund eine Vorschau
+/// genau für diese Zone (Netz unverändert); „Bohren“ als Aufgabe ist EIN Schritt, danach steht
+/// „Harzfalle behoben – 1 Loch Ø 3 mm“, keine Stütze im Loch, die Kamera fährt zum Loch, und ⌘Z
+/// stellt alles her.
+#[test]
+fn suggest_at_trap_zone_then_drill_as_task() {
+    let (mut project, id, mut history) = trap_project();
+    let model = project.model(id).unwrap();
+    let (inner0, faces0, steps0) = (model.mesh.inner().clone(), model.mesh.face_count(), history.history.len());
+    let zone = (model.supports.risks().unwrap().zones.iter())
+        .find(|z| z.kind == supportgen::RiskKind::ResinTrap)
+        .expect("Harzfalle in der Risikokarte")
+        .clone();
+    let filter = ZoneFilter::of_zone(&zone).expect("Loch hilft bei Harzfallen");
+    let mut span = zone.clone();
+    span.kind = supportgen::RiskKind::Span;
+    assert!(ZoneFilter::of_zone(&span).is_none(), "nur Saugnapf, Harzfalle, Hohlraum");
+
+    // Klick 1: „Loch vorschlagen“ – im Hintergrund, danach Vorschau
+    let task = crate::task::HolePreviewTask::new_preview(model, PreviewJob::Suggest(Some(filter)));
+    assert_eq!(model.holes.busy, Some(HoleBusy::Suggesting));
+    run(&mut project, &mut history, vec![Box::new(task)]);
+    let model = project.model(id).unwrap();
+    assert_eq!(model.holes.busy, None);
+    assert!(Arc::ptr_eq(model.mesh.inner(), &inner0) && model.mesh.face_count() == faces0, "Vorschau bohrt nicht");
+    assert_eq!(history.history.len(), steps0, "Vorschau ist kein Verlaufsschritt");
+    let preview = model.holes.preview.clone().expect("Vorschau offen");
+    assert_eq!(preview.holes.len(), 1, "{preview:?}");
+    assert_eq!(preview.holes[0].purpose, HolePurpose::Drain);
+    assert!(preview.regenerate_supports, "Standard: Stützen neu erzeugen");
+    let e = &preview.effects;
+    assert!(e.iter().any(|e| e.kind == analyze::PocketKind::ResinTrap && e.fixed() && e.preview_text.ends_with("mm³ → keine")), "{e:#?}");
+
+    // Klick 2: „Bohren“ – Aufgabe; der Aufruf selbst bohrt nicht (UI-Thread frei)
+    let task = crate::task::DrillHoles::from_preview(model, false, None).unwrap();
+    assert_eq!(model.holes.busy, Some(HoleBusy::Drilling));
+    assert!(Arc::ptr_eq(model.mesh.inner(), &inner0) && model.holes.count() == 0, "Start bohrt nicht im UI-Thread");
+    assert!(crate::task::DrillHoles::from_preview(model, false, None).is_err(), "nicht zweimal");
+    let state = run(&mut project, &mut history, vec![Box::new(task)]);
+    let model = project.model(id).unwrap();
+    assert_eq!((model.holes.count(), model.holes.busy), (1, None));
+    assert!(model.mesh.face_count() > faces0 && model.holes.preview.is_none());
+    assert!(model.holes.wall_ranges().iter().map(|r| r[1] - r[0]).sum::<u32>() > 0, "Lochwand für den Cyan-Rand");
+    let fixed: Vec<&str> = model.holes.last_effects.iter().filter(|e| e.fixed()).map(|e| e.result_text.as_str()).collect();
+    assert!(fixed.contains(&"Harzfalle behoben – 1 Loch Ø 3 mm"), "{:?}", model.holes.last_effects);
+    assert!(model.holes.drilled_at.is_some());
+    assert!(model.supports.count() > 0, "Stützen neu erzeugt");
+    let world = to_world(&model.mesh, model.holes.list());
+    let set = model.supports.active().unwrap();
+    assert!(set.supports.iter().all(|s| !world.iter().any(|h| h.contains(model.supports.get(crate::core::project::supports::SupportId(s.id)).unwrap().points[0], 0.0))), "keine Stütze im Loch");
+    let focus = state.hole_focus.expect("Kamera fährt zum Loch (H4)");
+    assert!((focus.at - Vector3::from(world[0].at_mm)).norm() < 1e-3);
+    assert_eq!(state.chat_notes, vec![format!("{} 1", tr!("Holes drilled:"))]);
+    assert_eq!(history.history.len(), steps0 + 1, "Löcher und neue Stützen: ein Schritt");
+    assert!(history.undo_in(&mut project));
+    let model = project.model(id).unwrap();
+    assert!(Arc::ptr_eq(model.mesh.inner(), &inner0) && model.holes.count() == 0 && model.holes.last_effects.is_empty());
+}
+
+/// L5: Ein zu kleines Loch (Ø 0,5) lässt einen Rest mit „Loch zu klein?“; „Ø vergrößern“ ersetzt
+/// dasselbe Loch (gleiche ID und Achse) statt ein zweites anzulegen.
+#[test]
+fn too_small_hole_leaves_rest_and_enlarge_replaces() {
+    let (mut project, id, mut history) = trap_project();
+    let model = project.model(id).unwrap();
+    let PreviewOutcome { holes: suggested, .. } = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None)).unwrap();
+    let small = Hole { diameter_mm: 0.5, ..suggested.into_iter().find(|h| h.purpose == HolePurpose::Drain).expect("Ablauf") };
+    let out = compute_preview(&model.mesh, &[], &[], &PreviewJob::Holes(vec![small.clone()])).unwrap();
+    let rest = out.effects.iter().find(|e| e.kind == analyze::PocketKind::ResinTrap).expect("Harzfalle betroffen");
+    assert!(!rest.fixed() && rest.result_text.contains("Loch zu klein?"), "{rest:?}");
+    let task = crate::task::DrillHoles::start(model, vec![small.clone()], false, out.effects.clone(), false, None);
+    run(&mut project, &mut history, vec![Box::new(task)]);
+    let model = project.model(id).unwrap();
+    assert!(model.holes.last_effects.iter().any(|e| !e.fixed() && e.result_text.ends_with("– Loch zu klein?")));
+
+    // „Ø vergrößern“: Vorschau mit demselben Loch, größer; Bohren ersetzt es
+    let bigger = Hole { diameter_mm: 3.0, ..small.clone() };
+    set_preview(model, vec![bigger], Vec::new(), false);
+    let (list, _, _) = preview_list(model).unwrap();
+    assert_eq!(list.len(), 1, "ersetzt, nicht zusätzlich");
+    assert_eq!((list[0].id, list[0].diameter_mm), (small.id, 3.0));
+}
+
+/// L2: Vorschau ändert das Netz nicht (Dreiecke, Netz-Daten), „Bohren“ nur mit Häkchen,
+/// „Verwerfen“ stellt den Stand davor her; geänderte Auswahl rechnet Vorher/Nachher im
+/// Hintergrund neu.
+#[test]
+fn preview_discard_and_reselect() {
+    let (mut project, id, mut history) = trap_project();
+    let model = project.model(id).unwrap();
+    let (inner0, steps0) = (model.mesh.inner().clone(), history.history.len());
+    let hole = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None)).unwrap();
+    assert!(!hole.holes.is_empty());
+    set_preview(model, hole.holes.clone(), hole.effects.clone(), true);
+    assert!(Arc::ptr_eq(model.mesh.inner(), &inner0));
+    // Häkchen weg: nichts zu bohren, Vorher/Nachher wird im Hintergrund neu gerechnet
+    model.holes.preview.as_mut().unwrap().selected.iter_mut().for_each(|s| *s = false);
+    assert!(model.holes.preview.as_ref().unwrap().pending());
+    assert!(preview_list(model).is_err(), "Kein Loch angehakt");
+    let task = crate::task::HolePreviewTask::reselect(model).expect("Auswahl geändert");
+    run(&mut project, &mut history, vec![Box::new(task)]);
+    let model = project.model(id).unwrap();
+    let p = model.holes.preview.as_ref().unwrap();
+    assert!(!p.pending() && p.effects.is_empty(), "ohne Loch keine Wirkung: {:?}", p.effects);
+    // wieder angehakt: Wirkung wieder da
+    model.holes.preview.as_mut().unwrap().selected[0] = true;
+    let task = crate::task::HolePreviewTask::reselect(model).expect("Auswahl geändert");
+    assert!(crate::task::HolePreviewTask::reselect(model).is_some());
+    run(&mut project, &mut history, vec![Box::new(task)]);
+    let model = project.model(id).unwrap();
+    let p = model.holes.preview.as_ref().unwrap();
+    assert!(!p.pending() && p.effects.iter().any(|e| e.fixed()), "{:?}", p.effects);
+    // Verwerfen: Vorschau weg, Netz und Verlauf wie vorher
+    model.holes.preview = None;
+    assert!(Arc::ptr_eq(model.mesh.inner(), &inner0) && model.holes.count() == 0);
+    assert_eq!(history.history.len(), steps0);
+}
+
+/// H5: Bohrt der Assistent (Live-Kanal), heißt der Schritt „Löcher gebohrt (Assistent)“ und die
+/// neu erzeugten Stützen bleiben seine – auch nach ⌘Z und ⇧⌘Z (Halt-Karte: „Vom Assistenten
+/// angepasst“). Bohrt der Nutzer, gehören sie dem Menüband.
+#[test]
+fn drill_origin_assistant_and_user() {
+    use crate::core::project::supports::Origin;
+    for assistant in [true, false] {
+        let (mut project, id, mut history) = trap_project();
+        let model = project.model(id).unwrap();
+        let hole = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None)).unwrap();
+        set_preview(model, hole.holes, hole.effects, true);
+        let task = crate::task::DrillHoles::from_preview(model, assistant, None).unwrap();
+        run(&mut project, &mut history, vec![Box::new(task)]);
+        let expect = if assistant { Origin::Assistant } else { Origin::Ribbon };
+        let label = if assistant { tr!("Drilled Holes (Assistant)") } else { tr!("Drilled Holes") };
+        let check = |project: &mut Project, history: &History| {
+            let model = project.model(id).unwrap();
+            assert_eq!(model.supports.origin(), expect, "Herkunft (Assistent: {assistant})");
+            assert_eq!(model.supports.from_assistant(), assistant);
+            assert_eq!(history.history.back().unwrap().description().name, label);
+        };
+        check(&mut project, &history);
+        assert!(history.undo_in(&mut project));
+        assert_eq!(project.model(id).unwrap().supports.origin(), Origin::Ribbon, "vorher: eigene Stützen");
+        assert!(history.redo_in(&mut project));
+        check(&mut project, &history);
+    }
+}

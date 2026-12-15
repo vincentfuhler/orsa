@@ -170,3 +170,38 @@ impl PollResult {
         self
     }
 }
+
+/// Tests: Aufgaben samt Folgeaufgaben (und Risikoprüfungen) bis zum Ende abarbeiten, wie die App
+/// es Frame für Frame tut – mit leerer übriger App.
+#[cfg(test)]
+pub fn run_tasks(project: &mut Project, history: &mut History, state: &mut UiState, mut tasks: Vec<Box<dyn Task>>) {
+    let (mut config_dir, mut panels, mut popup) = (PathBuf::new(), Panels::default(), PopupManager::default());
+    let (mut slice_operation, mut config) = (None, Config::default());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    tasks.extend(stale_risk_checks(project));
+    while !tasks.is_empty() {
+        let mut app = TaskApp {
+            config_dir: &mut config_dir,
+            panels: &mut panels,
+            popup: &mut popup,
+            slice_operation: &mut slice_operation,
+            state: &mut *state,
+            config: &mut config,
+            project: &mut *project,
+            history: &mut *history,
+        };
+        let mut i = 0;
+        while i < tasks.len() {
+            let result = tasks[i].poll(&mut app);
+            if result.complete {
+                tasks.remove(i);
+            } else {
+                i += 1;
+            }
+            tasks.extend(result.new_tasks);
+        }
+        tasks.extend(stale_risk_checks(app.project));
+        assert!(std::time::Instant::now() < deadline, "Aufgaben enden nicht");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}

@@ -23,6 +23,7 @@ use crate::{
 };
 
 pub mod annotations;
+pub mod hole_check;
 pub mod result;
 pub mod runner;
 
@@ -39,6 +40,8 @@ pub struct SliceOperationInner {
 
     pub previews: Mutex<Option<PreviewImage>>,
     pub interactive_previews: Option<InteractivePreviews>,
+    /// ORSA: Sind die gebohrten Löcher in den Schichten offen? (nach dem Slicen gerechnet)
+    pub hole_check: Mutex<Option<hole_check::HoleCheck>>,
 }
 
 pub struct PreviewImage {
@@ -66,6 +69,7 @@ impl SliceOperation {
 
                 previews: Mutex::new(Default::default()),
                 interactive_previews,
+                hole_check: Mutex::new(None),
             }),
         }
     }
@@ -81,6 +85,11 @@ impl SliceOperationInner {
             image: Arc::new(image),
             texture: LazyTextureId::empty(),
         });
+    }
+
+    /// ORSA: Ergebnis der Loch-Prüfung (falls schon gerechnet).
+    pub fn hole_check(&self) -> Option<hole_check::HoleCheck> {
+        self.hole_check.lock().clone()
     }
 
     pub fn preview(&self) -> Arc<RgbaImage> {

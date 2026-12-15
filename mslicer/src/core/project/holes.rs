@@ -30,8 +30,11 @@ pub struct HolePreview {
     pub holes: Vec<Hole>,
     /// je Loch: beim „Bohren“ übernehmen
     pub selected: Vec<bool>,
-    /// Vorher/Nachher je Mulde, wenn alle Löcher gebohrt würden
+    /// Vorher/Nachher je Mulde für die Auswahl [`Self::effects_for`]
     pub effects: Vec<ZoneEffect>,
+    /// Auswahl, zu der [`Self::effects`] gerechnet ist (weicht sie von `selected` ab, läuft die
+    /// Neuberechnung im Hintergrund – [`Self::pending`])
+    pub effects_for: Vec<bool>,
     /// Stützen danach neu erzeugen (Standard an, Vincent)
     pub regenerate_supports: bool,
 }
@@ -39,7 +42,7 @@ pub struct HolePreview {
 impl HolePreview {
     pub fn new(holes: Vec<Hole>, effects: Vec<ZoneEffect>, regenerate_supports: bool) -> Self {
         let selected = vec![true; holes.len()];
-        Self { holes, selected, effects, regenerate_supports }
+        Self { holes, effects_for: selected.clone(), selected, effects, regenerate_supports }
     }
 
     /// Angehakte Löcher.
@@ -47,11 +50,29 @@ impl HolePreview {
         (self.holes.iter().zip(&self.selected)).filter(|(_, s)| **s).map(|(h, _)| h.clone()).collect()
     }
 
-    /// Vorher/Nachher, das zu den angehakten Löchern passt (Zonen, deren Löcher alle gewählt sind).
+    /// Vorher/Nachher passt noch nicht zur Auswahl (Neuberechnung läuft).
+    pub fn pending(&self) -> bool {
+        self.effects_for != self.selected
+    }
+
+    /// Vorher/Nachher, das zu den angehakten Löchern passt: das gerechnete, solange es zur
+    /// Auswahl gehört, sonst die Zonen, deren Löcher alle gewählt sind.
     pub fn chosen_effects(&self) -> Vec<ZoneEffect> {
+        if !self.pending() {
+            return self.effects.clone();
+        }
         let ids: Vec<u32> = self.chosen().iter().map(|h| h.id).collect();
         (self.effects.iter()).filter(|e| e.holes.iter().all(|h| ids.contains(h))).cloned().collect()
     }
+}
+
+/// Was für die Löcher eines Modells gerade im Hintergrund läuft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoleBusy {
+    /// Vorschläge bzw. Vorschau (Vorher/Nachher) werden gerechnet
+    Suggesting,
+    /// Löcher werden gebohrt
+    Drilling,
 }
 
 /// Löcher eines Modells.
@@ -66,6 +87,16 @@ pub struct Holes {
     pub preview: Option<HolePreview>,
     /// Vorher/Nachher des letzten Bohrens (für „Harzfalle behoben – …“, nicht gespeichert)
     pub last_effects: Vec<ZoneEffect>,
+    /// Zeitpunkt des letzten Bohrens (Rückmeldung „behoben“ steht kurz, L5)
+    pub drilled_at: Option<std::time::Instant>,
+    /// Hintergrund-Aufgabe zu den Löchern (Karte zeigt Fortschritt; Knöpfe gesperrt)
+    pub busy: Option<HoleBusy>,
+    /// seit wann sie läuft
+    pub busy_at: Option<std::time::Instant>,
+    /// Hinweis zur letzten Aktion (z. B. „kein geeigneter Ort“), bis zur nächsten
+    pub note: Option<String>,
+    /// Dreiecke der Lochwände im gebohrten Netz (`[start, end)`, sortiert) – dezenter Cyan-Rand
+    walls: Arc<Vec<[u32; 2]>>,
 }
 
 /// Stand der Löcher für den Verlauf (⌘Z): Liste, Netz und Sichtflächen teilen sich die Daten.
@@ -102,9 +133,11 @@ impl HolesState {
         }
         model.holes.list = self.list;
         model.holes.original = self.original;
-        model.holes.origin = self.origin;
+        model.holes.set_origin(self.origin);
         model.holes.preview = None;
         model.holes.last_effects.clear();
+        model.holes.drilled_at = None;
+        model.holes.note = None;
         model.set_inner(self.mesh, platform);
         model.visible_faces = self.visible_faces;
     }
@@ -129,6 +162,34 @@ impl Holes {
         *self = Self::default();
     }
 
+    /// Dreiecke der Lochwände (`[start, end)`, sortiert; leer ohne Löcher).
+    pub fn wall_ranges(&self) -> &[[u32; 2]] {
+        &self.walls
+    }
+
+    /// Herkunft je Dreieck setzen (und die Bereiche der Lochwände daraus).
+    fn set_origin(&mut self, origin: Option<Arc<[u32]>>) {
+        let mut walls: Vec<[u32; 2]> = Vec::new();
+        for (i, &o) in origin.iter().flat_map(|o| o.iter()).enumerate() {
+            if o != NEW_FACE {
+                continue;
+            }
+            let i = i as u32;
+            match walls.last_mut() {
+                Some(last) if last[1] == i => last[1] = i + 1,
+                _ => walls.push([i, i + 1]),
+            }
+        }
+        self.walls = Arc::new(walls);
+        self.origin = origin;
+    }
+
+    /// Hintergrund-Aufgabe setzen bzw. beenden (`None`).
+    pub fn set_busy(&mut self, busy: Option<HoleBusy>) {
+        self.busy = busy;
+        self.busy_at = busy.map(|_| std::time::Instant::now());
+    }
+
     /// Ungebohrtes Netz (ohne Löcher: `None`).
     pub fn original(&self) -> Option<&Arc<MeshInner>> {
         self.original.as_ref()
@@ -139,22 +200,45 @@ fn to_meshkit(inner: &MeshInner) -> meshkit::Mesh {
     meshkit::Mesh::new(inner.vertices.to_vec(), inner.faces.to_vec())
 }
 
+/// Ergebnis eines Bohrens (im Hintergrund gerechnet, [`drill_mesh`]): neues Netz, Herkunft je
+/// Dreieck und das Original, aus dem gebohrt wurde.
+pub struct DrillResult {
+    inner: Arc<MeshInner>,
+    origin: Option<Arc<[u32]>>,
+    original: Arc<MeshInner>,
+}
+
+/// Bohrt `list` (Netzkoordinaten) aus `original` – rechenintensiv (Mesh-Boolean), ohne Modell,
+/// daher im Hintergrund. Leere Liste: Original.
+pub fn drill_mesh(original: Arc<MeshInner>, list: &[Hole]) -> Result<DrillResult> {
+    if list.is_empty() {
+        return Ok(DrillResult { inner: original.clone(), origin: None, original });
+    }
+    let (drilled, origin) = holes::drill_mapped(&to_meshkit(&original), list)?;
+    let inner = Arc::new(MeshInner { vertices: drilled.vertices.into_boxed_slice(), faces: drilled.faces.into_boxed_slice() });
+    Ok(DrillResult { inner, origin: Some(Arc::<[u32]>::from(origin)), original })
+}
+
 impl Model {
+    /// Netz, aus dem gebohrt wird: das Original (falls schon gebohrt), sonst das aktuelle.
+    pub fn hole_base(&self) -> Arc<MeshInner> {
+        self.holes.original.clone().unwrap_or_else(|| self.mesh.inner().clone())
+    }
+
     /// Bohrt `list` (Netzkoordinaten) aus dem Original neu: Netz, Sichtflächen und Herkunft
     /// folgen; Stützen bleiben (Kontakte im Loch: [`remove_supports_in_holes`]). Leere Liste:
     /// Original zurück. Fehler (z. B. Netz nicht wasserdicht): Modell unverändert.
+    #[cfg(test)]
     pub fn set_holes(&mut self, list: Vec<Hole>, platform: &Vector3<common::units::Milimeters>) -> Result<()> {
-        let original = self.holes.original.clone().unwrap_or_else(|| self.mesh.inner().clone());
-        let (inner, origin) = if list.is_empty() {
-            (original.clone(), None)
-        } else {
-            let (drilled, origin) = holes::drill_mapped(&to_meshkit(&original), &list)?;
-            let inner = Arc::new(MeshInner {
-                vertices: drilled.vertices.into_boxed_slice(),
-                faces: drilled.faces.into_boxed_slice(),
-            });
-            (inner, Some(Arc::<[u32]>::from(origin)))
-        };
+        let drilled = drill_mesh(self.hole_base(), &list)?;
+        self.adopt_drilled(list, drilled, platform)
+    }
+
+    /// Übernimmt ein im Hintergrund gebohrtes Netz ([`drill_mesh`]). Fehler, wenn das Modell
+    /// inzwischen ein anderes Original hat (⌘Z, Neu-Laden, Reparatur während des Bohrens).
+    pub fn adopt_drilled(&mut self, list: Vec<Hole>, drilled: DrillResult, platform: &Vector3<common::units::Milimeters>) -> Result<()> {
+        ensure!(Arc::ptr_eq(&drilled.original, &self.hole_base()), "{}", tr!("The model changed while drilling – nothing was drilled."));
+        let DrillResult { inner, origin, original } = drilled;
         // Sichtflächen: aktuelles Netz → Original → neues Netz
         if !self.visible_faces.is_empty() {
             let to_orig = |f: u32| match &self.holes.origin {
@@ -179,7 +263,7 @@ impl Model {
             self.visible_faces = regions;
         }
         self.holes.original = origin.is_some().then_some(original);
-        self.holes.origin = origin;
+        self.holes.set_origin(origin);
         self.holes.list = list;
         self.set_inner(inner, platform);
         Ok(())
@@ -251,6 +335,7 @@ pub struct Drilled {
 /// Stützen mit Kontakt im Loch werden verworfen; mit `regenerate` (und vorhandenen Stützen)
 /// startet „Stützen generieren“ mit den bisherigen Einstellungen und geht im selben Schritt auf.
 /// `effects`: Vorher/Nachher für die Rückmeldung (L5). Offene Vorschau wird geschlossen.
+/// Rechnet im aufrufenden Thread; die App bohrt im Hintergrund ([`crate::task::DrillHoles`]).
 pub fn drill_holes(
     project: &mut crate::core::project::Project,
     history: &mut crate::core::history::History,
@@ -260,24 +345,46 @@ pub fn drill_holes(
     effects: Vec<ZoneEffect>,
     assistant: bool,
 ) -> Result<Drilled> {
+    let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
+    ensure!(list.len() <= 64, "zu viele Löcher ({})", list.len());
+    let drilled = drill_mesh(model.hole_base(), &list)?;
+    finish_drill(project, history, id, list, drilled, regenerate, effects, assistant)
+}
+
+/// Zweiter Teil von [`drill_holes`] im UI-Thread: gebohrtes Netz übernehmen, Stützen im Loch
+/// verwerfen, Verlaufsschritt, Folgeaufgaben.
+#[allow(clippy::too_many_arguments)]
+pub fn finish_drill(
+    project: &mut crate::core::project::Project,
+    history: &mut crate::core::history::History,
+    id: crate::core::project::model::ModelId,
+    list: Vec<Hole>,
+    drilled: DrillResult,
+    regenerate: bool,
+    effects: Vec<ZoneEffect>,
+    assistant: bool,
+) -> Result<Drilled> {
     use crate::core::history::{HoleChange, ModelState, StateChange};
     let platform = project.slice_config.platform_size;
     let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
-    ensure!(list.len() <= 64, "zu viele Löcher ({})", list.len());
     let before = ModelState::of(model);
     let n_before = model.holes.count();
     let params = model.supports.active().map(|s| s.params.clone());
-    model.set_holes(list, &platform)?;
+    model.adopt_drilled(list, drilled, &platform)?;
     let removed = remove_supports_in_holes(model);
     model.holes.preview = None;
     model.holes.last_effects = effects;
+    model.holes.drilled_at = Some(std::time::Instant::now());
+    model.holes.note = None;
     let kind = HoleChange::between(n_before, model.holes.count());
     // mit Stützen offen für die neu erzeugten (ORSA oder Assistent): ein ⌘Z für beides
     history.track_state(id, StateChange::Holes { kind, assistant }, before, params.is_some());
     let mut tasks: Vec<Box<dyn crate::task::Task>> = vec![Box::new(crate::task::MeshAnalysis::new(model))];
     let regenerating = match (regenerate, params) {
         (true, Some(params)) => {
-            tasks.push(Box::new(crate::task::GenerateSupports::generate(model, params, true)));
+            // Herkunft wie das Bohren: durch den Assistenten → seine Stützen (H5)
+            let origin = if assistant { crate::core::project::supports::Origin::Assistant } else { crate::core::project::supports::Origin::Ribbon };
+            tasks.push(Box::new(crate::task::GenerateSupports::generate(model, params, true).with_origin(origin)));
             true
         }
         _ => false,
@@ -295,9 +402,42 @@ pub fn drill_holes(
 /// Vorschau ablegen (ersetzt eine offene); Netz unverändert.
 pub fn set_preview(model: &mut Model, holes: Vec<Hole>, effects: Vec<ZoneEffect>, regenerate: bool) {
     model.holes.preview = Some(HolePreview::new(holes, effects, regenerate));
+    model.holes.note = None;
 }
 
-/// „Bohren“ einer Vorschau: angehakte Löcher zu den vorhandenen (neue IDs, falls belegt).
+/// Gleiches Loch an anderer Stelle der Liste (gleiche ID und Achse) – z. B. „Ø vergrößern“.
+fn same_axis(a: &Hole, b: &Hole) -> bool {
+    let d = |x: [f32; 3], y: [f32; 3]| (Vector3::from(x) - Vector3::from(y)).norm();
+    a.id == b.id && d(a.at_mm, b.at_mm) < 1e-3 && d(a.dir, b.dir) < 1e-3
+}
+
+/// Lochliste nach dem „Bohren“ der Vorschau von `model`: angehakte Löcher zu den vorhandenen
+/// (neue IDs, falls belegt); ein Loch mit ID und Achse eines vorhandenen ersetzt dieses (anderer
+/// Ø). Dazu „Stützen neu erzeugen“ und Vorher/Nachher der Auswahl.
+pub fn preview_list(model: &Model) -> Result<(Vec<Hole>, bool, Vec<ZoneEffect>)> {
+    let preview = model.holes.preview.as_ref().ok_or_else(|| anyhow!("{}", tr!("No hole preview open")))?;
+    let mut list = model.holes.list().to_vec();
+    let mut next = holes::next_id(&list);
+    let mut changed = 0;
+    for mut h in preview.chosen() {
+        if let Some(old) = list.iter_mut().find(|x| same_axis(x, &h)) {
+            *old = h;
+            changed += 1;
+            continue;
+        }
+        if list.iter().any(|x| x.id == h.id) {
+            h.id = next;
+        }
+        next = next.max(h.id + 1);
+        list.push(h);
+        changed += 1;
+    }
+    ensure!(changed > 0, "{}", tr!("No hole ticked"));
+    ensure!(list.len() <= 64, "zu viele Löcher ({})", list.len());
+    Ok((list, preview.regenerate_supports, preview.chosen_effects()))
+}
+
+/// „Bohren“ einer Vorschau (im aufrufenden Thread; die App nutzt [`crate::task::DrillHoles`]).
 pub fn apply_preview(
     project: &mut crate::core::project::Project,
     history: &mut crate::core::history::History,
@@ -305,18 +445,119 @@ pub fn apply_preview(
     assistant: bool,
 ) -> Result<Drilled> {
     let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
-    let preview = model.holes.preview.clone().ok_or_else(|| anyhow!("Keine Loch-Vorschau offen"))?;
-    let mut list = model.holes.list().to_vec();
-    let mut next = holes::next_id(&list);
-    for mut h in preview.chosen() {
-        if list.iter().any(|x| x.id == h.id) {
-            h.id = next;
-        }
-        next = next.max(h.id + 1);
-        list.push(h);
+    let (list, regenerate, effects) = preview_list(model)?;
+    drill_holes(project, history, id, list, regenerate, effects, assistant)
+}
+
+// ---------------------------------------------------------------- Vorschläge (Hintergrund)
+
+/// Mulde, auf die sich ein Vorschlag beschränkt (aus einer Zone der Risikokarte bzw. einem Rest
+/// nach dem Bohren). Zugeordnet wird die Mulde gleicher Art mit dem nächsten Wert und Ort.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneFilter {
+    pub kind: analyze::PocketKind,
+    /// Kennzahl (Saugnapf mm², sonst mm³)
+    pub value: f32,
+    /// Ort (Analyse-Rahmen der aktuellen Lage, mm), falls bekannt
+    pub at_mm: Option<[f32; 3]>,
+    /// Höhenbereich, falls bekannt
+    pub z_mm: Option<[f32; 2]>,
+}
+
+impl ZoneFilter {
+    /// Filter zu einer Zone der Risikokarte (nur Saugnapf, Harzfalle, Hohlraum).
+    pub fn of_zone(z: &supportgen::RiskZone) -> Option<Self> {
+        let kind = pocket_kind(z.kind)?;
+        Some(Self { kind, value: z.value, at_mm: Some(z.at_mm), z_mm: Some(z.z_mm) })
     }
-    ensure!(list.len() > model.holes.count(), "Kein Loch angehakt");
-    drill_holes(project, history, id, list, preview.regenerate_supports, preview.chosen_effects(), assistant)
+}
+
+/// Art der Mulde zu einer Risiko-Art (Löcher helfen nur bei diesen).
+pub fn pocket_kind(kind: supportgen::RiskKind) -> Option<analyze::PocketKind> {
+    use analyze::PocketKind as P;
+    use supportgen::RiskKind as R;
+    match kind {
+        R::SuctionCup => Some(P::SuctionCup),
+        R::ResinTrap => Some(P::ResinTrap),
+        R::ClosedVoid => Some(P::ClosedCavity),
+        _ => None,
+    }
+}
+
+/// Was die Vorschau rechnen soll.
+#[derive(Clone, Debug)]
+pub enum PreviewJob {
+    /// Vorschläge der Engine (alle Mulden bzw. nur die zum Filter)
+    Suggest(Option<ZoneFilter>),
+    /// gegebene Löcher (Netzkoordinaten), z. B. „Ø vergrößern“ oder geänderte Auswahl
+    Holes(Vec<Hole>),
+}
+
+/// Ergebnis einer Vorschau-Rechnung: Löcher (Netzkoordinaten) und Vorher/Nachher.
+#[derive(Clone, Debug, Default)]
+pub struct PreviewOutcome {
+    pub holes: Vec<Hole>,
+    pub effects: Vec<ZoneEffect>,
+    /// Hinweis, falls kein Loch vorgeschlagen werden konnte
+    pub note: Option<String>,
+}
+
+/// Index der Mulde in `a`, die zu `f` passt (gleiche Art, nächster Wert und Ort).
+fn matching_pocket(a: &analyze::Analysis, f: &ZoneFilter) -> Option<usize> {
+    use analyze::PocketKind as P;
+    let list = match f.kind {
+        P::SuctionCup => &a.suction_cups,
+        P::ResinTrap => &a.resin_traps,
+        P::ClosedCavity => &a.closed_cavities,
+    };
+    let value = |p: &analyze::Pocket| if f.kind == P::SuctionCup { p.max_area_mm2 } else { p.volume_mm3 };
+    let cost = |p: &analyze::Pocket| {
+        let v = (value(p) - f.value).abs() / f.value.abs().max(1.0);
+        let at = f.at_mm.map_or(0.0, |at| {
+            let c = Vector3::new(p.centroid_mm[0], p.centroid_mm[1], 0.5 * (p.z_from_mm + p.z_to_mm));
+            (c - Vector3::from(at)).norm() / 10.0
+        });
+        v + at
+    };
+    (0..list.len()).min_by(|&i, &j| cost(&list[i]).total_cmp(&cost(&list[j])))
+}
+
+/// Vorschau rechnen (Hintergrund): Netz in Weltlage wie `export_model` (Rahmen der Engine,
+/// Drehung 0), Analyse wie die Risikokarte, Vorschläge bzw. gegebene Löcher, Vorher/Nachher auf
+/// einer gebohrten Kopie. `existing`: schon gebohrte Löcher (für freie IDs).
+pub fn compute_preview(mesh: &Mesh, visible_faces: &[Vec<u32>], existing: &[Hole], job: &PreviewJob) -> Result<PreviewOutcome> {
+    let input = crate::core::project::supports::EngineInput::new(mesh, visible_faces, None);
+    let rot = [0.0; 3];
+    let analysis = analyze::analyze(&input.mesh, rot, &analyze::AnalysisParams::default(), &input.cosmetic);
+    let world: Vec<Hole> = match job {
+        PreviewJob::Holes(local) => to_world(mesh, local),
+        PreviewJob::Suggest(filter) => {
+            let mut s = holes::suggest_holes(&input.mesh, rot, &analysis, &input.cosmetic);
+            if let Some(f) = filter {
+                let index = matching_pocket(&analysis, f);
+                let own: Vec<_> = s.iter().filter(|h| h.zone.kind == f.kind && Some(h.zone.index) == index).cloned().collect();
+                // Saugnapf, der später zum Hohlraum wird: dessen Löcher lösen ihn mit
+                let overlap = |h: &holes::HoleSuggestion| f.z_mm.is_some_and(|z| h.zone.z_from_mm <= z[1] && z[0] <= h.zone.z_to_mm);
+                s = match own.is_empty() && f.kind == analyze::PocketKind::SuctionCup {
+                    true => s.into_iter().filter(|h| h.zone.kind == analyze::PocketKind::ClosedCavity && overlap(h)).collect(),
+                    false => own,
+                };
+            }
+            let frame = holes::Frame::of(&input.mesh, rot);
+            let first = holes::next_id(existing);
+            s.iter().enumerate().map(|(i, h)| h.to_hole(first + i as u32, &frame)).collect()
+        }
+    };
+    if world.is_empty() {
+        let note = tr!("No suitable spot for a hole found here (visible faces or walls too thick) – tilting the model may help.");
+        return Ok(PreviewOutcome { note: Some(note.to_owned()), ..Default::default() });
+    }
+    let (effects, _) = holes::preview_effects(&input.mesh, rot, &world, &analysis, &input.cosmetic)?;
+    let holes = match job {
+        PreviewJob::Holes(local) => local.clone(),
+        PreviewJob::Suggest(_) => to_local(mesh.transformation_matrix(), mesh.scale(), &world)?,
+    };
+    Ok(PreviewOutcome { holes, effects, note: None })
 }
 
 /// Projektdatei: Abschnitt mit den Löchern je Modell (Index in `Project::models`). Binär:
@@ -393,7 +634,7 @@ pub fn decode(bytes: &[u8], models: &mut [Model]) {
         }
         model.holes.list = list;
         model.holes.original = Some(Arc::new(MeshInner { vertices: vertices.into_boxed_slice(), faces: faces.into_boxed_slice() }));
-        model.holes.origin = (origin.len() == model.mesh.face_count()).then(|| Arc::from(origin));
+        model.holes.set_origin((origin.len() == model.mesh.face_count()).then(|| Arc::from(origin)));
     }
 }
 

@@ -228,7 +228,38 @@ impl egui::Plugin for AccessKitPaintOrder {
     }
 
     fn on_end_pass(&mut self, ctx: &Context) {
+        uncover_drag_backgrounds(ctx);
         sort_accesskit_root(ctx);
+    }
+}
+
+/// ORSA (H2): Ziehflächen ohne Klick (z. B. „Ziehen zum Scrollen“ einer ScrollArea) aus der
+/// Trefferprüfung der Bedienungshilfen nehmen, wenn sie klickbare Widgets überdecken. egui legt
+/// die Ziehfläche einer ScrollArea im AccessKit-Baum hinter den Inhalt; die Trefferprüfung geht
+/// die Kinder von hinten durch und fand so – sobald der Inhalt scrollte – die Fläche (ohne
+/// AXPress) statt des Knopfs darunter. Die Fläche bleibt im Baum, nur ohne Lage.
+fn uncover_drag_backgrounds(ctx: &Context) {
+    let covering: Vec<Id> = ctx.viewport(|v| {
+        (v.this_pass.widgets.layers())
+            .flat_map(|(_, ws)| {
+                let clickable: Vec<egui::Pos2> = (ws.iter())
+                    .filter(|w| w.sense.senses_click() && w.interact_rect.is_positive())
+                    .map(|w| w.interact_rect.center())
+                    .collect();
+                (ws.iter())
+                    .filter(move |w| {
+                        let drag_only = w.sense.senses_drag() && !w.sense.senses_click();
+                        // nur Widgets mit eigenem AccessKit-Knoten (fokussierbar)
+                        drag_only
+                            && w.sense.is_focusable()
+                            && clickable.iter().any(|&c| w.interact_rect.contains(c))
+                    })
+                    .map(|w| w.id)
+            })
+            .collect()
+    });
+    for id in covering {
+        ctx.accesskit_node_builder(id, |node| node.clear_bounds());
     }
 }
 
@@ -873,5 +904,54 @@ mod tests {
         let scene = hit(&out, center(&cancel_node)).expect("Szene");
         h.ax_click(scene);
         assert_eq!(h.scene, 1);
+    }
+
+    /// H2: In einer ScrollArea, deren Inhalt scrollt, findet die Trefferprüfung an der Stelle
+    /// eines Knopfs den Knopf – nicht die Ziehfläche („Ziehen zum Scrollen“), die egui im Baum
+    /// hinter den Inhalt hängt. Ohne das Plugin landete sie auf der Fläche (ohne AXPress).
+    #[test]
+    fn buttons_in_scrolling_areas_are_found_by_hit_testing() {
+        fn run(ctx: &Context) -> egui::FullOutput {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
+                ..Default::default()
+            };
+            ctx.run(raw, |ctx| {
+                egui::SidePanel::right("chat").exact_width(300.0).show(ctx, |ui| {
+                    egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                        for i in 0..40 {
+                            ui.label(format!("Zeile {i}"));
+                        }
+                        ui.horizontal(|ui| {
+                            let _ = ui.button("Bohren");
+                            let _ = ui.button("So lassen");
+                        });
+                    });
+                });
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_rect(ui.max_rect(), Sense::click());
+                });
+            })
+        }
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        run(&ctx);
+        let out = run(&ctx);
+        let (bohren, node) = node_by_label(&out, "Bohren");
+        let covered = hit(&out, center(&node));
+        assert!(covered.is_some_and(|id| id != bohren), "Ausgangslage: Ziehfläche überdeckt den Knopf");
+
+        ctx.add_plugin(AccessKitPaintOrder);
+        run(&ctx);
+        let out = run(&ctx);
+        for label in ["Bohren", "So lassen"] {
+            let (id, node) = node_by_label(&out, label);
+            assert_eq!(hit(&out, center(&node)), Some(id), "{label}");
+            assert!(node.supports_action(accesskit::Action::Click));
+        }
+        // die Ziehfläche bleibt im Baum, nur ohne Lage
+        let area = covered.unwrap();
+        let (_, node) = nodes(&out).into_iter().find(|(id, _)| *id == area).expect("Ziehfläche");
+        assert!(node.bounds().is_none());
     }
 }

@@ -79,6 +79,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     }
     // ORSA: „Zeigen“ einer Risiko-Zone – Kamera gleitet hin, Zone pulsiert
     crate::interface::risk_overlay::update(app, ctx, rect, now);
+    crate::interface::holes::update(app, ctx, rect, now);
     if app.state.camera_fit.step(&mut app.camera, now) {
         ctx.request_repaint();
     }
@@ -190,6 +191,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     painter.add(Callback::new_paint_callback(rect, callback));
     crate::interface::scene_hints::markers(app, painter, rect, &vp, response.hover_pos());
     crate::interface::risk_overlay::pulse_ring(app, painter, rect, &vp);
+    crate::interface::holes::paint(app, painter, rect, &vp);
 
     paint_area_selection(painter, app, &rect, px);
     let gizmo = app.config.render.basis_size;
@@ -202,6 +204,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     crate::interface::risk_overlay::legend(app, ctx, rect);
     crate::interface::cards::ui(app, ctx, rect, true);
     crate::interface::scene_hints::orient_preview(app, ctx, ui, rect, &vp);
+    crate::interface::holes::fallback_bar(app, ctx, rect);
 
     // Can't just use `response.contains_pointer()` since the hover overlay can
     // take focus away from the viewport.

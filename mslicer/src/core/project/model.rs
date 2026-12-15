@@ -1,8 +1,8 @@
-use std::{f32::consts::TAU, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use bitflags::bitflags;
 use common::{
-    color::{LinearRgb, START_COLOR},
+    color::{LinearRgb, SRgb},
     id_type,
     serde::{Deserializer, Serializer},
     units::{CubicMilimeters, Milimeters},
@@ -147,7 +147,7 @@ impl Model {
     }
 
     pub fn randomize_color(&mut self) -> &mut Self {
-        self.color = random_color(rand::random::<f32>);
+        self.color = next_model_color();
         self
     }
 
@@ -382,58 +382,104 @@ impl PartialEq for Model {
 
 id_type!(ModelId, u32);
 
-/// ORSA: Zufällige Modellfarbe ohne Rot und Orange – das sind Signalfarben (Überhänge, Fehler).
-/// `random` liefert Werte in [0, 1).
-pub fn random_color(mut random: impl FnMut() -> f32) -> LinearRgb<f32> {
-    for _ in 0..32 {
-        let color = START_COLOR.hue_shift(random() * TAU).to_linear_srgb();
-        if !is_signal_hue(&color) {
-            return color;
-        }
-    }
-    // Gegenpol des Startrots (Blaugrün)
-    START_COLOR.hue_shift(TAU / 2.0).to_linear_srgb()
+/// ORSA: Farbtonbereich der Modellfarben (HSV, Grad): Blau bis Violett. Die übrigen Töne sind
+/// belegt – Rot/Orange (Überhänge, Fehler), Bernstein um 50–90° (Risiken), Grün um 90–170°
+/// (Stützen, `SUPPORT_COLOR`), Cyan um 170–200° (Löcher), Magenta/Rot ab 330°.
+pub const MODEL_HUES: std::ops::RangeInclusive<f32> = 200.0..=320.0;
+/// Sättigung und Helligkeit (HSV) der Modellfarben: mittlere Sättigung, hell genug für die
+/// Schattierung.
+const MODEL_SATURATION: f32 = 0.5;
+const MODEL_VALUE: f32 = 0.85;
+
+/// ORSA: Farbe des `n`-ten Modells: Farbton im Bereich [`MODEL_HUES`], nach dem goldenen Schnitt
+/// verteilt (ab `start` in [0, 1)) – aufeinanderfolgende Modelle bekommen paarweise
+/// verschiedene, gut gestreute Töne.
+pub fn model_color(n: u32, start: f32) -> LinearRgb<f32> {
+    const GOLDEN: f64 = 0.618_033_988_749_895; // (√5 − 1) / 2
+    let t = (start as f64 + n as f64 * GOLDEN).rem_euclid(1.0) as f32;
+    let hue = MODEL_HUES.start() + t * (MODEL_HUES.end() - MODEL_HUES.start());
+    hsv_to_srgb(hue, MODEL_SATURATION, MODEL_VALUE).to_linear_rgb()
 }
 
-/// Farbton (HSV, Grad) im Bereich Rot/Orange: 0–50° und 330–360°.
-fn is_signal_hue(color: &LinearRgb<f32>) -> bool {
-    let c = color.to_srgb();
-    let (r, g, b) = (c.r.clamp(0.0, 1.0), c.g.clamp(0.0, 1.0), c.b.clamp(0.0, 1.0));
-    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-    let d = max - min;
-    if d <= 1e-6 {
-        return false; // Grau
-    }
-    let h = if max == r {
-        60.0 * ((g - b) / d).rem_euclid(6.0)
-    } else if max == g {
-        60.0 * ((b - r) / d + 2.0)
-    } else {
-        60.0 * ((r - g) / d + 4.0)
+/// ORSA: Nächste Modellfarbe dieses Programmlaufs ([`model_color`] mit fortlaufender Nummer und
+/// zufälligem Anfang).
+pub fn next_model_color() -> LinearRgb<f32> {
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicU32, Ordering},
     };
-    !(50.0..330.0).contains(&h)
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    static START: OnceLock<f32> = OnceLock::new();
+    let start = *START.get_or_init(rand::random::<f32>);
+    model_color(NEXT.fetch_add(1, Ordering::Relaxed), start)
+}
+
+fn hsv_to_srgb(hue: f32, s: f32, v: f32) -> SRgb<f32> {
+    let c = v * s;
+    let h = hue.rem_euclid(360.0) / 60.0;
+    let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    SRgb::new(r + m, g + m, b + m)
 }
 
 #[cfg(test)]
 mod color_tests {
     use super::*;
 
-    /// Keine Zufallsfarbe im Bereich Rot/Orange; die übrigen Farbtöne kommen vor.
+    /// Farbton (Grad), Sättigung und Helligkeit (HSV) einer Farbe.
+    fn hsv(color: &LinearRgb<f32>) -> (f32, f32, f32) {
+        let c = color.to_srgb();
+        let (r, g, b) = (c.r.clamp(0.0, 1.0), c.g.clamp(0.0, 1.0), c.b.clamp(0.0, 1.0));
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let d = max - min;
+        let h = if d <= 1e-6 {
+            0.0
+        } else if max == r {
+            60.0 * ((g - b) / d).rem_euclid(6.0)
+        } else if max == g {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        (h, if max > 0.0 { d / max } else { 0.0 }, max)
+    }
+
+    /// Modellfarben nur Blau bis Violett (200–320°) mit mittlerer Sättigung – weg von Rot/Orange,
+    /// Bernstein, Grün (Stützen) und Cyan (Löcher); n Modelle bekommen paarweise verschiedene Töne.
     #[test]
-    fn random_color_avoids_red_and_orange() {
-        let mut hits = 0;
-        for k in 0..720 {
-            let x = k as f32 / 720.0;
-            let mut first = true;
-            // erster Zug = x; abgelehnt → weiter mit festen Werten
-            let mut seq = || if std::mem::take(&mut first) { x } else { 0.5 };
-            let color = random_color(&mut seq);
-            assert!(!is_signal_hue(&color), "Zug {x}: {color:?}");
-            hits += (color != START_COLOR.hue_shift(0.5 * TAU).to_linear_srgb()) as usize;
+    fn model_colors_stay_blue_to_violet_and_differ() {
+        for start in [0.0, 0.13, 0.5, 0.77, 0.999] {
+            let hues: Vec<f32> = (0..12)
+                .map(|n| {
+                    let (h, s, v) = hsv(&model_color(n, start));
+                    assert!((199.5..=320.5).contains(&h), "Modell {n} ab {start}: {h}°");
+                    assert!((0.4..=0.6).contains(&s), "Sättigung {s}");
+                    assert!((0.75..=0.95).contains(&v), "Helligkeit {v}");
+                    h
+                })
+                .collect();
+            for (i, a) in hues.iter().enumerate() {
+                for b in &hues[i + 1..] {
+                    assert!((a - b).abs() > 1.0, "gleicher Ton {a}° ab {start}: {hues:?}");
+                }
+            }
+            // die ersten drei liegen weit auseinander
+            for (i, a) in hues[..3].iter().enumerate() {
+                for b in &hues[i + 1..3] {
+                    assert!((a - b).abs() > 25.0, "zu nah: {:?}", &hues[..3]);
+                }
+            }
         }
-        assert!(hits > 360, "zu viele Ablehnungen: {hits}");
-        // das alte Orange (Startfarbe leicht verschoben) ist ausgeschlossen
-        assert!(is_signal_hue(&START_COLOR.to_linear_srgb()));
-        assert!(is_signal_hue(&START_COLOR.hue_shift(0.6).to_linear_srgb()));
+        let (a, b) = (next_model_color(), next_model_color());
+        assert_ne!(a, b);
+        assert!(MODEL_HUES.contains(&hsv(&a).0.round()));
     }
 }
