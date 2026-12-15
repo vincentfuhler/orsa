@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use common::units::Milimeter;
-use egui::{Button, DragValue, Ui, Widget};
+use egui::{Button, Ui, Widget};
 use egui_phosphor::regular::LINE_SEGMENT;
 use slicer::geometry::mesh::MeshBuilder;
 use tools::supports::auto::route_support;
@@ -21,20 +21,20 @@ pub fn advanced(app: &mut App, ui: &mut Ui) {
     ui.collapsing(tr!("Auto Placement"), |ui| {
         grid("auto_placement").show(ui, |ui| {
             ui.label(tr!("Max Angle"));
-            DragValue::new(&mut config.max_angle).speed(0.01).ui(ui);
+            crate::interface::components::drag_value(&mut config.max_angle).speed(0.01).ui(ui);
             ui.end_row();
 
             ui.label(tr!("Edge Angle Delta"));
-            DragValue::new(&mut config.edge_angle_delta).ui(ui);
+            crate::interface::components::drag_value(&mut config.edge_angle_delta).ui(ui);
             ui.end_row();
 
             ui.label(tr!("Edge Support Spacing"));
-            DragValue::new(&mut config.edge_support_spacing).ui(ui);
+            crate::interface::components::drag_value(&mut config.edge_support_spacing).ui(ui);
             ui.end_row();
 
             ui.label(tr!("Minimum Support Spacing"));
             ui.horizontal(|ui| {
-                DragValue::new(&mut config.min_spacing).ui(ui);
+                crate::interface::components::drag_value(&mut config.min_spacing).ui(ui);
                 ui.take_available_width();
             });
             ui.end_row();
@@ -44,7 +44,7 @@ pub fn advanced(app: &mut App, ui: &mut Ui) {
     ui.collapsing(tr!("Mesh"), |ui| {
         grid("mesh").show(ui, |ui| {
             ui.label(tr!("Resolution"));
-            DragValue::new(&mut app.project.support_config.mesh_resolution).ui(ui);
+            crate::interface::components::drag_value(&mut app.project.support_config.mesh_resolution).ui(ui);
             ui.end_row();
         });
     });
@@ -56,7 +56,7 @@ pub fn advanced(app: &mut App, ui: &mut Ui) {
             ui.label(tr!("Offset"));
             ui.horizontal(|ui| {
                 config.raft_offset.with::<Milimeter, _>(|x| {
-                    DragValue::new(x).suffix(tr!(" mm")).speed(0.1).ui(ui);
+                    crate::interface::components::drag_value(x).suffix(tr!(" mm")).speed(0.1).ui(ui);
                 });
                 ui.take_available_width();
             });

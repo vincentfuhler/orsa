@@ -2,7 +2,7 @@ use std::{fs, net::Ipv4Addr, str::FromStr, sync::Arc, time::Duration};
 
 use clone_macro::clone;
 use common::slice::format::RasterFormat;
-use egui::{ComboBox, Context, DragValue, OutputCommand, Ui};
+use egui::{ComboBox, Context, OutputCommand, Ui};
 use egui_phosphor::regular::COPY;
 use notify_rust::Notification;
 use remote_print::client::Client;
@@ -107,7 +107,7 @@ pub(crate) fn network_settings(app: &mut App, ui: &mut Ui, ctx: &Context) {
             for (proto, port) in [(tr!("MQTT"), mqtt), (tr!("HTTP"), http), (tr!("UDP"), udp)] {
                 ui.label(proto);
                 ui.horizontal(|ui| {
-                    ui.add_enabled(!initialized, DragValue::new(port));
+                    ui.add_enabled(!initialized, crate::interface::components::drag_value(port));
                     if initialized && ui.button(crate::i18n::tr(COPY)).clicked() {
                         ctx.send_cmd(OutputCommand::CopyText(port.to_string()));
                     }
@@ -170,7 +170,7 @@ pub(crate) fn network_settings(app: &mut App, ui: &mut Ui, ctx: &Context) {
         let last_timeout = config.timeout;
         ui.horizontal(|ui| {
             ui.add(
-                DragValue::new(&mut config.timeout)
+                crate::interface::components::drag_value(&mut config.timeout)
                     .suffix("s")
                     .max_decimals(1)
                     .speed(0.1)

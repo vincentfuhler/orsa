@@ -1,5 +1,5 @@
 use common::units::Micrometer;
-use egui::{Button, ComboBox, DragValue, RichText, Ui, Widget, vec2};
+use egui::{Button, ComboBox, RichText, Ui, Widget, vec2};
 use egui_phosphor::regular::INFO;
 use tools::phonograph_record::audio::{Channels, Equalization};
 
@@ -88,27 +88,27 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
             ui.end_row();
 
             ui.label(tr!("Outer Radius"));
-            DragValue::new(tool.outer_radius.raw_mut())
+            crate::interface::components::drag_value(tool.outer_radius.raw_mut())
                 .suffix(tr!(" mm"))
                 .ui(ui);
             ui.end_row();
 
             ui.label(tr!("Inner Radius"));
-            DragValue::new(tool.inner_radius.raw_mut())
+            crate::interface::components::drag_value(tool.inner_radius.raw_mut())
                 .suffix(tr!(" mm"))
                 .ui(ui);
             ui.end_row();
 
             // todo: make a dropdown
             ui.label(tr!("Hole Radius"));
-            DragValue::new(tool.hole_radius.raw_mut())
+            crate::interface::components::drag_value(tool.hole_radius.raw_mut())
                 .suffix(tr!(" mm"))
                 .ui(ui);
             ui.end_row();
 
             ui.label(tr!("Thickness"));
             ui.horizontal(|ui| {
-                DragValue::new(tool.thickness.raw_mut())
+                crate::interface::components::drag_value(tool.thickness.raw_mut())
                     .suffix(tr!(" mm"))
                     .ui(ui);
                 ui.take_available_width();
@@ -122,7 +122,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
             ui.label(tr!("Pitch"));
             ui.horizontal(|ui| {
                 tool.pitch.with::<Micrometer, _>(|x| {
-                    DragValue::new(x).suffix(" μm").ui(ui);
+                    crate::interface::components::drag_value(x).suffix(" μm").ui(ui);
                 });
                 ui.take_available_width();
             });
@@ -130,24 +130,24 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
             ui.label(tr!("Width"));
             tool.width.with::<Micrometer, _>(|x| {
-                DragValue::new(x).suffix(" μm").ui(ui);
+                crate::interface::components::drag_value(x).suffix(" μm").ui(ui);
             });
             ui.end_row();
 
             ui.label(tr!("Modulation"));
             tool.modulation.with::<Micrometer, _>(|x| {
-                DragValue::new(x).suffix(" μm").ui(ui);
+                crate::interface::components::drag_value(x).suffix(" μm").ui(ui);
             });
             ui.end_row();
 
             ui.label(tr!("Resolution"));
-            DragValue::new(&mut tool.groove_resolution)
+            crate::interface::components::drag_value(&mut tool.groove_resolution)
                 .suffix(tr!(" Hz"))
                 .ui(ui);
             ui.end_row();
 
             ui.label(tr!("Playback Speed"));
-            DragValue::new(&mut tool.rpm).suffix(tr!(" RPM")).ui(ui);
+            crate::interface::components::drag_value(&mut tool.rpm).suffix(tr!(" RPM")).ui(ui);
             ui.end_row();
         });
     });

@@ -5,7 +5,7 @@ use common::{
     units::{Milimeter, Milimeters},
 };
 use egui::{
-    Button, CollapsingHeader, Color32, ComboBox, DragValue, Ui, Widget, emath::OrderedFloat, vec2,
+    Button, CollapsingHeader, Color32, ComboBox, Ui, Widget, emath::OrderedFloat, vec2,
 };
 use egui_plot::{Line, Plot};
 use nalgebra::{Rotation3, Scale3, Vector2, Vector3};
@@ -56,12 +56,12 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         ui.end_row();
 
         ui.label(tr!("Padding"));
-        ui.add_enabled(edit, DragValue::new(&mut tool.config.padding).suffix(tr!(" mm")));
+        ui.add_enabled(edit, crate::interface::components::drag_value(&mut tool.config.padding).suffix(tr!(" mm")));
         ui.end_row();
 
         ui.label(tr!("Segment Steps"));
         ui.horizontal(|ui| {
-            ui.add_enabled(edit, DragValue::new(&mut tool.config.segment_steps));
+            ui.add_enabled(edit, crate::interface::components::drag_value(&mut tool.config.segment_steps));
             ui.take_available_width();
         });
         ui.end_row();
@@ -71,26 +71,26 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     ui.collapsing(tr!("Annealing"), |ui| {
         grid("annealing").show(ui, |ui| {
             ui.label(tr!("Start Temperature"));
-            ui.add_enabled(edit, DragValue::new(&mut tool.config.start_temp));
+            ui.add_enabled(edit, crate::interface::components::drag_value(&mut tool.config.start_temp));
             ui.end_row();
 
             ui.label(tr!("End Temperature"));
-            ui.add_enabled(edit, DragValue::new(&mut tool.config.end_temp));
+            ui.add_enabled(edit, crate::interface::components::drag_value(&mut tool.config.end_temp));
             ui.end_row();
 
             ui.label(tr!("Iterations"));
-            ui.add_enabled(edit, DragValue::new(&mut tool.config.iters));
+            ui.add_enabled(edit, crate::interface::components::drag_value(&mut tool.config.iters));
             ui.end_row();
 
             ui.label(tr!("Cooling"));
             ui.horizontal(|ui| {
-                ui.add_enabled(edit, DragValue::new(&mut tool.config.cooling));
+                ui.add_enabled(edit, crate::interface::components::drag_value(&mut tool.config.cooling));
                 ui.take_available_width();
             });
             ui.end_row();
 
             ui.label(tr!("Bounds Penalty"));
-            ui.add_enabled(edit, DragValue::new(&mut tool.config.bounds_penalty));
+            ui.add_enabled(edit, crate::interface::components::drag_value(&mut tool.config.bounds_penalty));
             ui.end_row();
         });
     });

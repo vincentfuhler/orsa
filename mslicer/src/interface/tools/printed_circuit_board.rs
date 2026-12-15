@@ -1,7 +1,7 @@
 use std::{fs::File, io::Write};
 
 use common::units::Micrometer;
-use egui::{Align, Button, ComboBox, DragValue, Layout, Ui, Widget, vec2};
+use egui::{Align, Button, ComboBox, Layout, Ui, Widget, vec2};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular::{BOUNDING_BOX, EYE, INFO, TRASH};
 use tools::misc::alignment::Alignment;
@@ -120,7 +120,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
     grid("").show(ui, |ui| {
         ui.label(tr!("Exposure"));
         ui.horizontal(|ui| {
-            DragValue::new(tool.exposure_time.raw_mut())
+            crate::interface::components::drag_value(tool.exposure_time.raw_mut())
                 .suffix(" s")
                 .speed(0.1)
                 .range(0.0..=f32::MAX)
@@ -144,7 +144,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
         ui.label(tr!("Circle Error"));
         tool.max_circle_error.with::<Micrometer, _>(|x| {
-            DragValue::new(x)
+            crate::interface::components::drag_value(x)
                 .suffix(" μm")
                 .speed(1.0)
                 .range(1.0..=f32::MAX)
@@ -163,9 +163,9 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
                 ui.label(crate::i18n::tr(INFO)).on_hover_text(tr!("Applied before flip"));
             });
             ui.horizontal(|ui| {
-                ui.add(DragValue::new(tool.pre_offset.x.raw_mut()).speed(0.1));
+                ui.add(crate::interface::components::drag_value(tool.pre_offset.x.raw_mut()).speed(0.1));
                 ui.label("×");
-                ui.add(DragValue::new(tool.pre_offset.y.raw_mut()).speed(0.1));
+                ui.add(crate::interface::components::drag_value(tool.pre_offset.y.raw_mut()).speed(0.1));
             });
             ui.end_row();
 
@@ -174,9 +174,9 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
                 ui.label(crate::i18n::tr(INFO)).on_hover_text(tr!("Applied after flip"));
             });
             ui.horizontal(|ui| {
-                ui.add(DragValue::new(tool.post_offset.x.raw_mut()).speed(0.1));
+                ui.add(crate::interface::components::drag_value(tool.post_offset.x.raw_mut()).speed(0.1));
                 ui.label("×");
-                ui.add(DragValue::new(tool.post_offset.y.raw_mut()).speed(0.1));
+                ui.add(crate::interface::components::drag_value(tool.post_offset.y.raw_mut()).speed(0.1));
                 ui.take_available_width();
             });
             ui.end_row();
@@ -188,11 +188,11 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         ui.collapsing(tr!("Flip"), |ui| {
             grid("").show(ui, |ui| {
                 ui.label(tr!("Angle"));
-                DragValue::new(&mut tool.flip.angle).suffix("°").ui(ui);
+                crate::interface::components::drag_value(&mut tool.flip.angle).suffix("°").ui(ui);
                 ui.end_row();
 
                 ui.label(tr!("Offset"));
-                DragValue::new(tool.flip.offset.raw_mut())
+                crate::interface::components::drag_value(tool.flip.offset.raw_mut())
                     .suffix(tr!(" mm"))
                     .ui(ui);
                 ui.end_row();

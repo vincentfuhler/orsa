@@ -163,6 +163,8 @@ pub fn apply(ctx: &Context, preference: ThemePreference) -> Theme {
         s.spacing.interact_size.y = 22.0;
         s.spacing.window_margin = egui::Margin::same(10);
         s.spacing.menu_margin = egui::Margin::same(8);
+        // mslicer-ai: Zahlen in Eingabefeldern nach Oberflächensprache („43,5°“ bzw. „43.5°“)
+        s.number_formatter = egui::style::NumberFormatter::new(crate::i18n::format_number);
     });
     theme
 }

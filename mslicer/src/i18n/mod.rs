@@ -69,6 +69,59 @@ fn group_thousands(n: u64, sep: char) -> String {
     out
 }
 
+/// Einzahl oder Mehrzahl nach `n` (Deutsch wie Englisch: nur genau 1 ist Einzahl, auch „0 Objekte“).
+/// Beide Formen übersetzt übergeben: `plural(n, tr!("object"), tr!("objects"))`.
+pub fn plural<'a>(n: impl TryInto<u64>, one: &'a str, many: &'a str) -> &'a str {
+    if n.try_into().is_ok_and(|n| n == 1) { one } else { many }
+}
+
+/// Anzahl mit passendem Wort: „1 Objekt“, „3 Objekte“, „1.234 Dreiecke“ (Tausendertrennzeichen
+/// nach Sprache). Beide Formen übersetzt übergeben: `count(n, tr!("object"), tr!("objects"))`.
+pub fn count(n: impl TryInto<u64>, one: &str, many: &str) -> String {
+    let n = n.try_into().unwrap_or(u64::MAX);
+    format!("{} {}", thousands(n), plural(n, one, many))
+}
+
+/// Dezimaltrennzeichen der Oberfläche: Deutsch Komma, Englisch Punkt.
+pub fn decimal_separator() -> char {
+    match language() {
+        Language::German => ',',
+        Language::English => '.',
+    }
+}
+
+/// Zahl für Eingabefelder (`DragValue`, Slider) nach Oberflächensprache: Deutsch „43,5“,
+/// Englisch „43.5“. `decimals` wie bei egui (mindestens … höchstens Nachkommastellen).
+pub fn format_number(value: f64, decimals: std::ops::RangeInclusive<usize>) -> String {
+    with_separator(egui::emath::format_with_decimals_in_range(value, decimals), decimal_separator())
+}
+
+/// Zahl mit fester Zahl an Nachkommastellen nach Oberflächensprache („0,40“ bzw. „0.40“).
+pub fn fixed(value: f64, decimals: usize) -> String {
+    with_separator(format!("{value:.decimals$}"), decimal_separator())
+}
+
+fn with_separator(text: String, sep: char) -> String {
+    if sep == '.' { text } else { text.replace('.', &sep.to_string()) }
+}
+
+/// Liest eine Zahl aus einem Eingabefeld – unabhängig von der Sprache mit Punkt oder Komma als
+/// Dezimaltrennzeichen („43,5“, „43.5“). Stehen beide da, ist das letzte das Dezimaltrennzeichen
+/// und das andere ein Tausendertrennzeichen („1.234,5“, „1,234.5“). Leerzeichen werden
+/// übergangen, „−“ gilt als Minus.
+pub fn parse_number(text: &str) -> Option<f64> {
+    let mut text: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '−' { '-' } else { c })
+        .collect();
+    if let (Some(dot), Some(comma)) = (text.rfind('.'), text.rfind(',')) {
+        let thousands = if dot > comma { ',' } else { '.' };
+        text.retain(|c| c != thousands);
+    }
+    text.replace(',', ".").parse().ok()
+}
+
 fn german() -> &'static HashMap<&'static str, &'static str> {
     GERMAN.get_or_init(|| {
         // spätere Kataloge gewinnen: Ribbon-Begriffe (z. B. „Ausrichten“) vor älteren Einträgen
@@ -181,6 +234,52 @@ mod tests {
         assert_eq!(group_thousands(179_238, '.'), "179.238");
         assert_eq!(group_thousands(179_238, ','), "179,238");
         assert_eq!(group_thousands(12_345_678, ','), "12,345,678");
+    }
+
+    #[test]
+    fn plural_forms() {
+        assert_eq!(plural(0, "object", "objects"), "objects");
+        assert_eq!(plural(1, "object", "objects"), "object");
+        assert_eq!(plural(2_usize, "Objekt", "Objekte"), "Objekte");
+        assert_eq!(plural(-1_i32, "object", "objects"), "objects");
+        assert_eq!(count(1_usize, "Objekt", "Objekte"), "1 Objekt");
+        assert_eq!(count(3_usize, "Objekt", "Objekte"), "3 Objekte");
+        assert_eq!(count(0_u32, "Schicht", "Schichten"), "0 Schichten");
+        // jede Mehrzahl-/Einzahlform im Katalog übersetzt
+        let de = german();
+        for word in ["object", "objects", "triangle", "triangles", "model", "models", "layer", "layers", "step", "steps"] {
+            assert!(de.contains_key(word), "fehlende Übersetzung für {word:?}");
+        }
+        assert_eq!(de["object"], "Objekt");
+        assert_eq!(de["step"], "Schritt");
+    }
+
+    #[test]
+    fn number_format_by_separator() {
+        assert_eq!(with_separator("43.5".into(), ','), "43,5");
+        assert_eq!(with_separator("0.40".into(), ','), "0,40");
+        assert_eq!(with_separator("50.00".into(), '.'), "50.00");
+        assert_eq!(with_separator("12".into(), ','), "12");
+        assert_eq!(with_separator(egui::emath::format_with_decimals_in_range(43.5, 1..=1), ','), "43,5");
+    }
+
+    #[test]
+    fn number_parsing_accepts_dot_and_comma() {
+        assert_eq!(parse_number("43,5"), Some(43.5));
+        assert_eq!(parse_number("43.5"), Some(43.5));
+        assert_eq!(parse_number(" 0,40 "), Some(0.4));
+        assert_eq!(parse_number("−12,25"), Some(-12.25));
+        assert_eq!(parse_number("-3"), Some(-3.0));
+        assert_eq!(parse_number("1.234,5"), Some(1234.5));
+        assert_eq!(parse_number("1,234.5"), Some(1234.5));
+        assert_eq!(parse_number("1 234,5"), Some(1234.5));
+        assert_eq!(parse_number(""), None);
+        assert_eq!(parse_number("abc"), None);
+        // Anzeige und Eingabe passen zusammen
+        for sep in [',', '.'] {
+            let shown = with_separator(egui::emath::format_with_decimals_in_range(-7.25, 2..=2), sep);
+            assert_eq!(parse_number(&shown), Some(-7.25));
+        }
     }
 
     #[test]

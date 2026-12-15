@@ -1080,11 +1080,11 @@ pub fn process(app: &mut App, _ctx: &Context) {
                 apply_scene(app, scene);
                 let text = match preview {
                     true => format!("{} {from}", tr!("Placement preview by")),
-                    false => format!("{} {from} ({count} {})", tr!("Scene updated by"), tr!("objects")),
+                    false => format!("{} {from} ({})", tr!("Scene updated by"), crate::i18n::count(count, tr!("object"), tr!("objects"))),
                 };
                 app.assistant_chat.push_system(match (is_chat(&from), preview) {
                     (true, true) => tr!("Placement preview – apply or discard").to_owned(),
-                    (true, false) => format!("{} ({count} {})", tr!("Scene updated"), tr!("objects")),
+                    (true, false) => format!("{} ({})", tr!("Scene updated"), crate::i18n::count(count, tr!("object"), tr!("objects"))),
                     (false, _) => text.clone(),
                 });
                 app.live.as_mut().unwrap().push_log(text);

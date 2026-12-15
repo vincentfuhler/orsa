@@ -14,6 +14,14 @@ use crate::core::{
 pub mod chart;
 pub mod dragger;
 
+/// mslicer-ai: `DragValue` mit Zahlen nach Oberflächensprache – Anzeige Deutsch „43,5“,
+/// Englisch „43.5“; die Eingabe nimmt Punkt und Komma. Statt `DragValue::new` verwenden.
+pub fn drag_value<Num: egui::emath::Numeric>(value: &mut Num) -> egui::DragValue<'_> {
+    egui::DragValue::new(value)
+        .custom_formatter(crate::i18n::format_number)
+        .custom_parser(crate::i18n::parse_number)
+}
+
 pub fn labeled_separator(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         let width = ui.fonts_mut(|f| {

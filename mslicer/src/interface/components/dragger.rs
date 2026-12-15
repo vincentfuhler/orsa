@@ -14,7 +14,7 @@ pub fn dragger<Num: Numeric>(
     func: fn(DragValue) -> DragValue,
 ) {
     ui.horizontal(|ui| {
-        ui.add(func(DragValue::new(value)));
+        ui.add(func(crate::interface::components::drag_value(value)));
         ui.label(label);
     });
 }
@@ -27,9 +27,9 @@ pub fn vec2<Num: Numeric>(
 ) -> bool {
     let mut edit = false;
     ui.horizontal(|ui| {
-        (func(DragValue::new(&mut val[0])).ui(ui)).being_edited(&mut edit);
+        (func(crate::interface::components::drag_value(&mut val[0])).ui(ui)).being_edited(&mut edit);
         ui.label("×");
-        (func(DragValue::new(&mut val[1])).ui(ui)).being_edited(&mut edit);
+        (func(crate::interface::components::drag_value(&mut val[1])).ui(ui)).being_edited(&mut edit);
     });
     edit
 }
@@ -42,11 +42,11 @@ pub fn vec3<Num: Numeric>(
 ) -> bool {
     let mut edit = false;
     ui.horizontal(|ui| {
-        (func(DragValue::new(&mut val[0])).ui(ui)).being_edited(&mut edit);
+        (func(crate::interface::components::drag_value(&mut val[0])).ui(ui)).being_edited(&mut edit);
         ui.label("×");
-        (func(DragValue::new(&mut val[1])).ui(ui)).being_edited(&mut edit);
+        (func(crate::interface::components::drag_value(&mut val[1])).ui(ui)).being_edited(&mut edit);
         ui.label("×");
-        (func(DragValue::new(&mut val[2])).ui(ui)).being_edited(&mut edit);
+        (func(crate::interface::components::drag_value(&mut val[2])).ui(ui)).being_edited(&mut edit);
     });
     edit
 }
@@ -61,11 +61,11 @@ pub fn vec3_proportional(
     ui.horizontal(|ui| {
         let (x, y, z) = (val[0], val[1], val[2]);
 
-        (func(DragValue::new(&mut val[0])).ui(ui)).being_edited(&mut edit);
+        (func(crate::interface::components::drag_value(&mut val[0])).ui(ui)).being_edited(&mut edit);
         ui.label("×");
-        (func(DragValue::new(&mut val[1])).ui(ui)).being_edited(&mut edit);
+        (func(crate::interface::components::drag_value(&mut val[1])).ui(ui)).being_edited(&mut edit);
         ui.label("×");
-        (func(DragValue::new(&mut val[2])).ui(ui)).being_edited(&mut edit);
+        (func(crate::interface::components::drag_value(&mut val[2])).ui(ui)).being_edited(&mut edit);
 
         if x != val[0] {
             let diff = val[0] / x;
@@ -88,9 +88,9 @@ pub fn height(ui: &mut Ui, slice_height: Milimeters, height: &mut Height) -> boo
     let mut changed = false;
     ui.horizontal(|ui| {
         changed |= match height {
-            Height::Layers(layers) => DragValue::new(layers).ui(ui).changed(),
+            Height::Layers(layers) => crate::interface::components::drag_value(layers).ui(ui).changed(),
             Height::Distance(length) => length.with::<Milimeter, _>(|x| {
-                DragValue::new(x).speed(0.1).suffix(tr!(" mm")).ui(ui).changed()
+                crate::interface::components::drag_value(x).speed(0.1).suffix(tr!(" mm")).ui(ui).changed()
             }),
         };
 

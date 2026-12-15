@@ -1,4 +1,4 @@
-use egui::{ComboBox, DragValue, Ui, Widget};
+use egui::{ComboBox, Ui, Widget};
 use egui_phosphor::regular::{LINK_BREAK, LINK_SIMPLE};
 use nalgebra::Vector3;
 
@@ -65,7 +65,7 @@ pub fn unit_field(app: &mut App, ui: &mut Ui, i: usize) {
         .response
         .on_hover_text(crate::i18n::tr(UNIT_TIP));
     if let MeshUnit::Custom(factor) = &mut model.unit {
-        DragValue::new(factor).speed(0.1).ui(ui).on_hover_text(crate::i18n::tr(CUSTOM_UNIT_TIP));
+        crate::interface::components::drag_value(factor).speed(0.1).ui(ui).on_hover_text(crate::i18n::tr(CUSTOM_UNIT_TIP));
     }
     let factor = model.unit.conversion();
     if factor != last_factor {

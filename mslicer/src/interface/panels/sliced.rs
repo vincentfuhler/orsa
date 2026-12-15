@@ -10,7 +10,7 @@ use std::{
 
 use egui::{
     Align, Align2, Area, Button, CollapsingHeader, Color32, ComboBox, Context, CornerRadius,
-    CursorIcon, DragValue, Event, FontId, Frame, Grid, Id, Image, ImageSource, Key, LayerId,
+    CursorIcon, Event, FontId, Frame, Grid, Id, Image, ImageSource, Key, LayerId,
     Layout, Margin, Modifiers, MouseWheelUnit, Order, ProgressBar, Rect, Response, ScrollArea,
     Sense, Slider, StrokeKind, Ui, Vec2, Widget, load::SizedTexture, pos2, style::HandleShape,
     text_edit::TextEditState, vec2,
@@ -70,7 +70,7 @@ const FILENAME_POPUP_TEXT: &str =
 const DETECT_ISLANDS_DESC: &str =
     "Will color disconnected chunks of voxels red in the slice preview.";
 const SURFACE_AREA_DESC: &str = "Surface area in cm² of each layer. Layers with higher areas will adhere more to the FEP potentially causing print failures.";
-const SLICING_DEFECTS: &str = "There were (potential) slicing defects detected on {layers} layer{s}. Try using the mesh repair tool and slicing again.";
+const SLICING_DEFECTS: &str = "There were (potential) slicing defects detected on {layers}. Try using the mesh repair tool and slicing again.";
 const DEFECT_EXPL: &str = "Defective meshes can cause incorrect slicing. See how many defects were detected in each layer.";
 
 pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
@@ -96,14 +96,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                 if let GenericSliceData::Raster { data, .. } = result.slice_data()
                     && let Some((layers, _defects)) = error_stats(&data)
                 {
-                    let plural = match crate::i18n::language() {
-                        _ if layers == 1 => "",
-                        crate::i18n::Language::German => "en",
-                        crate::i18n::Language::English => "s",
-                    };
                     let body = crate::i18n::tr(SLICING_DEFECTS)
-                        .replace("{layers}", &layers.to_string())
-                        .replace("{s}", plural);
+                        .replace("{layers}", &crate::i18n::count(layers, tr!("layer"), tr!("layers")));
                     app.popup
                         .open(Popup::simple(tr!("Slicing Defects"), PopupIcon::Warning, body));
                 }
@@ -160,7 +154,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                         ui.horizontal(|ui| {
                             // Schichtzahl: anklicken zum Eingeben, ziehen zum Blättern
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            DragValue::new(&mut state.preview_layer)
+                            crate::interface::components::drag_value(&mut state.preview_layer)
                                 .range(1..=state.layer_count.0)
                                 .speed(0.25)
                                 .ui(ui)
@@ -593,7 +587,7 @@ pub(crate) fn summary(app: &App) -> Option<Summary> {
 pub(crate) fn reconstruct_menu(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.label(tr!("Subsample"));
-        DragValue::new(&mut *app.state.reconstruct_subsample)
+        crate::interface::components::drag_value(&mut *app.state.reconstruct_subsample)
             .suffix("×")
             .ui(ui);
     });
@@ -795,7 +789,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
 
                             ui.label(tr!("Size"));
                             ui.horizontal(|ui| {
-                                DragValue::new(&mut size).suffix("%").ui(ui);
+                                crate::interface::components::drag_value(&mut size).suffix("%").ui(ui);
                                 ui.take_available_width();
                             });
                             ui.end_row();
@@ -945,7 +939,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
 
                 ui.label(tr!("Rotation"));
                 ui.horizontal(|ui| {
-                    DragValue::new(&mut sliced.rotation)
+                    crate::interface::components::drag_value(&mut sliced.rotation)
                         .range(-180.0..=180.0)
                         .suffix("°")
                         .ui(ui);
@@ -960,7 +954,7 @@ fn sidebar(operation: &SliceOperation, result: &mut SliceResult, app: SidebarApp
 
                 ui.label(tr!("Anti-Aliasing"));
                 ui.horizontal(|ui| {
-                    DragValue::new(&mut sliced.multisample)
+                    crate::interface::components::drag_value(&mut sliced.multisample)
                         .range(1..=64)
                         .suffix("×")
                         .ui(ui);

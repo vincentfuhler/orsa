@@ -1,7 +1,7 @@
 use std::{fs::File, mem, sync::Arc};
 
 use common::slice::format::RasterFormat;
-use egui::{Button, CollapsingHeader, ComboBox, DragValue, RichText, Ui, vec2};
+use egui::{Button, CollapsingHeader, ComboBox, RichText, Ui, vec2};
 use egui_phosphor::regular::{FOLDER_OPEN, INFO, STACK_SIMPLE, SWAP};
 use slicer::util;
 use tools::sliced_diff::{Difference, Source, SourceId};
@@ -52,7 +52,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         ui.label(tr!("Threshold"));
         ui.horizontal(|ui| {
             ui.checkbox(&mut tool.threshold.0, "");
-            ui.add_enabled(tool.threshold.0, DragValue::new(&mut tool.threshold.1));
+            ui.add_enabled(tool.threshold.0, crate::interface::components::drag_value(&mut tool.threshold.1));
             ui.take_available_width();
         });
         ui.end_row();
@@ -157,11 +157,11 @@ fn source_ui(app: &mut PopupApp, ui: &mut Ui, id: SourceId) {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(RichText::new(name).underline())
                         .on_hover_text(path.to_string_lossy());
-                    ui.label(format!(" ({} layers)", file.layer_count()));
+                    ui.label(format!(" ({})", crate::i18n::count(file.layer_count(), tr!("layer"), tr!("layers"))));
                 });
             }
             Source::Loaded { layers, .. } => {
-                ui.label(format!("Loaded ({} layers)", layers.len()));
+                ui.label(format!("{} ({})", tr!("Loaded"), crate::i18n::count(layers.len(), tr!("layer"), tr!("layers"))));
             }
         };
     });

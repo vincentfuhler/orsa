@@ -1,4 +1,4 @@
-use egui::{Button, ComboBox, DragValue, Ui, Widget};
+use egui::{Button, ComboBox, Ui, Widget};
 use tools::test_pattern::Pattern;
 
 use crate::{
@@ -29,7 +29,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
         ui.label(tr!("Layers"));
         ui.horizontal(|ui| {
-            DragValue::new(&mut tool.layers).range(1..=u32::MAX).ui(ui);
+            crate::interface::components::drag_value(&mut tool.layers).range(1..=u32::MAX).ui(ui);
             ui.take_available_width();
         });
         ui.end_row();

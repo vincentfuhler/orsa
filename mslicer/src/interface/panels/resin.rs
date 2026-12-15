@@ -179,9 +179,9 @@ fn picker(app: &mut App, ui: &mut Ui, all: &Resins, selected: Option<&str>, labe
 fn density_price(app: &mut App, ui: &mut Ui) {
     use crate::core::config::sliced::Currency;
     let sliced = &mut app.config.sliced;
-    ui.add(egui::DragValue::new(&mut sliced.resin_density).range(0.0..=5.0).speed(0.01).fixed_decimals(2).suffix(" g/ml"))
+    ui.add(crate::interface::components::drag_value(&mut sliced.resin_density).range(0.0..=5.0).speed(0.01).fixed_decimals(2).suffix(" g/ml"))
         .on_hover_text(tr!("Density"));
-    ui.add(egui::DragValue::new(&mut sliced.resin_cost).range(0.0..=f32::MAX).speed(0.1).fixed_decimals(2).suffix("/l"))
+    ui.add(crate::interface::components::drag_value(&mut sliced.resin_cost).range(0.0..=f32::MAX).speed(0.1).fixed_decimals(2).suffix("/l"))
         .on_hover_text(tr!("Price per litre"));
     egui::ComboBox::from_id_salt("mslicer_ai_currency")
         .width(16.0)

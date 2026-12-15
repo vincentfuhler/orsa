@@ -371,7 +371,12 @@
 "Claude works with the ORSA tools: orientation, supports and checks before printing." = "Claude arbeitet mit den ORSA-Werkzeugen: Lage, Stützen und Prüfungen vor dem Druck."
 "Import a model first – suggestions will appear here." = "Zuerst ein Modell importieren – dann erscheinen hier Vorschläge."
 "Tool step" = "Schritt"
-"1 step" = "1 Schritt"
+"step" = "Schritt"
+# Einzahl zu den Mehrzahlformen (i18n::count)
+"object" = "Objekt"
+"triangle" = "Dreieck"
+"model" = "Modell"
+"Loaded" = "Geladen"
 "steps" = "Schritte"
 "cancelled" = "abgebrochen"
 "via button" = "über Knopf"

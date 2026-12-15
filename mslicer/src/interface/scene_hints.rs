@@ -2,8 +2,9 @@
 //!
 //! - Markierungen (Live-Rolle `marker`, z. B. Inseln ohne Halt): kleine Punkte statt Objekten,
 //!   ausblendbar unter Ansicht › Darstellung › Markierungen; Name beim Überfahren.
-//! - Lage-Vorschau: Schild „Vorschau“ über dem Modell und eine Leiste mit „Übernehmen“ und
-//!   „Verwerfen“ (die Vorschau selbst zeichnet die Modell-Pipeline gelb getönt).
+//! - Lage-Vorschau: Schild „Vorschau“ über dem Modell; „Übernehmen“ und „Verwerfen“ im Fuß der
+//!   Ergebnis-Karte (ohne Karte als Leiste unten), die Vorschau selbst zeichnet die
+//!   Modell-Pipeline gelb getönt.
 
 use egui::{
     Align2, Area, Button, Color32, Context, FontId, Frame, Id, Margin, Order, Painter, Pos2, Rect,
@@ -65,7 +66,7 @@ fn label(painter: &Painter, anchor: Pos2, text: &str, bg: Color32, edge: Color32
     painter.galley(rect.min + pad, galley, Color32::WHITE);
 }
 
-/// Lage-Vorschau: Schild über dem Modell und Leiste mit „Übernehmen“/„Verwerfen“.
+/// Lage-Vorschau: Schild über dem Modell; ohne Ergebnis-Karte dazu die Leiste mit „Übernehmen“/„Verwerfen“.
 pub fn orient_preview(app: &mut App, ctx: &Context, ui: &Ui, rect: Rect, vp: &Matrix4<f32>) {
     let Some(preview) = app.live.as_ref().and_then(|l| l.preview()).cloned() else { return };
     if !app.config.ui.assistant {
@@ -91,7 +92,11 @@ pub fn orient_preview(app: &mut App, ctx: &Context, ui: &Ui, rect: Rect, vp: &Ma
         label(&painter, anchor, &tr!("Preview").to_uppercase(), bg, ASSIST_YELLOW);
     }
 
-    // Leiste unten mittig im freien Bereich (über dem Modus-Hinweis)
+    // Übernehmen/Verwerfen stehen im Fuß der Ergebnis-Karte (überdecken so nie eine Karte); nur
+    // ohne Ergebnis-Karte als Leiste unten mittig im freien Bereich (über dem Modus-Hinweis)
+    if app.config.ui.result_card {
+        return;
+    }
     let free = crate::interface::cards::free_area(app, rect);
     let lift = if app.state.tool != Tool::Select { 52.0 } else { 0.0 };
     let pos = pos2(free.center().x, rect.bottom() - 16.0 - lift);
@@ -100,7 +105,7 @@ pub fn orient_preview(app: &mut App, ctx: &Context, ui: &Ui, rect: Rect, vp: &Ma
         .order(Order::Foreground)
         .fixed_pos(pos)
         .pivot(Align2::CENTER_BOTTOM)
-        .constrain_to(rect)
+        .constrain_to(free)
         .show(ctx, |ui| {
             Frame::popup(ui.style())
                 .stroke(Stroke::new(1.0_f32, ASSIST_YELLOW))
@@ -112,20 +117,55 @@ pub fn orient_preview(app: &mut App, ctx: &Context, ui: &Ui, rect: Rect, vp: &Ma
                             ui.label(RichText::new(crate::interface::cards::deg3(r)).weak());
                         }
                         ui.add_space(8.0);
-                        let apply = Button::new(RichText::new(tr!("Apply")).color(Color32::WHITE)).fill(ACCENT);
-                        if ui.add(apply).on_hover_text(tr!("Rotate the model into this placement and lay it on the build plate (undo with ⌘Z)")).clicked() {
-                            clicked = Some(true);
-                        }
-                        if ui.button(tr!("Discard")).on_hover_text(tr!("Keep the model as it was")).clicked() {
-                            clicked = Some(false);
-                        }
+                        clicked = preview_buttons(ui, None);
                     });
                 });
         });
+    if let Some(apply) = clicked {
+        resolve(app, apply);
+    }
+}
 
-    let Some(apply) = clicked else { return };
-    let choice = if apply { tr!("Apply") } else { tr!("Discard") };
-    let message = format!("{choice} ({}: {})", tr!("Suggestion"), tr!("Suggested placement – preview"));
+/// „Übernehmen“ (blau) und „Verwerfen“; `width`: Breite beider Knöpfe zusammen (sonst nach Text).
+/// `Some(true)`: übernehmen, `Some(false)`: verwerfen.
+pub(crate) fn preview_buttons(ui: &mut Ui, width: Option<f32>) -> Option<bool> {
+    let gap = ui.spacing().item_spacing.x;
+    let size = width.map(|w| vec2((w - gap) / 2.0, 28.0)).unwrap_or(vec2(0.0, 0.0));
+    let mut clicked = None;
+    let apply = Button::new(RichText::new(tr!("Apply")).color(Color32::WHITE)).fill(ACCENT).min_size(size);
+    if ui.add(apply).on_hover_text(tr!("Rotate the model into this placement and lay it on the build plate (undo with ⌘Z)")).clicked() {
+        clicked = Some(true);
+    }
+    if ui.add(Button::new(tr!("Discard")).min_size(size)).on_hover_text(tr!("Keep the model as it was")).clicked() {
+        clicked = Some(false);
+    }
+    clicked
+}
+
+/// Bezeichnung der Lage in der Vorschau aus der Karte des Assistenten („Lage A · 43° / …“ →
+/// „Lage A“), falls vorhanden.
+pub(crate) fn preview_label(app: &App) -> Option<String> {
+    let card = app.live.as_ref()?.card("orient", app)?;
+    let block = card.blocks.iter().find(|b| b.active)?;
+    let name = block.head.split(" · ").next()?.trim();
+    (!name.is_empty() && name.chars().count() <= 24).then(|| name.to_owned())
+}
+
+/// Nachricht an Claude zur Entscheidung über die Vorschau: „Lage A übernommen“ bzw.
+/// „Lage A verworfen“ (ohne Bezeichnung „Lage übernommen“ bzw. „Vorschlag verworfen“).
+/// Vor dem Übernehmen/Verwerfen bilden (Verwerfen stellt die Karten davor wieder her).
+pub(crate) fn preview_message(app: &App, apply: bool) -> String {
+    match (preview_label(app), apply) {
+        (Some(name), true) => tr!("{} applied").replace("{}", &name),
+        (Some(name), false) => tr!("{} discarded").replace("{}", &name),
+        (None, true) => tr!("Placement applied").to_owned(),
+        (None, false) => tr!("Suggestion discarded").to_owned(),
+    }
+}
+
+/// Vorschau übernehmen bzw. verwerfen und im eingebauten Chat an Claude melden.
+pub(crate) fn resolve(app: &mut App, apply: bool) {
+    let message = preview_message(app, apply);
     let result = if apply { live::apply_preview(app) } else { live::discard_preview(app) };
     if let Err(err) = result {
         tracing::warn!("Lage-Vorschau: {err}");

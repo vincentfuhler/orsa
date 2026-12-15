@@ -1,7 +1,7 @@
 use std::{fs::File, io::BufReader, sync::Arc};
 
 use common::units::Milimeters;
-use egui::{Button, ComboBox, DragValue, RichText, Ui, Widget, vec2};
+use egui::{Button, ComboBox, RichText, Ui, Widget, vec2};
 use image::ImageFormat;
 use tools::{
     image::{Flip, Rotation, Sizing},
@@ -76,12 +76,12 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
             match &mut tool.size {
                 Sizing::Printer => {}
                 Sizing::Width(length) | Sizing::Height(length) => {
-                    DragValue::new(length.raw_mut()).suffix(tr!(" mm")).ui(ui);
+                    crate::interface::components::drag_value(length.raw_mut()).suffix(tr!(" mm")).ui(ui);
                 }
                 Sizing::Both { width, height } => {
-                    DragValue::new(width.raw_mut()).ui(ui);
+                    crate::interface::components::drag_value(width.raw_mut()).ui(ui);
                     ui.label("×");
-                    DragValue::new(height.raw_mut()).ui(ui);
+                    crate::interface::components::drag_value(height.raw_mut()).ui(ui);
                     ui.label(tr!("(mm)"));
                 }
             }
@@ -120,7 +120,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         ui.end_row();
 
         ui.label(tr!("Background"));
-        DragValue::new(&mut tool.background).ui(ui);
+        crate::interface::components::drag_value(&mut tool.background).ui(ui);
         ui.end_row();
     });
     ui.add_space(8.0);

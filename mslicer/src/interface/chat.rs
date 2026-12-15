@@ -793,7 +793,12 @@ fn history(app: &mut App, ui: &mut Ui) {
                     face_pick::start(app, model.map(ModelId::from_raw), Some(index));
                     continue;
                 }
-                let text = format!("{choice} ({}: {title})", tr!("Suggestion"));
+                // Lage-Vorschau: dieselbe Nachricht wie „Übernehmen“/„Verwerfen“ in der Ergebnis-Karte
+                let text = match app.assistant_chat.tip_action(index, &choice) {
+                    Some(TipAction::ApplyPreview) => crate::interface::scene_hints::preview_message(app, true),
+                    Some(TipAction::DiscardPreview) => crate::interface::scene_hints::preview_message(app, false),
+                    _ => format!("{choice} ({}: {title})", tr!("Suggestion")),
+                };
                 if send(app, &ctx, &text, false) {
                     app.assistant_chat.answer_tip(index, &choice);
                 }
@@ -1554,10 +1559,7 @@ fn steps_row(ui: &mut Ui, group: &Steps) {
                 .unwrap_or_default();
             ui.add(small(format!("{} {n} · {current}", tr!("Tool step"))).truncate());
         } else {
-            let count = match n {
-                1 => tr!("1 step").to_owned(),
-                _ => format!("{n} {}", tr!("steps")),
-            };
+            let count = crate::i18n::count(n, tr!("step"), tr!("steps"));
             let tail = match group.end {
                 Some((d, false)) => format!("{CHECK} {}", seconds(d)),
                 Some((d, true)) => format!("{X} {}", seconds(d)),

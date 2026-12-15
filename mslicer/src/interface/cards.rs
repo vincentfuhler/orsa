@@ -10,7 +10,7 @@
 
 use common::units::Centimeter;
 use egui::{
-    Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, DragValue, FontId,
+    Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId,
     Frame, Id, Label, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
     Stroke, TextEdit, Theme, ThemePreference, Ui, Widget, pos2, text::{CCursorRange, LayoutJob}, vec2,
 };
@@ -28,6 +28,7 @@ use crate::{
         keybinds::Keybind,
         panels::{models::duplicate_selected, resin, slice_config, sliced},
         ribbon::{self, RibbonTab},
+        scene_hints,
     },
     system::live::{Card, LiveModelInfo, LiveRole},
     task::{FileDialog, ReloadModel, SplitBodies},
@@ -118,8 +119,9 @@ impl Tone {
     }
 }
 
+/// Zahl mit `decimals` Nachkommastellen nach Oberflächensprache („0,40“ bzw. „0.40“).
 fn de(x: f32, decimals: usize) -> String {
-    format!("{x:.decimals$}").replace('.', ",")
+    crate::i18n::fixed(x as f64, decimals)
 }
 
 /// Drehung „138° / −33° / −76°“ (ganze Grad, echtes Minuszeichen, keine „−0°“).
@@ -391,8 +393,7 @@ fn note(ui: &mut Ui, st: &Style, text: &str) {
 
 /// Blaue Aktion über die ganze Kartenbreite (wie „Weiter zu Drucken“ im Entwurf);
 /// deaktiviert grau mit gedimmter Schrift.
-fn action(ui: &mut Ui, label: &str, enabled: bool) -> bool {
-    let mut clicked = false;
+fn action(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         let (fill, color) = if enabled {
             (crate::interface::theme::ACCENT, Color32::WHITE)
@@ -404,9 +405,9 @@ fn action(ui: &mut Ui, label: &str, enabled: bool) -> bool {
             .fill(fill)
             .corner_radius(CornerRadius::same(2))
             .min_size(vec2(RIGHT_WIDTH - 24.0, 32.0));
-        clicked = ui.add_enabled(enabled, button).clicked();
-    });
-    clicked
+        ui.add_enabled(enabled, button)
+    })
+    .inner
 }
 
 fn assistant_card(app: &App, tab: &str) -> Option<Card> {
@@ -582,7 +583,7 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
 
     let mut tooltip = None;
     let model = &mut app.project.models[i];
-    let faces = format!("{} {}", crate::i18n::thousands(model.mesh.face_count()), tr!("triangles"));
+    let faces = crate::i18n::count(model.mesh.face_count(), tr!("triangle"), tr!("triangles"));
     let right = p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, &faces, egui::FontId::proportional(11.5), st.weak);
 
     let name_rect = Rect::from_min_max(pos2(rect.left() + left, rect.top()), pos2(right.left() - 8.0, rect.bottom()));
@@ -722,7 +723,7 @@ fn model_menu(app: &mut App, ui: &mut Ui, i: usize, delete: &mut Option<ModelId>
         ui.label(tr!("Exposure"));
         let model = &mut app.project.models[i];
         let mut value = model.exposure as f32 / 2.55;
-        let editing = being_edited(&DragValue::new(&mut value).range(0.0..=100.0).max_decimals(0).suffix("%").ui(ui));
+        let editing = being_edited(&crate::interface::components::drag_value(&mut value).range(0.0..=100.0).max_decimals(0).suffix("%").ui(ui));
         history_tracked_model((editing, ui, &mut app.history), (id, || ModelAction::RelativeExposure(model.exposure)));
         editing.then(|| model.exposure = (value * 2.55).round() as u8);
     });
@@ -852,14 +853,26 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
         (_, RibbonTab::View) => tr!("Display").to_owned(),
     };
     let st = *st;
+    // offene Lage-Vorschau des Assistenten (nur 3D-Ansicht): Übernehmen/Verwerfen im Fuß
+    let preview = with_gizmo && app.config.ui.assistant && app.live.as_ref().and_then(|l| l.preview()).is_some();
     // fester Fuß: nächster Schritt im Ablauf, beim Slicen dazu die Aktionen zum Ergebnis
-    let footer = (tab == RibbonTab::Slice || continue_to(tab).is_some()).then_some(|ui: &mut Ui, app: &mut App| {
+    let footer = (preview || tab == RibbonTab::Slice || continue_to(tab).is_some()).then_some(|ui: &mut Ui, app: &mut App| {
+        if preview {
+            preview_footer(app, ui, &st);
+        }
         if tab == RibbonTab::Slice {
             slice_footer(app, ui);
-        } else if let Some((label, next)) = continue_to(tab)
-            && action(ui, label, !app.project.models.is_empty())
-        {
-            ribbon::set_active_tab(ui.ctx(), next);
+        } else if let Some((label, next)) = continue_to(tab) {
+            // offene Vorschau: „Weiter“ wäre mehrdeutig (mit oder ohne die neue Lage?)
+            let open = app.live.as_ref().and_then(|l| l.preview()).is_some();
+            let response = action(ui, label, !app.project.models.is_empty() && !open);
+            let response = match open {
+                true => response.on_disabled_hover_text(tr!("Apply or discard the placement first")),
+                false => response,
+            };
+            if response.clicked() {
+                ribbon::set_active_tab(ui.ctx(), next);
+            }
         }
     });
     card_with_footer(ctx, "mslicer_ai_result", pos, RIGHT_WIDTH, max_h, &st, &title, app, |ui, app| {
@@ -877,6 +890,38 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
             }
         }
     }, footer);
+}
+
+/// Fuß-Abschnitt zur offenen Lage-Vorschau: Bezeichnung, Drehung, „Übernehmen“ und „Verwerfen“
+/// (in der Karte statt als Leiste über der Szene – so überdeckt er nie eine Karte).
+fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
+    let Some(rotation) = app.live.as_ref().and_then(|l| l.preview()).map(|p| p.rotation_deg) else { return };
+    let mut clicked = None;
+    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 0 }).show(ui, |ui| {
+        ui.set_width(RIGHT_WIDTH - 24.0);
+        Frame::new()
+            .stroke(Stroke::new(1.0_f32, ASSIST_YELLOW))
+            .corner_radius(CornerRadius::same(2))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(RIGHT_WIDTH - 24.0 - 22.0);
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                ui.horizontal(|ui| {
+                    let title = scene_hints::preview_label(app).unwrap_or_else(|| tr!("Suggested placement").to_owned());
+                    ui.add(Label::new(RichText::new(title).size(12.0).strong().color(st.value)).wrap());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(tr!("Preview")).size(11.0).color(ASSIST_YELLOW));
+                    });
+                });
+                if let Some(r) = rotation {
+                    ui.label(RichText::new(deg3(r)).size(12.0).color(st.weak));
+                }
+                ui.horizontal(|ui| clicked = scene_hints::preview_buttons(ui, Some(ui.available_width())));
+            });
+    });
+    if let Some(apply) = clicked {
+        scene_hints::resolve(app, apply);
+    }
 }
 
 /// „Weiter zu …“ unter der Ergebnis-Karte von Modell, Ausrichten und Stützen.
@@ -973,7 +1018,7 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         row(ui, st, tr!("Count"), &count, Tone::Normal);
         let sel = &app.state.selected_supports;
         if sel.count() > 0 {
-            row(ui, st, tr!("Selected"), &format!("{} ({} {})", sel.count(), sel.model_count(), tr!("models")), Tone::Normal);
+            row(ui, st, tr!("Selected"), &format!("{} ({})", sel.count(), crate::i18n::count(sel.model_count(), tr!("model"), tr!("models"))), Tone::Normal);
         }
         row(ui, st, tr!("Tip Ø"), &format!("{} mm", de(cfg.preset.tip_radius.raw() * 2.0, 2)), Tone::Normal);
         row(ui, st, tr!("Spacing"), &format!("{} mm", de(cfg.auto_placement.face_support_spacing, 1)), Tone::Normal);
@@ -1023,7 +1068,7 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
             row(ui, st, tr!("Print Time"), &s.print_time, Tone::Normal);
             row(ui, st, tr!("Resin Usage"), &format!("{} ml · {} g", de(volume, 1), de(volume * sliced.resin_density, 1)), Tone::Normal);
             row(ui, st, tr!("Cost"), &format!("{} {}", de(volume * sliced.resin_cost / 1000.0, 2), sliced.currency.symbol()), Tone::Normal);
-            let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (format!("{} {}", s.defect_layers, tr!("layers")), Tone::Warn) };
+            let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (crate::i18n::count(s.defect_layers, tr!("layer"), tr!("layers")), Tone::Warn) };
             row(ui, st, tr!("Slicing Errors"), &text, tone);
         }
         Some(s) => {
@@ -1050,7 +1095,7 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
             row(ui, st, tr!("Resin"), &resin_name, resin_tone);
             row(ui, st, tr!("Resin Usage"), &format!("{} ml · {} g", de(volume, 1), de(volume * sliced.resin_density, 1)), Tone::Normal);
             row(ui, st, tr!("Layers"), &s.layers.to_string(), Tone::Normal);
-            let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (format!("{} {}", s.defect_layers, tr!("layers")), Tone::Warn) };
+            let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (crate::i18n::count(s.defect_layers, tr!("layer"), tr!("layers")), Tone::Warn) };
             row(ui, st, tr!("Slicing Errors"), &text, tone);
         }
         Some(_) => {
@@ -1142,7 +1187,7 @@ fn slice_footer(app: &mut App, ui: &mut Ui) {
             sliced::unload(app);
         }
     }
-    if action(ui, tr!("Continue to “Print”"), summary.is_some()) {
+    if action(ui, tr!("Continue to “Print”"), summary.is_some()).clicked() {
         ribbon::set_active_tab(ui.ctx(), RibbonTab::Print);
     }
 }
@@ -1208,7 +1253,7 @@ fn print_result(app: &mut App, ui: &mut Ui, st: &Style) {
     });
     let sliced_raster = sliced::summary(app).is_some_and(|s| !s.vector);
     if let Some((mb, file)) = uploaded {
-        if action(ui, tr!("Start Print"), true)
+        if action(ui, tr!("Start Print"), true).clicked()
             && let Err(e) = app.remote_print.print(&mb, &file)
         {
             tracing::warn!("Failed to start print: {e:?}");
@@ -1216,7 +1261,7 @@ fn print_result(app: &mut App, ui: &mut Ui, st: &Style) {
     } else {
         let can = sliced_raster && target.is_some_and(|t| t.can_transfer());
         let mb = target.map(|t| t.mainboard.clone());
-        if action(ui, tr!("Upload Slice Result"), can)
+        if action(ui, tr!("Upload Slice Result"), can).clicked()
             && let Some(mb) = mb
         {
             sliced::remote_send(app, mb);
@@ -1244,7 +1289,7 @@ fn tools_result(app: &mut App, ui: &mut Ui, st: &Style) {
         row(ui, st, tr!("Determines"), tr!("exposure time"), Tone::Normal);
         row(ui, st, tr!("Uses"), &printer, Tone::Normal);
     });
-    if action(ui, tr!("Create Test"), true) {
+    if action(ui, tr!("Create Test"), true).clicked() {
         ribbon::open_tool(app, crate::interface::tools::exposure_test::NAME, crate::interface::tools::exposure_test::interface);
     }
 }

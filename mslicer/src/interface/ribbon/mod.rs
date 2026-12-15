@@ -329,8 +329,12 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
     });
 
     group(ui, tr!("Rotation"), |ui| {
-        // mslicer-ai: Drehung des Assistenten ist im Modell schon eingerechnet; das Feld dreht zusätzlich
-        let assisted = single.and_then(|i| cards::assistant_model(app, i)?.rotation_deg);
+        // mslicer-ai: Drehung des Assistenten. Am eigenen (verknüpften) Modell ist sie die Drehung des
+        // Modells selbst – das Feld zeigt sie, mit Herkunft. Nur bei einer Kopie des Assistenten
+        // (Drehung ins Netz eingerechnet) dreht das Feld zusätzlich.
+        let info = single.and_then(|i| cards::assistant_model(app, i));
+        let from_assistant = info.as_ref().is_some_and(|x| x.linked && x.rotation_deg.is_some());
+        let assisted = info.filter(|x| !x.linked).and_then(|x| x.rotation_deg);
         ui.vertical(|ui| {
             let label = if assisted.is_some() { tr!("Additional X / Y / Z") } else { tr!("X / Y / Z in degrees") };
             ui.label(RichText::new(label).size(12.0).weak());
@@ -343,6 +347,8 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
             if let Some(r) = assisted {
                 let text = format!("{} {} ({})", tr!("Assistant:"), cards::deg3(r), tr!("applied"));
                 ui.label(RichText::new(text).size(11.0).weak());
+            } else if from_assistant {
+                ui.label(RichText::new(tr!("from the assistant")).size(11.0).weak());
             }
         });
     });
@@ -362,7 +368,7 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 overhang_toggle(app, ui);
-                ui.add(egui::DragValue::new(&mut app.config.render.overhangs.1).range(0.0..=90.0).suffix("°"))
+                ui.add(crate::interface::components::drag_value(&mut app.config.render.overhangs.1).range(0.0..=90.0).suffix("°"))
                     .on_hover_text(tr!("Max. angle"));
             });
         });
@@ -453,7 +459,7 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
                 ui.label(RichText::new(tr!("Tip Ø")).size(12.0).weak());
                 preset.tip_radius.with::<common::units::Milimeter, _>(|r| {
                     let mut d = *r * 2.0;
-                    if egui::DragValue::new(&mut d).speed(0.01).range(0.05..=5.0).fixed_decimals(2).suffix(" mm").ui(ui).changed() {
+                    if crate::interface::components::drag_value(&mut d).speed(0.01).range(0.05..=5.0).fixed_decimals(2).suffix(" mm").ui(ui).changed() {
                         *r = d / 2.0;
                     }
                 });
@@ -461,7 +467,7 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
 
                 ui.label(RichText::new(tr!("Spacing")).size(12.0).weak());
                 let placement = &mut app.project.support_config.auto_placement;
-                egui::DragValue::new(&mut placement.face_support_spacing)
+                crate::interface::components::drag_value(&mut placement.face_support_spacing)
                     .speed(0.01)
                     .range(0.1..=50.0)
                     .suffix(" mm")
@@ -480,12 +486,12 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
             let config = &mut app.project.support_config;
             ui.label(RichText::new(tr!("Raft")).size(12.0).weak());
             config.raft_height.with::<common::units::Milimeter, _>(|x| {
-                egui::DragValue::new(x).suffix(" mm").speed(0.1).range(0.0..=20.0).ui(ui)
+                crate::interface::components::drag_value(x).suffix(" mm").speed(0.1).range(0.0..=20.0).ui(ui)
             }).on_hover_text(tr!("Height of the raft under the supports. The raft offset is under Preset › Advanced…"));
             ui.end_row();
             ui.label(RichText::new(tr!("Lift off Plate")).size(12.0).weak());
             config.default_lift.with::<common::units::Milimeter, _>(|x| {
-                egui::DragValue::new(x).suffix(" mm").speed(0.1).range(0.0..=50.0).ui(ui)
+                crate::interface::components::drag_value(x).suffix(" mm").speed(0.1).range(0.0..=50.0).ui(ui)
             }).on_hover_text(tr!("How far the model is lifted off the plate when supports are generated."));
             ui.end_row();
         });
@@ -895,7 +901,7 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
                 .then(|| app.config.render.ambient_occlusion.enabled = !on);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr!("Grid Size")).size(12.0).weak());
-                ui.add(egui::DragValue::new(&mut app.config.render.grid_size).speed(0.1).range(1.0..=f32::MAX).suffix(" mm"));
+                ui.add(crate::interface::components::drag_value(&mut app.config.render.grid_size).speed(0.1).range(1.0..=f32::MAX).suffix(" mm"));
             });
         });
     });

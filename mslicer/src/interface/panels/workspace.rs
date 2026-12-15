@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use common::units::Milimeter;
 use egui::{
-    Align, CollapsingHeader, Color32, ComboBox, Context, DragValue, Grid, Layout, Response, Ui,
+    Align, CollapsingHeader, Color32, ComboBox, Context, Grid, Layout, Response, Ui,
     Widget,
 };
 use egui_phosphor::regular::{ARROW_COUNTER_CLOCKWISE, ARROWS_CLOCKWISE, FOLDER, INFO};
@@ -86,7 +86,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
             ui.label(tr!("Fov"));
             let mut fov = preview.fov.to_degrees();
-            ui.add(DragValue::new(&mut fov).speed(1.0).suffix("°"))
+            ui.add(crate::interface::components::drag_value(&mut fov).speed(1.0).suffix("°"))
                 .being_edited(&mut edited);
             ui.end_row();
 
@@ -110,7 +110,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
             ui.horizontal(|ui| {
                 let mut fov = app.camera.fov.to_degrees();
                 if ui
-                    .add(DragValue::new(&mut fov).speed(1.0).suffix("°"))
+                    .add(crate::interface::components::drag_value(&mut fov).speed(1.0).suffix("°"))
                     .changed()
                 {
                     app.camera.fov = fov.to_radians();
@@ -198,18 +198,18 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 ui.label(crate::i18n::tr(INFO))
                     .on_hover_text(crate::i18n::tr(SSAO_SCALE_TIP));
             });
-            DragValue::new(&mut ao.scale)
+            crate::interface::components::drag_value(&mut ao.scale)
                 .range(0.1..=1.0)
                 .speed(0.1)
                 .ui(ui);
             ui.end_row();
 
             ui.label(tr!("Samples"));
-            DragValue::new(&mut ao.samples).ui(ui);
+            crate::interface::components::drag_value(&mut ao.samples).ui(ui);
             ui.end_row();
 
             ui.label(tr!("Range"));
-            DragValue::new(&mut ao.range)
+            crate::interface::components::drag_value(&mut ao.range)
                 .range(0.0..=f32::MAX)
                 .speed(0.1)
                 .ui(ui);
@@ -217,7 +217,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
             ui.label(tr!("Bias"));
             ui.horizontal(|ui| {
-                DragValue::new(&mut ao.bias)
+                crate::interface::components::drag_value(&mut ao.bias)
                     .range(0.0..=1.0)
                     .speed(0.001)
                     .ui(ui);
@@ -231,24 +231,24 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         ui.collapsing(tr!("Blur"), |ui| {
             grid("ao_blur").show(ui, |ui| {
                 ui.label(tr!("Radius"));
-                DragValue::new(&mut ao.blur_radius).range(0..=16).ui(ui);
+                crate::interface::components::drag_value(&mut ao.blur_radius).range(0..=16).ui(ui);
                 ui.end_row();
 
                 ui.label(tr!("Spatial"));
-                DragValue::new(&mut ao.blur_spatial)
+                crate::interface::components::drag_value(&mut ao.blur_spatial)
                     .range(0.01..=f32::MAX)
                     .ui(ui);
                 ui.end_row();
 
                 ui.label(tr!("Depth"));
-                DragValue::new(&mut ao.blur_depth)
+                crate::interface::components::drag_value(&mut ao.blur_depth)
                     .range(0.01..=f32::MAX)
                     .ui(ui);
                 ui.end_row();
 
                 ui.label(tr!("Normal"));
                 ui.horizontal(|ui| {
-                    DragValue::new(&mut ao.blur_normal)
+                    crate::interface::components::drag_value(&mut ao.blur_normal)
                         .range(0.01..=f32::MAX)
                         .ui(ui);
                     ui.take_available_width();
@@ -268,7 +268,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 ui.label(crate::i18n::tr(INFO))
                     .on_hover_text(crate::i18n::tr(BASIS_TIP));
             });
-            DragValue::new(&mut app.config.render.basis_size)
+            crate::interface::components::drag_value(&mut app.config.render.basis_size)
                 .range(0.0..=200.0)
                 .suffix(tr!(" px"))
                 .ui(ui);
@@ -289,7 +289,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
             ui.end_row();
 
             ui.label(tr!("Max Recents"));
-            DragValue::new(&mut app.config.ui.recents.max)
+            crate::interface::components::drag_value(&mut app.config.ui.recents.max)
                 .range(1..=u8::MAX)
                 .ui(ui);
             ui.end_row();
@@ -300,7 +300,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                     .on_hover_text(crate::i18n::tr(MAX_HISTORY_MESH_TIP));
             });
             ui.horizontal(|ui| {
-                DragValue::new(&mut app.config.ui.history_max_mesh_size)
+                crate::interface::components::drag_value(&mut app.config.ui.history_max_mesh_size)
                     .suffix(tr!(" MiB"))
                     .ui(ui);
                 ui.take_available_width();
@@ -313,7 +313,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                     .on_hover_text(crate::i18n::tr(MAX_BUFFER_SIZE_TIP));
             });
             let mut mib = app.config.render.max_buffer_size / B_PER_MIB as u64;
-            if DragValue::new(&mut mib)
+            if crate::interface::components::drag_value(&mut mib)
                 .suffix(tr!(" MiB"))
                 .ui(ui)
                 .changed()
@@ -324,7 +324,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
 
             ui.label(tr!("Quick Layout Spacing"));
             (app.config.ui.quick_layout_spacing).with::<Milimeter, _>(|x| {
-                DragValue::new(x).suffix(tr!(" mm")).ui(ui);
+                crate::interface::components::drag_value(x).suffix(tr!(" mm")).ui(ui);
             });
             ui.end_row();
         });
@@ -349,7 +349,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 .num_columns(2)
                 .show(ui, |ui| {
                     let dragger = |val: &mut f32, ui: &mut Ui| {
-                        DragValue::new(val)
+                        crate::interface::components::drag_value(val)
                             .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                             .ui(ui)
                     };
@@ -403,7 +403,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                 ui.label(crate::i18n::tr(INFO))
                     .on_hover_text(crate::i18n::tr(AVG_TIME_TIP));
             });
-            DragValue::new(app.config.render.stats_average_time.raw_mut())
+            crate::interface::components::drag_value(app.config.render.stats_average_time.raw_mut())
                 .suffix(" s")
                 .speed(0.1)
                 .ui(ui);

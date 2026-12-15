@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use egui::{Button, DragValue, Ui, Widget};
+use egui::{Button, Ui, Widget};
 
 use crate::{
     core::config::render::Projection,
@@ -20,7 +20,7 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
     grid("").show(ui, |ui| {
         ui.label(tr!("Angles"));
-        DragValue::new(&mut tool.angles).range(1..=u32::MAX).ui(ui);
+        crate::interface::components::drag_value(&mut tool.angles).range(1..=u32::MAX).ui(ui);
         ui.end_row();
     });
     ui.add_space(8.0);

@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use asset_data::DEFAULT_PRINTERS;
 use const_format::concatcp;
-use egui::{Color32, ComboBox, DragValue, Grid, RichText, Ui, Widget, emath::OrderedFloat};
+use egui::{Color32, ComboBox, Grid, RichText, Ui, Widget, emath::OrderedFloat};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular::{
     ARROW_LINE_DOWN, ARROW_LINE_UP, CHECK_CIRCLE, INFO, LINK_BREAK,
@@ -209,7 +209,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig, with_time: bool
 
             row.col(|ui| {
                 if with_time {
-                    DragValue::new(config.exposure_time.raw_mut())
+                    crate::interface::components::drag_value(config.exposure_time.raw_mut())
                         .suffix(" s")
                         .speed(0.1)
                         .range(0.0..=f32::MAX)
@@ -225,7 +225,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig, with_time: bool
             row.col(|ui| {
                 ui.horizontal(|ui| {
                     let mut pwm = config.pwm as f32 / 2.55;
-                    DragValue::new(&mut pwm)
+                    crate::interface::components::drag_value(&mut pwm)
                         .max_decimals(0)
                         .suffix('%')
                         .ui(ui)
@@ -233,7 +233,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig, with_time: bool
                     config.pwm = (pwm * 2.55).round() as u8;
 
                     ui.label(crate::i18n::tr(TIMER)).on_hover_text(tr!("Exposure delay"));
-                    DragValue::new(config.exposure_delay.raw_mut())
+                    crate::interface::components::drag_value(config.exposure_delay.raw_mut())
                         .suffix(" s")
                         .speed(0.1)
                         .range(0.0..=f32::MAX)
@@ -249,7 +249,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig, with_time: bool
                 });
 
                 row.col(|ui| {
-                    DragValue::new(config.lift_distance.raw_mut())
+                    crate::interface::components::drag_value(config.lift_distance.raw_mut())
                         .suffix(tr!(" mm"))
                         .speed(0.1)
                         .range(0.0..=f32::MAX)
@@ -265,7 +265,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig, with_time: bool
                 row.col(|ui| {
                     ui.horizontal(|ui| {
                         config.lift_speed.with::<Milimeter, Minute>(|val| {
-                            DragValue::new(val)
+                            crate::interface::components::drag_value(val)
                                 .suffix(tr!(" mm/min"))
                                 .speed(0.1)
                                 .range(0.0..=f32::MAX)
@@ -278,7 +278,7 @@ pub fn exposure_config(ui: &mut Ui, config: &mut ExposureConfig, with_time: bool
 
                     ui.horizontal(|ui| {
                         config.retract_speed.with::<Milimeter, Minute>(|val| {
-                            DragValue::new(val)
+                            crate::interface::components::drag_value(val)
                                 .suffix(tr!(" mm/min"))
                                 .speed(0.1)
                                 .range(0.0..=f32::MAX)
@@ -333,11 +333,11 @@ pub(crate) fn edit_presets(app: &mut PopupApp, ui: &mut Ui) -> bool {
 
                         row.col(|ui| {
                             ui.horizontal(|ui| {
-                                ui.add(DragValue::new(preset.volume.x.raw_mut()).fixed_decimals(2));
+                                ui.add(crate::interface::components::drag_value(preset.volume.x.raw_mut()).fixed_decimals(2));
                                 ui.label("×");
-                                ui.add(DragValue::new(preset.volume.y.raw_mut()).fixed_decimals(2));
+                                ui.add(crate::interface::components::drag_value(preset.volume.y.raw_mut()).fixed_decimals(2));
                                 ui.label("×");
-                                ui.add(DragValue::new(preset.volume.z.raw_mut()).fixed_decimals(2));
+                                ui.add(crate::interface::components::drag_value(preset.volume.z.raw_mut()).fixed_decimals(2));
                             });
                         });
                     });
@@ -454,19 +454,19 @@ fn variable_layer_height(this: &mut VariableLayerHeight, ui: &mut Ui) -> bool {
             ui.label(crate::i18n::tr(INFO))
                 .on_hover_text(crate::i18n::tr(VARIABLE_LAYER_HEIGHT_THRESHOLD_TOOLTIP));
         });
-        DragValue::new(&mut this.threshold)
+        crate::interface::components::drag_value(&mut this.threshold)
             .ui(ui)
             .being_edited(&mut editing);
         ui.end_row();
 
         ui.label(tr!("Max Layers"));
-        DragValue::new(&mut this.max_layers)
+        crate::interface::components::drag_value(&mut this.max_layers)
             .ui(ui)
             .being_edited(&mut editing);
         ui.end_row();
 
         ui.label(tr!("Exposure"));
-        DragValue::new(this.exposure.raw_mut())
+        crate::interface::components::drag_value(this.exposure.raw_mut())
             .suffix(" s")
             .ui(ui)
             .being_edited(&mut editing);
@@ -497,7 +497,7 @@ fn elephant_foot_fixer(this: &mut ElephantFootFixer, ui: &mut Ui) -> bool {
                 ui.label(crate::i18n::tr(WARNING)).on_hover_text(crate::i18n::tr(INSET_WARNING));
             });
             ui.horizontal(|ui| {
-                DragValue::new(&mut this.inset_distance)
+                crate::interface::components::drag_value(&mut this.inset_distance)
                     .speed(0.1)
                     .range(0.1..=f32::MAX)
                     .ui(ui)
@@ -511,7 +511,7 @@ fn elephant_foot_fixer(this: &mut ElephantFootFixer, ui: &mut Ui) -> bool {
                 ui.label(crate::i18n::tr(INFO)).on_hover_text(crate::i18n::tr(INTENSITY_TIP));
             });
             ui.horizontal(|ui| {
-                DragValue::new(&mut this.intensity_multiplier)
+                crate::interface::components::drag_value(&mut this.intensity_multiplier)
                     .range(0.0..=100.0)
                     .speed(1)
                     .suffix("%")
@@ -552,7 +552,7 @@ pub fn layer_height_field(app: &mut App, ui: &mut Ui) {
     let old_slice_height = slice_config.slice_height;
     let mut editing = false;
     slice_config.slice_height.with::<Micrometer, _>(|value| {
-        let response = DragValue::new(value).suffix(" μm").range(1.0..=f32::MAX).ui(ui);
+        let response = crate::interface::components::drag_value(value).suffix(" μm").range(1.0..=f32::MAX).ui(ui);
         editing = being_edited(&response);
     });
     history_tracked_value(
@@ -613,11 +613,11 @@ fn custom_platform(app: &mut App, ui: &mut Ui) {
         ui.label(tr!("Platform Size (mm)"));
         let mut editing = false;
         ui.horizontal(|ui| {
-            (DragValue::new(platform.x.raw_mut()).ui(ui)).being_edited(&mut editing);
+            (crate::interface::components::drag_value(platform.x.raw_mut()).ui(ui)).being_edited(&mut editing);
             ui.label("×");
-            (DragValue::new(platform.y.raw_mut()).ui(ui)).being_edited(&mut editing);
+            (crate::interface::components::drag_value(platform.y.raw_mut()).ui(ui)).being_edited(&mut editing);
             ui.label("×");
-            (DragValue::new(platform.z.raw_mut()).ui(ui)).being_edited(&mut editing);
+            (crate::interface::components::drag_value(platform.z.raw_mut()).ui(ui)).being_edited(&mut editing);
         });
         history_tracked_value(
             (editing, ui, &mut app.history),
@@ -656,7 +656,7 @@ pub fn anti_alias_field(app: &mut App, ui: &mut Ui) {
     let tip = crate::i18n::tr(ANTI_ALIAS_TIP);
 
     if app.state.anisotropic_aa {
-        DragValue::new(&mut slice_config.supersample.xy)
+        crate::interface::components::drag_value(&mut slice_config.supersample.xy)
             .custom_formatter(|val, _| (val as u32).pow(2).to_string())
             .custom_parser(|val| val.parse::<u32>().ok().map(|x| x.sqrt() as f64))
             .prefix("XY ")
@@ -666,7 +666,7 @@ pub fn anti_alias_field(app: &mut App, ui: &mut Ui) {
             .ui(ui)
             .on_hover_text(tip)
             .being_edited(&mut edit);
-        DragValue::new(&mut slice_config.supersample.z)
+        crate::interface::components::drag_value(&mut slice_config.supersample.z)
             .prefix("Z ")
             .suffix("×")
             .speed(0.1)
@@ -676,7 +676,7 @@ pub fn anti_alias_field(app: &mut App, ui: &mut Ui) {
             .being_edited(&mut edit);
     } else {
         let mut value = slice_config.supersample.xy;
-        DragValue::new(&mut value)
+        crate::interface::components::drag_value(&mut value)
             .custom_formatter(|val, _| (val as u32).pow(3).to_string())
             .custom_parser(|val| val.parse::<u32>().ok().map(|x| x.cbrt() as f64))
             .suffix("×")
@@ -738,7 +738,7 @@ pub fn exposure_time_field(app: &mut App, ui: &mut Ui, bottom: bool) {
         (&mut cfg.exposure_config, "ribbon_normal_exposure")
     };
     let old = config.clone();
-    let response = DragValue::new(config.exposure_time.raw_mut())
+    let response = crate::interface::components::drag_value(config.exposure_time.raw_mut())
         .suffix(" s")
         .speed(0.1)
         .range(0.0..=f32::MAX)

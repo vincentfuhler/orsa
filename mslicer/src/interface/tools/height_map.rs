@@ -1,6 +1,6 @@
 use std::{fs::File, io::BufReader, sync::Arc};
 
-use egui::{Button, DragValue, RichText, Ui, Widget, vec2};
+use egui::{Button, RichText, Ui, Widget, vec2};
 use encase::vector::AsMutVectorParts;
 use image::ImageFormat;
 
@@ -61,14 +61,14 @@ pub fn interface(app: &mut PopupApp, ui: &mut Ui) -> bool {
         ui.end_row();
 
         ui.label(tr!("Max Height"));
-        DragValue::new(&mut tool.max_height)
+        crate::interface::components::drag_value(&mut tool.max_height)
             .speed(0.1)
             .suffix(tr!(" mm"))
             .ui(ui);
         ui.end_row();
 
         ui.label(tr!("Base Height"));
-        DragValue::new(&mut tool.base_height)
+        crate::interface::components::drag_value(&mut tool.base_height)
             .speed(0.1)
             .suffix(tr!(" mm"))
             .ui(ui);
