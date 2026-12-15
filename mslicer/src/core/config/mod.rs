@@ -42,7 +42,15 @@ pub struct Config {
 impl Config {
     pub fn load_or_default(config_dir: &Path) -> Self {
         match Self::load(config_dir) {
-            Ok(config) => config,
+            Ok(mut config) => {
+                if config.upgrade() {
+                    match config.save(config_dir) {
+                        Ok(()) => info!("Upgraded config to revision {}", config.ui.config_revision),
+                        Err(err) => warn!("Failed to save upgraded config: {}", err),
+                    }
+                }
+                config
+            }
             Err(err) => {
                 // todo: copy old config so its not lost
                 warn!("Failed to load config, using defaults: {}", err);
@@ -63,6 +71,18 @@ impl Config {
             info!("No config file found, using defaults");
             Self::default()
         })
+    }
+
+    /// ORSA: einmalige Korrekturen für ältere Konfigurationen; `true`, wenn sich etwas geändert
+    /// hat (dann speichern). Revision 1: Design auf „System“ – ein `Light` aus der mslicer-Übernahme
+    /// vor dem Fix in `system::migrate_legacy` wurde nie bewusst gewählt.
+    pub fn upgrade(&mut self) -> bool {
+        let revision = self.ui.config_revision;
+        if revision < 1 {
+            self.ui.theme = egui::ThemePreference::System;
+        }
+        self.ui.config_revision = self.ui.config_revision.max(ui::CONFIG_REVISION);
+        self.ui.config_revision != revision
     }
 
     pub fn save(&self, config_dir: &Path) -> Result<()> {
@@ -94,5 +114,58 @@ impl Default for Config {
             #[cfg(windows)]
             portable: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::ThemePreference;
+
+    use super::{ui::CONFIG_REVISION, Config};
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("orsa-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn old_config_theme_reset_once() {
+        let dir = temp_dir("config-rev0");
+        std::fs::write(dir.join("config.toml"), "[ui]\ntheme = \"Light\"\n").unwrap();
+
+        let config = Config::load_or_default(&dir);
+        assert_eq!(config.ui.theme, ThemePreference::System);
+        assert_eq!(config.ui.config_revision, CONFIG_REVISION);
+        // gespeichert: beim nächsten Laden keine erneute Korrektur
+        let saved = Config::load(&dir).unwrap();
+        assert_eq!(saved.ui.theme, ThemePreference::System);
+        assert_eq!(saved.ui.config_revision, CONFIG_REVISION);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn current_config_keeps_light() {
+        let dir = temp_dir("config-rev1");
+        std::fs::write(
+            dir.join("config.toml"),
+            "[ui]\ntheme = \"Light\"\nconfig_revision = 1\n",
+        )
+        .unwrap();
+
+        let config = Config::load_or_default(&dir);
+        assert_eq!(config.ui.theme, ThemePreference::Light);
+        assert_eq!(config.ui.config_revision, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_config_starts_current() {
+        let mut config = Config::default();
+        assert_eq!(config.ui.config_revision, CONFIG_REVISION);
+        assert!(!config.upgrade());
     }
 }

@@ -6,6 +6,8 @@ use egui::ThemePreference;
 use serde::{Deserialize, Serialize};
 
 pub const B_PER_MIB: usize = 0x100000;
+/// ORSA: aktueller Stand von [`UiConfig::config_revision`] (siehe `Config::upgrade`).
+pub const CONFIG_REVISION: u32 = 1;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -58,6 +60,11 @@ pub struct UiConfig {
 
     // Tracked
     pub recents: Recents,
+
+    /// ORSA: Stand einmaliger Korrekturen beim Laden. Fehlt der Eintrag (ältere Datei), gilt 0;
+    /// neue Konfigurationen starten mit [`CONFIG_REVISION`].
+    #[serde(default)]
+    pub config_revision: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -220,6 +227,8 @@ impl Default for UiConfig {
             ignore_update: None,
 
             recents: Default::default(),
+
+            config_revision: CONFIG_REVISION,
         }
     }
 }
