@@ -68,8 +68,11 @@
 //! Besitzer darf schreiben (`scene`, `sliced`, `clear`, `card`, `tip`); die erste Verbindung wird
 //! Besitzer, nach seiner Trennung ist der Platz frei. Alle anderen erhalten auf schreibende
 //! Befehle (und auf ihr hello) `err mslicer ist mit einer anderen Sitzung verbunden: <Besitzer>`;
-//! `status` geht durch und erscheint mit Absender im Protokoll. Ein Client, dessen Kennung mit
-//! `mslicer-chat` beginnt (der eingebaute Chat), übernimmt beim hello automatisch.
+//! `status` geht durch und erscheint mit Absender im Protokoll. `{"cmd":"open_file","path":…}`
+//! öffnet eine Datei wie ein Doppelklick (so übergibt ein zweiter Start seine Dateien, siehe
+//! [`super::open_files`]); das darf jeder Client, auch bei ausgeschaltetem Assistenten. Ein
+//! Client, dessen Kennung mit `mslicer-chat` beginnt (der eingebaute Chat), übernimmt beim hello
+//! automatisch.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -192,6 +195,11 @@ enum Command {
         path: PathBuf,
     },
     Clear,
+    /// ORSA: Datei öffnen wie per Doppelklick (zweiter Start übergibt seine Dateien; jeder
+    /// Client, auch bei ausgeschaltetem Assistenten).
+    OpenFile {
+        path: PathBuf,
+    },
     /// Ergebnis-Karte für einen Reiter des Menübands (`model`, `orient`, `supports`).
     Card {
         tab: String,
@@ -590,14 +598,19 @@ pub fn connect(app: &mut App) -> bool {
     }
 }
 
+/// Port des Live-Kanals: `ORSA_LIVE_PORT`, sonst das frühere `MSLICER_LIVE_PORT` (so startet der
+/// MCP-Server die App), sonst [`DEFAULT_PORT`].
+pub fn port() -> u16 {
+    ["ORSA_LIVE_PORT", "MSLICER_LIVE_PORT"]
+        .iter()
+        .find_map(|var| std::env::var(var).ok()?.parse().ok())
+        .unwrap_or(DEFAULT_PORT)
+}
+
 impl Live {
     /// Startet den Listener-Thread. Fehler (z. B. Port belegt) werden geloggt und geliefert.
     pub fn start() -> Result<Self, LiveError> {
-        // ORSA_LIVE_PORT, sonst das frühere MSLICER_LIVE_PORT (so startet der MCP-Server die App)
-        let port = ["ORSA_LIVE_PORT", "MSLICER_LIVE_PORT"]
-            .iter()
-            .find_map(|var| std::env::var(var).ok()?.parse().ok())
-            .unwrap_or(DEFAULT_PORT);
+        let port = port();
         let listener = bind(port).inspect_err(|err| {
             warn!("Live link: cannot bind {}", err.detail);
         })?;
@@ -827,6 +840,12 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         let _ = tx.send(Message::Status(format!("{} {name}", tr!("Connected:")), LogLevel::Ok));
     }
     let cmd = cmd?;
+    // ORSA: Datei öffnen (zweiter Start) braucht weder Schreibrecht noch den Assistenten
+    if let Command::OpenFile { path } = cmd {
+        anyhow::ensure!(path.is_file(), "{} does not exist", path.display());
+        super::open_files::push(path);
+        return Ok(None);
+    }
     // Schreibsperre: nur der Besitzer darf die Szene ändern
     let check = {
         let mut c = lock(clients);
@@ -889,7 +908,8 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         | Command::PickVisibleFaces { .. }
         | Command::VisibleFaces { .. }
         | Command::ApplyPreview
-        | Command::DiscardPreview => unreachable!("oben beantwortet"),
+        | Command::DiscardPreview
+        | Command::OpenFile { .. } => unreachable!("oben beantwortet"),
         Command::Scene {
             title,
             platform,

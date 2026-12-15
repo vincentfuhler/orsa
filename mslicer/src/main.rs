@@ -34,7 +34,11 @@ fn main() -> Result<()> {
     // Don't print panics on threads that are handled by the task system.
     let old_panic = panic::take_hook();
     panic::set_hook(Box::new(move |panic| {
-        (thread::current().name() != Some("task_thread")).then(|| old_panic(panic));
+        if thread::current().name() != Some("task_thread") {
+            // ORSA: auch ins Protokoll (latest.log), sonst endet ein Absturz beim Start spurlos
+            tracing::error!("Panic: {panic}");
+            old_panic(panic);
+        }
     }));
 
     let filter = filter::Targets::new()
@@ -76,6 +80,9 @@ fn main() -> Result<()> {
     #[allow(unused_mut)]
     let mut config = Config::load_or_default(&config_dir);
     let max_buffer_size = config.render.max_buffer_size;
+
+    // ORSA: Dateien aus dem Finder (Apple Event) annehmen, auch die des Starts selbst
+    system::open_files::install();
 
     #[cfg(windows)]
     crate::system::windows::check_install(&mut config, &args)?;
@@ -128,6 +135,15 @@ fn main() -> Result<()> {
             ..Default::default()
         },
         Box::new(|cc| {
+            // ORSA: Dateien vom Start (Argumente bzw. Apple Event) – läuft schon eine Instanz,
+            // bekommt sie die Dateien und diese beendet sich, bevor ihr Fenster erscheint.
+            let mut open = args.open;
+            system::open_files::take().into_iter().for_each(|path| open.insert(path));
+            if system::open_files::forward(&open.paths(), system::live::port()) {
+                info!("Files handed to the running ORSA, exiting");
+                std::process::exit(0);
+            }
+
             let mut fonts = FontDefinitions::default();
             egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
             cc.egui_ctx.set_fonts(fonts);
@@ -139,7 +155,8 @@ fn main() -> Result<()> {
             if args.live || app.config.ui.assistant {
                 crate::system::live::connect(&mut app);
             }
-            args.open.start(&mut app);
+            open.start(&mut app);
+            system::live_query::set_context(&cc.egui_ctx);
             if migrated {
                 app.assistant_chat.push_system(tr!("Settings taken over from mslicer"));
             }

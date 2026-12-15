@@ -11,6 +11,7 @@ pub mod assistant_chat;
 pub mod live;
 pub mod live_query;
 pub mod memory;
+pub mod open_files;
 #[cfg(windows)]
 pub mod windows;
 
@@ -24,24 +25,53 @@ pub const CONFIG_DIR_NAME: &str = "ORSA";
 pub const LEGACY_CONFIG_DIR_NAME: &str = "mslicer";
 /// Wird beim Übernehmen nicht kopiert (schreibt jeder Start neu).
 const SKIP_ON_MIGRATION: &[&str] = &["latest.log"];
+/// Ersetzt den Systemordner (Basis für `ORSA`/`mslicer`), z. B. für Starttests mit eigenem
+/// Konfigordner.
+const CONFIG_HOME_VAR: &str = "ORSA_CONFIG_HOME";
 
 /// ORSA: Konfigurationsordner. Fehlt er und gibt es den von mslicer, wird dessen Inhalt einmalig
 /// kopiert (nicht verschoben). Zweiter Wert: `Some(Ok(mslicer-Ordner))` nach dem Kopieren,
 /// `Some(Err(..))` wenn das Kopieren scheiterte, `None` ohne Übernahme.
 pub fn config_dir() -> Result<(PathBuf, Option<Result<PathBuf>>)> {
-    let base = dirs::config_dir().context("No config directory on this system")?;
+    let base = match std::env::var_os(CONFIG_HOME_VAR).filter(|v| !v.is_empty()) {
+        Some(base) => PathBuf::from(base),
+        None => dirs::config_dir().context("No config directory on this system")?,
+    };
     let dir = base.join(CONFIG_DIR_NAME);
     let legacy = base.join(LEGACY_CONFIG_DIR_NAME);
     let migrated = migrate_legacy(&legacy, &dir).map(|r| r.map(|()| legacy));
     Ok((dir, migrated))
 }
 
-/// Kopiert `legacy` nach `dir`, wenn `dir` fehlt und `legacy` ein Ordner ist.
+/// Kopiert `legacy` nach `dir`, wenn `dir` fehlt und `legacy` ein Ordner ist. Das Design wird
+/// dabei auf „System“ gesetzt: In mslicer-Konfigurationen steht oft noch ein `Light`, das nie
+/// bewusst gewählt wurde (die Einstellung wurde früher nicht gespeichert).
 fn migrate_legacy(legacy: &Path, dir: &Path) -> Option<Result<()>> {
     if dir.exists() || !legacy.is_dir() {
         return None;
     }
-    Some(copy_dir(legacy, dir))
+    Some(copy_dir(legacy, dir).and_then(|()| reset_theme(&dir.join("config.toml"))))
+}
+
+/// Setzt `ui.theme` in einer übernommenen `config.toml` auf `"System"`; alle anderen Werte
+/// bleiben. Ohne Datei bzw. ohne `[ui]` gilt ohnehin der Standard (System).
+fn reset_theme(config_file: &Path) -> Result<()> {
+    if !config_file.is_file() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(config_file)
+        .with_context(|| format!("Reading {}", config_file.display()))?;
+    let mut table: toml::Table = toml::from_str(&text)
+        .with_context(|| format!("Parsing {}", config_file.display()))?;
+    let Some(toml::Value::Table(ui)) = table.get_mut("ui") else {
+        return Ok(());
+    };
+    if ui.get("theme").and_then(toml::Value::as_str) == Some("System") {
+        return Ok(());
+    }
+    ui.insert("theme".into(), toml::Value::String("System".into()));
+    fs::write(config_file, toml::to_string(&table)?)
+        .with_context(|| format!("Writing {}", config_file.display()))
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
@@ -130,6 +160,37 @@ mod tests {
         fs::write(dir.join("config.toml"), "a = 2").unwrap();
         assert!(migrate_legacy(&legacy, &dir).is_none());
         assert_eq!(fs::read_to_string(dir.join("config.toml")).unwrap(), "a = 2");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migration_resets_theme_to_system() {
+        use crate::core::config::Config;
+        use egui::ThemePreference;
+
+        let root = std::env::temp_dir().join(format!("orsa-migrate-theme-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (legacy, dir) = (root.join("mslicer"), root.join("ORSA"));
+        fs::create_dir_all(&legacy).unwrap();
+        let mut old = Config::default();
+        old.ui.theme = ThemePreference::Light;
+        old.ui.quick_layout_spacing = common::units::Milimeters::new(7.0);
+        old.save(&legacy).unwrap();
+
+        // erster Start: Design „System“, Rest unverändert, mslicer-Datei unberührt
+        assert!(migrate_legacy(&legacy, &dir).unwrap().is_ok());
+        let migrated = Config::load(&dir).unwrap();
+        assert_eq!(migrated.ui.theme, ThemePreference::System);
+        assert_eq!(migrated.ui.quick_layout_spacing.raw(), 7.0);
+        assert_eq!(Config::load(&legacy).unwrap().ui.theme, ThemePreference::Light);
+
+        // danach bewusst gewählt: bleibt (keine erneute Übernahme)
+        let mut chosen = migrated;
+        chosen.ui.theme = ThemePreference::Light;
+        chosen.save(&dir).unwrap();
+        assert!(migrate_legacy(&legacy, &dir).is_none());
+        assert_eq!(Config::load(&dir).unwrap().ui.theme, ThemePreference::Light);
 
         let _ = fs::remove_dir_all(&root);
     }

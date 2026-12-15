@@ -33,6 +33,29 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHumanReadableCopyright</key><string>ORSA basiert auf mslicer von Connor Slade (GPL-3.0). Nicht mit Anthropic verbunden.</string>
     <key>LSMinimumSystemVersion</key><string>10.15</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- Doppelklick/„Öffnen mit“: Dateien kommen als Apple Event (siehe system/open_files.rs) -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>3D-Modell</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array><string>stl</string><string>obj</string></array>
+            <key>LSItemContentTypes</key><array><string>public.standard-tesselated-geometry-format</string><string>public.geometry-definition-format</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Slice-Datei</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Default</string>
+            <key>CFBundleTypeExtensions</key><array><string>goo</string><string>ctb</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>ORSA-Projekt</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>CFBundleTypeExtensions</key><array><string>mslicer</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST

@@ -182,6 +182,14 @@ impl eframe::App for App {
         interface::ui(self, ctx);
         crate::system::live::process(self, ctx);
         crate::system::assistant_chat::process(self);
+
+        // ORSA: im Finder geöffnete bzw. vom zweiten Start übergebene Dateien laden und das
+        // Fenster nach vorne holen
+        let opened = crate::system::open_files::take();
+        if !opened.is_empty() {
+            crate::system::arguments::OpenInto::from_paths(opened).start(self);
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
     }
 
     /// ORSA: Konfiguration beim Beenden sichern. Unter macOS beendet ⌘Q (NSApp `terminate:`) den

@@ -7,7 +7,7 @@ use tracing::warn;
 
 use crate::{
     core::App,
-    interface::popup::confirm_unsaved,
+    interface::popup::{Popup, PopupIcon, confirm_unsaved},
     task::{LoadSliced, MeshLoad, ProjectLoad},
 };
 
@@ -39,9 +39,13 @@ impl Args {
                     "live" => live = true,
                     x => warn!("Unknown flag `{x}`, ignoring"),
                 }
+                continue;
             }
 
-            open.insert(Path::new(&arg).to_path_buf());
+            // ORSA: relativ zum Arbeitsordner auflösen (wichtig für die Übergabe an eine schon
+            // laufende Instanz, die einen anderen Arbeitsordner hat)
+            let path = Path::new(&arg);
+            open.insert(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
         }
 
         Args {
@@ -53,6 +57,20 @@ impl Args {
 }
 
 impl OpenInto {
+    /// ORSA: Dateien, die über den Start hinaus angekommen sind (Finder, zweite Instanz).
+    pub fn from_paths(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut open = Self::default();
+        paths.into_iter().for_each(|path| open.insert(path));
+        open
+    }
+
+    /// Alle zu öffnenden Dateien (Projekt, Slice-Datei, Modelle).
+    pub fn paths(&self) -> Vec<PathBuf> {
+        (self.project.iter().chain(&self.sliced).cloned())
+            .chain(self.models.iter().map(|(_, path)| path.clone()))
+            .collect()
+    }
+
     pub fn insert(&mut self, path: PathBuf) {
         let Some(ext) = path.extension() else { return };
         let ext = ext.to_string_lossy();
@@ -77,8 +95,19 @@ impl OpenInto {
         }
 
         for (ext, path) in self.models {
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            app.tasks.add(MeshLoad::file(path, name, ext).unwrap());
+            let name = (path.file_name())
+                .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy())
+                .into_owned();
+            // ORSA: fehlende/unlesbare Datei meldet die UI, statt die App zu beenden
+            match MeshLoad::file(path.clone(), name, ext) {
+                Ok(task) => app.tasks.add(task),
+                Err(err) => {
+                    warn!("Cannot open `{}`: {err}", path.display());
+                    let body = format!("{}\n{err}", path.display());
+                    app.popup
+                        .open(Popup::simple(tr!("Failed to Load Model"), PopupIcon::Error, body));
+                }
+            }
         }
     }
 }
