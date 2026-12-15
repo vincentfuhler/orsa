@@ -1,5 +1,5 @@
 use std::{
-    f32::consts::{FRAC_PI_2, FRAC_PI_4},
+    f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU},
     ops::Neg,
     time::{Duration, Instant},
 };
@@ -198,7 +198,30 @@ struct Glide {
     start: Instant,
     from: (Vector3<f32>, f32),
     to: (Vector3<f32>, f32),
+    /// ORSA: Blickwinkel von → nach (nur bei [`CameraFit::glide_view`])
+    angle: Option<(Vector2<f32>, Vector2<f32>)>,
 }
+
+/// ORSA: Winkel `a` auf den gleichwertigen Wert höchstens π neben `to` (gleiche Ansicht, kürzester
+/// Weg beim Gleiten).
+fn near_angle(a: f32, to: f32) -> f32 {
+    to + (a - to + PI).rem_euclid(TAU) - PI
+}
+
+impl Camera {
+    /// ORSA: Blickwinkel, unter dem die Kamera aus Richtung `dir` (Einheitsvektor vom Ziel zur
+    /// Kamera) blickt; der Azimut liegt höchstens π neben dem aktuellen (kürzester Weg), die
+    /// Höhe bleibt knapp unter ±90° (senkrecht wäre „oben“ unbestimmt).
+    pub fn angle_for(&self, dir: Vector3<f32>) -> Option<Vector2<f32>> {
+        let d = dir.try_normalize(1e-6)?;
+        let x = if d.xy().norm() > 1e-4 { d.y.atan2(d.x) } else { self.angle.x };
+        let y = d.z.clamp(-1.0, 1.0).asin().clamp(-MAX_ELEVATION, MAX_ELEVATION);
+        Some(Vector2::new(near_angle(x, self.angle.x), y))
+    }
+}
+
+/// ORSA: größte Höhe des Blickwinkels bei [`Camera::angle_for`] (≈ 83°).
+pub const MAX_ELEVATION: f32 = 1.45;
 
 /// mslicer-ai: sanftes Einpassen der Kamera (Ziel und Abstand gleiten mit Ease-out) und
 /// Erkennen von Bewegungen durch den Nutzer. Jeden Frame zuerst [`Self::observe`], dann ggf.
@@ -236,7 +259,15 @@ impl CameraFit {
     /// startet von der aktuellen Stelle neu, damit nichts springt).
     pub fn glide_to(&mut self, camera: &Camera, target: Vector3<f32>, distance: f32, now: Instant) {
         let from = (camera.target, camera.distance);
-        self.glide = Some(Glide { start: now, from, to: (target, distance) });
+        self.glide = Some(Glide { start: now, from, to: (target, distance), angle: None });
+    }
+
+    /// ORSA: wie [`Self::glide_to`], dazu gleitet der Blickwinkel nach `angle` (je Achse auf dem
+    /// kürzesten Weg; volle Umdrehungen des Nutzers zählen nicht).
+    pub fn glide_view(&mut self, camera: &Camera, target: Vector3<f32>, distance: f32, angle: Vector2<f32>, now: Instant) {
+        let from = (camera.target, camera.distance);
+        let start = Vector2::new(near_angle(camera.angle.x, angle.x), near_angle(camera.angle.y, angle.y));
+        self.glide = Some(Glide { start: now, from, to: (target, distance), angle: Some((start, angle)) });
     }
 
     /// Kamera für `now` setzen; `true`, solange das Gleiten noch läuft.
@@ -247,9 +278,15 @@ impl CameraFit {
             let e = 1.0 - (1.0 - t).powi(3);
             camera.target = glide.from.0.lerp(&glide.to.0, e);
             camera.distance = glide.from.1 + (glide.to.1 - glide.from.1) * e;
+            if let Some((from, to)) = glide.angle {
+                camera.angle = from.lerp(&to, e);
+            }
             if t >= 1.0 {
                 camera.target = glide.to.0;
                 camera.distance = glide.to.1;
+                if let Some((_, to)) = glide.angle {
+                    camera.angle = to;
+                }
                 self.glide = None;
             }
         }
@@ -363,6 +400,25 @@ mod tests {
         fit.observe(&camera, t1 + ms(10));
         assert!(fit.user_recent(t1 + USER_QUIET_TIME - ms(1)));
         assert!(!fit.user_recent(t1 + USER_QUIET_TIME));
+
+        // ORSA: Gleiten mit Blickwinkel – kürzester Weg, endet genau auf dem Winkel; volle
+        // Umdrehungen des Nutzers (gleiche Ansicht) drehen nicht zurück
+        let mut camera = Camera::default();
+        camera.angle = Vector2::new(3.0 + TAU, 0.2);
+        let mut fit = CameraFit::default();
+        let ang = camera.angle_for(Vector3::new(-1.0, -0.1, 0.0)).unwrap();
+        assert!((ang.x - (3.0 + TAU)).abs() < PI, "Azimut nahe am aktuellen: {ang:?}");
+        fit.glide_view(&camera, Vector3::zeros(), 80.0, ang, t0);
+        fit.step(&mut camera, t0 + GLIDE_TIME / 2);
+        assert!((camera.angle.x - (3.0 + TAU)).abs() < 0.3, "kein Umweg: {:?}", camera.angle);
+        fit.step(&mut camera, t0 + GLIDE_TIME + ms(1));
+        assert_eq!(camera.angle, ang);
+        let dir = camera.position(1.0);
+        assert!((dir - Vector3::new(-1.0, -0.1, 0.0).normalize()).norm() < 1e-4, "{dir:?}");
+        // senkrecht von oben: knapp darunter, Azimut bleibt
+        let top = camera.angle_for(Vector3::z()).unwrap();
+        assert_eq!((top.x, top.y), (camera.angle.x, MAX_ELEVATION));
+        assert!(camera.angle_for(Vector3::zeros()).is_none());
 
         // Halten beim Ziehen (ohne Änderung) zählt ebenfalls
         let mut fit = CameraFit::default();

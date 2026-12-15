@@ -1037,11 +1037,21 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
                 .map(|m| m.zones.iter().map(|z| (z.text.clone(), z.level, z.id)).collect())
                 .unwrap_or_default();
             let mut clicked = None;
+            // Streben ausgeblendet: Hinweis auch hier (P9b), nicht nur in der Halt-Karte von ORSA
+            let braces_hidden = focus.is_some_and(|i| braces_hint(app.config.ui.show_braces, &app.project.models[i].supports));
+            let mut show_braces = false;
             show_assistant_card(ui, &st, c, &zones, &mut clicked, |ui, b| {
-                if tab == RibbonTab::Supports && block_has_flat_underside(b) {
-                    suggest_placement(app, ui, &st);
+                if tab == RibbonTab::Supports {
+                    show_braces |= assistant_braces_note(ui, &st, b, braces_hidden);
+                    if block_has_flat_underside(b) {
+                        suggest_placement(app, ui, &st);
+                    }
                 }
             });
+            if show_braces {
+                app.config.ui.show_braces = true;
+                app.save_config();
+            }
             if let (Some(id), Some(i)) = (clicked, focus) {
                 let model = app.project.models[i].id;
                 crate::interface::risk_overlay::show_zone(&mut app.state, model, id);
@@ -1273,12 +1283,7 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         }
         // gespeicherte Einstellung: sichtbar machen, dass Streben nur ausgeblendet sind
         if braces_hidden {
-            let text = RichText::new(format!("{}  {}", egui_phosphor::regular::EYE_SLASH, tr!("Braces hidden"))).size(11.5).color(st.weak);
-            show_braces = ui
-                .add(Label::new(text).sense(Sense::click()))
-                .on_hover_text(tr!("Only hidden in the view – slicing keeps them. Click to show them again."))
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked();
+            show_braces = braces_hidden_note(ui, st);
         }
     });
     if show_braces {
@@ -1317,6 +1322,31 @@ const MAX_SUPPORT_ROWS: usize = 5;
 /// welche (sonst gibt es nichts auszublenden).
 pub(crate) fn braces_hint(show_braces: bool, supports: &crate::core::project::supports::Supports) -> bool {
     !show_braces && supports.has_braces()
+}
+
+/// Zeile „Streben ausgeblendet“ (Halt-Karte von ORSA und Karte des Assistenten); `true` bei
+/// Klick – dann sollen die Streben wieder eingeblendet werden.
+fn braces_hidden_note(ui: &mut Ui, st: &Style) -> bool {
+    let text = RichText::new(format!("{}  {}", egui_phosphor::regular::EYE_SLASH, tr!("Braces hidden"))).size(11.5).color(st.weak);
+    ui.add(Label::new(text).sense(Sense::click()))
+        .on_hover_text(tr!("Only hidden in the view – slicing keeps them. Click to show them again."))
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// Kopf des Blocks mit den Stützen-Kennzahlen in der Karte des Assistenten (mslicer-mcp
+/// `cards::supports`).
+const ASSISTANT_SUPPORTS_HEAD: &str = "Stützen";
+
+/// Karte des Assistenten, Reiter Stützen: Hinweis „Streben ausgeblendet“ unter dem Block
+/// „Stützen“ (wie in der Halt-Karte von ORSA). `true` bei Klick auf den Hinweis.
+fn assistant_braces_note(ui: &mut Ui, st: &Style, b: &CardBlock, braces_hidden: bool) -> bool {
+    if !braces_hidden || b.head != ASSISTANT_SUPPORTS_HEAD {
+        return false;
+    }
+    let mut clicked = false;
+    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 6 }).show(ui, |ui| clicked = braces_hidden_note(ui, st));
+    clicked
 }
 
 /// Ab dieser Länge gilt eine Stütze als lang (wie die Karte des Assistenten: Schwelle 40 mm).
@@ -1852,6 +1882,67 @@ mod tests {
         let (level, _) = rows.iter().find(|(_, r)| r[0] == z.text).expect("Zeile");
         let level = level.expect("Stufe");
         assert!(Tone::of_level(level) == Tone::Bad && Signal::of_level(level) == Signal::Red);
+    }
+
+    /// Texte aller gezeichneten Formen.
+    fn texts(out: &egui::FullOutput) -> Vec<String> {
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut v = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut v));
+        v
+    }
+
+    /// P9b: „Streben ausgeblendet“ steht in beiden Karten-Varianten – in der Halt-Karte von ORSA
+    /// (`supports_result`) und in der Karte des Assistenten unter dem Block „Stützen“; dieselbe
+    /// Zeile, ein Klick blendet die Streben ein. Ohne ausgeblendete Streben kein Hinweis.
+    #[test]
+    fn braces_hint_in_both_cards() {
+        let st = style(Theme::Dark);
+        let card = Card {
+            title: "Halt".into(),
+            blocks: vec![
+                CardBlock { head: ASSISTANT_SUPPORTS_HEAD.into(), rows: vec![vec!["Anzahl".into(), "181".into()]], ..Default::default() },
+                CardBlock { head: "Risiken".into(), tag: "Kritisch · unkalibriert".into(), ..Default::default() },
+            ],
+        };
+        let hint = format!("{}  {}", egui_phosphor::regular::EYE_SLASH, tr!("Braces hidden"));
+        let run = |hidden: bool, assistant: bool| {
+            let ctx = Context::default();
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if assistant {
+                        let mut clicked = None;
+                        let mut after = Vec::new();
+                        show_assistant_card(ui, &st, &card, &[], &mut clicked, |ui, b| {
+                            assistant_braces_note(ui, &st, b, hidden);
+                            after.push(b.head.clone());
+                        });
+                        assert_eq!(after, ["Stützen", "Risiken"]);
+                    } else if hidden {
+                        // Halt-Karte von ORSA: dieselbe Zeile im Block „Stützen“
+                        block(ui, &st, tr!("Supports"), "", Tone::Weak, |ui| {
+                            braces_hidden_note(ui, &st);
+                        });
+                    }
+                });
+            });
+            texts(&out)
+        };
+        for assistant in [true, false] {
+            let shown = run(true, assistant);
+            assert_eq!(shown.iter().filter(|t| **t == hint).count(), 1, "assistant {assistant}: {shown:?}");
+            assert!(!run(false, assistant).contains(&hint));
+        }
+        // in der Assistenten-Karte direkt unter dem Block „Stützen“ (vor „Risiken“)
+        let shown = run(true, true);
+        let at = |t: &str| shown.iter().position(|x| x == t).unwrap_or_else(|| panic!("{t} fehlt: {shown:?}"));
+        assert!(at("181") < at(&hint) && at(&hint) < at("Risiken"), "{shown:?}");
     }
 
     #[test]

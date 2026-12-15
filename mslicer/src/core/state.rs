@@ -39,13 +39,16 @@ pub struct RiskFocus {
     pub at: Instant,
     /// Kamera-Gleiten noch nicht gestartet (braucht die Größe der 3D-Ansicht)
     pub glide: bool,
+    /// Zone aus der Blickrichtung verdeckt: Modelle durchscheinend zeichnen, solange die Zone
+    /// pulsiert (gesetzt beim Start des Gleitens)
+    pub see_through: bool,
 }
 
 impl RiskFocus {
     pub const PULSE: std::time::Duration = std::time::Duration::from_secs(2);
 
     pub fn new(model: ModelId, zone: u32) -> Self {
-        Self { model, zone, at: Instant::now(), glide: true }
+        Self { model, zone, at: Instant::now(), glide: true, see_through: false }
     }
 
     /// Helligkeit des Pulses (0–1) zum Zeitpunkt `now`; `None` nach [`Self::PULSE`].

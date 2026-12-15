@@ -67,6 +67,9 @@ struct Uniforms {
     /// ORSA: Farben des Risiko-Overlays (sRGB, [`RISK_YELLOW`], [`RISK_RED`])
     risk_yellow_color: Vector3<f32>,
     risk_red_color: Vector3<f32>,
+    /// ORSA: „Zeigen“ einer verdeckten Zone – stark durchscheinend zeichnen (Punktraster, nur
+    /// die pulsierende Zone bleibt voll), 0 = aus
+    see_through: u32,
 }
 
 /// Bereiche des Risiko-Overlays für ein Modell: Modell [gelb, rot], Stützen [gelb, rot] und die
@@ -413,6 +416,8 @@ impl BaseResources {
         // (nicht im Wahlmodus „Sichtflächen“ – dort zählen nur die Markierungen)
         let show_risks = !app.state.risks_hidden && app.state.face_pick.is_none();
         let focus = app.state.risk_focus.and_then(|f| f.pulse(now).map(|p| (f, p)));
+        // verdeckte Zone: alle Modelle (und Stützen) durchscheinend, solange sie pulsiert
+        let see_through = focus.is_some_and(|(f, _)| f.see_through && !f.glide) as u32;
         let show_braces = app.config.ui.show_braces;
         // Überhänge gedämpft, solange das Overlay etwas färbt (Farben nicht verwechselbar)
         let overhang_mix = if show_risks && crate::interface::risk_overlay::any_colored(app) { OVERHANG_DAMPED } else { 1.0 };
@@ -451,6 +456,7 @@ impl BaseResources {
                 risk_dots: 1,
                 risk_yellow_color: RISK_YELLOW.into(),
                 risk_red_color: RISK_RED.into(),
+                see_through: if preview.is_some() { 0 } else { see_through },
             };
 
             // mslicer-ai: im Sichtflächen-Modus statt des Dreiecks die ganze Fläche als Vorschau
@@ -575,6 +581,7 @@ impl BaseResources {
                 risk_dots: 0,
                 risk_yellow_color: RISK_YELLOW.into(),
                 risk_red_color: RISK_RED.into(),
+                see_through: 0,
             };
 
             let selected = Selected::default().into_inner();

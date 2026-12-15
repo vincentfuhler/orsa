@@ -7,7 +7,7 @@
 
 use egui::{
     Align, Align2, Button, Color32, ComboBox, Context, CornerRadius, FontId, Frame, Id, Image,
-    ImageSource, Margin, Rect, Response, RichText, Sense, Stroke, Theme, TopBottomPanel, Ui, Vec2,
+    ImageSource, Layout, Margin, Rect, Response, RichText, Sense, Stroke, Theme, TopBottomPanel, Ui, UiBuilder, Vec2,
     Widget, load::Bytes, pos2, text::LayoutJob, vec2,
 };
 use slicer::geometry::bounds::Bounds3D;
@@ -420,8 +420,11 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
             small(ui, icon!("mark"), tr!("Deselect"), "", any)
                 .clicked()
                 .then(|| app.state.selected_supports.clear());
-            overhang_toggle(app, ui);
-            risks_toggle(app, ui);
+            // „Überhänge“ und „Risiken“ in einer Zeile: drei Zeilen wie in den anderen Gruppen
+            ui.horizontal(|ui| {
+                overhang_toggle(app, ui);
+                risks_toggle(app, ui);
+            });
         });
     });
 
@@ -1176,14 +1179,26 @@ fn tab_button(ui: &mut Ui, current: &mut RibbonTab, tab: RibbonTab, accent: Colo
     }
 }
 
-/// Gruppe mit Inhalt oben und Beschriftung unten, danach eine Trennlinie.
-fn group(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+/// Höhe des Inhalts einer Gruppe (große Schaltfläche 72 px bzw. drei kleine Zeilen) und ihrer
+/// Beschriftung – fest, damit das Menüband in allen Reitern gleich hoch ist (P9c: sonst springt
+/// die Szene beim Reiterwechsel).
+const GROUP_CONTENT_HEIGHT: f32 = 74.0;
+const GROUP_LABEL_HEIGHT: f32 = 18.0;
+
+/// Gruppe mit Inhalt oben und Beschriftung unten, danach eine Trennlinie. Die Höhe ist fest
+/// ([`GROUP_CONTENT_HEIGHT`]); höherer Inhalt wird abgeschnitten, statt das Menüband zu
+/// vergrößern. Liefert das Rechteck der Gruppe (ohne Trennlinie).
+fn group(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) -> Rect {
     let weak = ui.visuals().weak_text_color();
     let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let inner = ui.vertical(|ui| {
-        let content = ui.horizontal_top(|ui| add(ui)).response.rect;
-        ui.add_space((74.0 - content.height()).max(0.0));
-        let (r, _) = ui.allocate_exact_size(vec2(content.width().max(40.0), 18.0), Sense::hover());
+        let area = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), GROUP_CONTENT_HEIGHT));
+        let mut content = ui.new_child(UiBuilder::new().id_salt(name).max_rect(area).layout(Layout::left_to_right(Align::Min)));
+        content.set_clip_rect(area.intersect(ui.clip_rect()));
+        add(&mut content);
+        let width = content.min_rect().width();
+        ui.allocate_exact_size(vec2(width, GROUP_CONTENT_HEIGHT), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(width.max(40.0), GROUP_LABEL_HEIGHT), Sense::hover());
         ui.painter().text(r.center(), Align2::CENTER_CENTER, name, FontId::proportional(11.0), weak);
     });
     ui.add_space(8.0);
@@ -1191,6 +1206,7 @@ fn group(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     let (r, _) = ui.allocate_exact_size(vec2(1.0, rect.height()), Sense::hover());
     ui.painter().vline(r.center().x, rect.top()..=rect.bottom() - 2.0, Stroke::new(1.0_f32, line));
     ui.add_space(8.0);
+    rect
 }
 
 /// Eintrag der Gruppe „Assistent“: Beschriftung und Beispielsatz für den Chat (`{model}` wird
@@ -1639,6 +1655,70 @@ mod tests {
     fn prompt_fills_model_name() {
         let p = Prompt::new(icon!("claude"), "Check Hold", "Check the hold of the supports of {model}");
         assert_eq!(p.text("island_hook.stl"), "Check the hold of the supports of island_hook.stl");
+    }
+
+    /// P9c: Das Menüband ist in allen Reitern gleich hoch – jede Gruppe hat dieselbe Höhe, egal
+    /// wie hoch ihr Inhalt ist (große Schaltfläche, drei oder vier kleine Zeilen, Raster). Die
+    /// Gruppe „Manuell“ (Stützen) mit „Überhänge“ und „Risiken“ in einer Zeile passt in die Höhe.
+    #[test]
+    fn ribbon_groups_have_one_height() {
+        let ctx = Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let row = |ui: &mut Ui, label: &str| {
+                    small(ui, icon!("del"), label, "", true);
+                };
+                // Inhalte wie in den Reitern: Stützen › Manuell (alt: vier Zeilen), Ansicht ›
+                // Darstellung, Stützen › Automatisch, Raster (Fundament)
+                let manual_old = |ui: &mut Ui| {
+                    large(ui, icon!("place"), "Place Supports", true, false);
+                    ui.vertical(|ui| ["Delete Selected", "Deselect", "Overhangs", "Risks"].map(|l| row(ui, l)));
+                };
+                let manual = |ui: &mut Ui| {
+                    large(ui, icon!("place"), "Place Supports", true, false);
+                    ui.vertical(|ui| {
+                        row(ui, "Delete Selected");
+                        row(ui, "Deselect");
+                        ui.horizontal(|ui| {
+                            toggle_small(ui, icon!("overhang"), "Overhangs", true);
+                            toggle_small(ui, icon!("risk"), "Risks", true);
+                        });
+                    });
+                };
+                let display = |ui: &mut Ui| {
+                    ui.vertical(|ui| ["Color Overhangs", "Visible Faces", "Markers"].map(|l| row(ui, l)));
+                };
+                let automatic = |ui: &mut Ui| {
+                    large(ui, icon!("gen"), "Generate Supports", true, false);
+                };
+                let grid = |ui: &mut Ui| {
+                    egui::Grid::new("test_grid").show(ui, |ui| {
+                        for _ in 0..2 {
+                            ui.label("Raft");
+                            ui.label("1 mm");
+                            ui.end_row();
+                        }
+                    });
+                };
+                let mut heights = Vec::new();
+                // Abstände wie in der Werkzeugleiste (`ui`)
+                ui.spacing_mut().item_spacing = vec2(2.0, 1.0);
+                ui.horizontal_top(|ui| {
+                    heights.push(group(ui, "a", manual_old).height());
+                    heights.push(group(ui, "b", manual).height());
+                    heights.push(group(ui, "c", display).height());
+                    heights.push(group(ui, "d", automatic).height());
+                    heights.push(group(ui, "e", grid).height());
+                });
+                assert!(heights.iter().all(|h| (h - heights[0]).abs() < 0.01), "Gruppenhöhen {heights:?}");
+                // Inhalt, Abstand, Beschriftung – so hoch wie bisher die Gruppen ohne Überlauf
+                assert!((heights[0] - (GROUP_CONTENT_HEIGHT + 1.0 + GROUP_LABEL_HEIGHT)).abs() < 0.01, "{heights:?}");
+                // die neue Gruppe „Manuell“ passt ohne Abschneiden in die Höhe (die alte nicht)
+                let content = |ui: &mut Ui, add: &dyn Fn(&mut Ui)| ui.horizontal_top(|ui| add(ui)).response.rect.height();
+                assert!(content(ui, &manual) <= GROUP_CONTENT_HEIGHT, "Manuell: {}", content(ui, &manual));
+                assert!(content(ui, &manual_old) > GROUP_CONTENT_HEIGHT, "alte Gruppe war höher");
+            });
+        });
     }
 
     #[test]

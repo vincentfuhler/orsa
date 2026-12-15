@@ -220,6 +220,9 @@ pub struct ZoneWorld {
     /// Kugel um die ganze Zone (Hülle)
     pub center: Vector3<f32>,
     pub radius: f32,
+    /// Blickrichtung (`view_dir`, Einheitsvektor von der Zone zur Kamera); `None` in älteren
+    /// Karten – dann bleibt die Blickrichtung der Kamera
+    pub view: Option<Vector3<f32>>,
 }
 
 /// Was die Halt-Karte nach Generieren/Ändern zeigt.
@@ -434,7 +437,13 @@ impl Supports {
             }
             None => (at, zone.radius_mm.max(supportgen::risk::MIN_RADIUS_MM)),
         };
-        Some(ZoneWorld { anchor: world(at), anchor_radius: zone.radius_mm.max(supportgen::risk::MIN_RADIUS_MM), center: world(center), radius })
+        // Analyse-Rahmen → Welt: nur die Drehung um Z seit dem Erzeugen
+        let view = zone
+            .view_dir
+            .map(|v| Rotation3::from_euler_angles(0.0, 0.0, dz) * Vector3::from(v))
+            .filter(|v| v.norm() > 1e-6 && v.iter().all(|x| x.is_finite()))
+            .map(|v| v.normalize());
+        Some(ZoneWorld { anchor: world(at), anchor_radius: zone.radius_mm.max(supportgen::risk::MIN_RADIUS_MM), center: world(center), radius, view })
     }
 
     /// Dreiecke der Querstreben im Stützen-Netz (`print_meshes` legt sie lückenlos hinter die
