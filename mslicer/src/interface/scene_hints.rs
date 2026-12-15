@@ -14,7 +14,7 @@ use nalgebra::{Matrix4, Vector3};
 
 use crate::{
     core::{App, state::Tool},
-    interface::{cards::ASSIST_YELLOW, theme::ACCENT},
+    interface::{cards::ASSIST_YELLOW, chat, theme::ACCENT},
     system::live::{self, CHAT_CLIENT_PREFIX},
 };
 
@@ -126,19 +126,27 @@ pub fn orient_preview(app: &mut App, ctx: &Context, ui: &Ui, rect: Rect, vp: &Ma
     }
 }
 
-/// „Übernehmen“ (blau) und „Verwerfen“; `width`: Breite beider Knöpfe zusammen (sonst nach Text).
-/// `Some(true)`: übernehmen, `Some(false)`: verwerfen.
+/// P1: feste Ids (nicht aus der Lage in Karte bzw. Leiste), Klick erst, wenn die Knöpfe schon
+/// [`chat::ARM_DELAY`] lang zu sehen sind; jeder Klick steht mit Herkunft im Log.
 pub(crate) fn preview_buttons(ui: &mut Ui, width: Option<f32>) -> Option<bool> {
     let gap = ui.spacing().item_spacing.x;
     let size = width.map(|w| vec2((w - gap) / 2.0, 28.0)).unwrap_or(vec2(0.0, 0.0));
     let mut clicked = None;
-    let apply = Button::new(RichText::new(tr!("Apply")).color(Color32::WHITE)).fill(ACCENT).min_size(size);
-    if ui.add(apply).on_hover_text(tr!("Rotate the model into this placement and lay it on the build plate (undo with ⌘Z)")).clicked() {
-        clicked = Some(true);
-    }
-    if ui.add(Button::new(tr!("Discard")).min_size(size)).on_hover_text(tr!("Keep the model as it was")).clicked() {
-        clicked = Some(false);
-    }
+    chat::keyed(ui, "orsa_preview_buttons", |ui| {
+        ui.horizontal(|ui| {
+            let apply = Button::new(RichText::new(tr!("Apply")).color(Color32::WHITE)).fill(ACCENT).min_size(size);
+            let resp = ui.add(apply).on_hover_text(tr!("Rotate the model into this placement and lay it on the build plate (undo with ⌘Z)"));
+            if let Some(origin) = chat::armed_click(ui, &resp, "Lage-Vorschau übernehmen") {
+                tracing::info!("Lage-Vorschau übernehmen über Knopf ({origin})");
+                clicked = Some(true);
+            }
+            let resp = ui.add(Button::new(tr!("Discard")).min_size(size)).on_hover_text(tr!("Keep the model as it was"));
+            if let Some(origin) = chat::armed_click(ui, &resp, "Lage-Vorschau verwerfen") {
+                tracing::info!("Lage-Vorschau verwerfen über Knopf ({origin})");
+                clicked = Some(false);
+            }
+        });
+    });
     clicked
 }
 
