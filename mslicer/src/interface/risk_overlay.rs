@@ -7,15 +7,19 @@
 //! - „Zeigen“ (Halt-Karte): Kamera gleitet zur Zone ([`crate::render::camera::CameraFit`]) und
 //!   blickt aus ihrer Richtung (`RiskZone::view_dir`: bei Mulden in die Öffnung, bei Unterseiten
 //!   von schräg unten, bei Stützen von der Seite); die Zone füllt etwa ⅓ des freien Bereichs und
-//!   pulsiert 2 s, dazu ein Ring um ihren Ort. Ist sie auch aus dieser Richtung verdeckt
-//!   (Sichtprüfung gegen die Modelle), werden die Modelle so lange stark durchscheinend gezeichnet.
+//!   pulsiert 2 s, dazu ein Ring um ihren Ort. Sichtprüfung gegen Modelle, Stützen, Streben und
+//!   Raft ([`Occluders`]): verdecken sie die Zone, sucht die Kamera im Kegel bis 50° um diese
+//!   Richtung eine freiere ([`focus_camera`]); bleibt weniger als [`SEE_THROUGH_BELOW`] frei,
+//!   werden die Verdecker im Blickweg so lange stark durchscheinend gezeichnet (die Zone samt
+//!   ihren eigenen Stützen bleibt voll).
 //! - Schalter „Risiken“: Stützen › Manuell und Ansicht › Darstellung (`state.risks_hidden`).
 
-use std::time::Instant;
+use std::{ops::Range, sync::Arc, time::Instant};
 
 use egui::{Align2, Area, Color32, Context, Frame, Id, Margin, Order, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use nalgebra::{Matrix4, Vector2, Vector3};
-use supportgen::Level;
+use slicer::geometry::{mesh::Mesh, partitioning::Bvh};
+use supportgen::{FaceRanges, Level};
 
 use crate::{
     core::{
@@ -26,7 +30,7 @@ use crate::{
             model::ModelId,
             supports::{SupportId, ZoneWorld},
         },
-        state::{RiskFocus, UiState},
+        state::{RiskFocus, SeeThrough, UiState},
     },
     render::{
         camera::{Camera, CameraFit, FAR},
@@ -39,13 +43,29 @@ use crate::{
 const MIN_FIT_RADIUS: f32 = 6.0;
 /// Anteil des freien Bereichs (kürzere Seite), den die gezeigte Zone füllt.
 pub const ZONE_SHARE: f32 = 1.0 / 3.0;
-/// Sind weniger Stichpunkte der Zone frei zu sehen, wird durchscheinend gezeichnet.
-pub const SEE_THROUGH_BELOW: f32 = 0.25;
+/// Sind aus der besten Blickrichtung weniger Stichpunkte der Zone frei zu sehen, werden die
+/// Verdecker durchscheinend gezeichnet.
+pub const SEE_THROUGH_BELOW: f32 = 0.6;
+/// Größte Abweichung von der Blickrichtung der Zone bei der Suche nach einer freieren (Grad),
+/// Ringe und Richtungen je Ring im Kegel.
+pub const VIEW_CONE_DEG: f32 = 50.0;
+const VIEW_RINGS: usize = 4;
+const VIEW_AZIMUTHS: usize = 8;
+/// Abzug vom Sichtanteil bei voller Abweichung ([`VIEW_CONE_DEG`]): eine andere Richtung muss
+/// deutlich freier sein, um die der Zone zu ersetzen.
+const DEVIATION_COST: f32 = 0.15;
 /// Abstand der Stichpunkte für die Sichtprüfung vor der Fläche (mm).
 const PROBE_OFFSET: f32 = 0.3;
 /// Höchstzahl Stichpunkte für die Sichtprüfung bzw. Dreiecke für die Größe im Bild.
 const MAX_PROBES: usize = 24;
 const MAX_EXTENT_FACES: usize = 2000;
+/// Höchstzahl Stichpunkte, mit denen die Verdecker fürs Durchscheinen gesucht werden.
+const MAX_DENSE_PROBES: usize = 400;
+/// Ein Modell wird erst durchscheinend, wenn es mindestens diesen Anteil der Stichpunkte verdeckt
+/// (ein Rand, der die Zone streift, bleibt voll).
+const MODEL_FADE_MIN: f32 = 0.1;
+/// Höchstzahl Treffer je Strahl im Stützen-Netz (Abbruch bei entarteten Netzen).
+const MAX_HITS: usize = 256;
 
 pub(crate) fn color32(c: common::color::SRgb<f32>) -> Color32 {
     let f = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -102,6 +122,8 @@ pub struct ZoneSamples {
     pub extent: Vec<Vector3<f32>>,
     /// Punkte knapp vor ihren Flächen bzw. an ihren Stützen (in der Luft) – Sichtprüfung
     pub probes: Vec<Vector3<f32>>,
+    /// wie `probes`, aber dichter – Suche der Verdecker fürs Durchscheinen
+    pub dense: Vec<Vector3<f32>>,
 }
 
 /// Punkte der Zone eines „Zeigen“ ([`ZoneSamples`]); leer, wenn es Modell oder Zone nicht gibt.
@@ -115,11 +137,13 @@ pub fn zone_samples(project: &Project, focus: &RiskFocus) -> ZoneSamples {
     for &f in faces.iter().step_by(stride(faces.len(), MAX_EXTENT_FACES)) {
         out.extent.extend(mesh.face_verts(f));
     }
-    for &f in faces.iter().step_by(stride(faces.len(), MAX_PROBES)) {
+    let probe = |f: usize| {
         let v = mesh.face_verts(f);
         let n = mesh.transform_normal(&mesh.normal(f)).try_normalize(1e-9).unwrap_or_else(Vector3::zeros);
-        out.probes.push((v[0] + v[1] + v[2]) / 3.0 + n * PROBE_OFFSET);
-    }
+        (v[0] + v[1] + v[2]) / 3.0 + n * PROBE_OFFSET
+    };
+    out.probes.extend(faces.iter().step_by(stride(faces.len(), MAX_PROBES)).map(|&f| probe(f)));
+    out.dense.extend(faces.iter().step_by(stride(faces.len(), MAX_DENSE_PROBES)).map(|&f| probe(f)));
     let supports: Vec<_> = zone.supports.iter().filter_map(|&id| model.supports.get(SupportId(id))).collect();
     for (i, s) in supports.iter().enumerate() {
         let [contact, tip, landing] = s.points;
@@ -127,6 +151,7 @@ pub fn zone_samples(project: &Project, focus: &RiskFocus) -> ZoneSamples {
         if i % stride(supports.len(), MAX_PROBES) == 0 {
             out.probes.push((tip + landing) * 0.5);
         }
+        out.dense.extend([0.1, 0.5, 0.9].map(|t| tip + (landing - tip) * t));
     }
     out
 }
@@ -160,8 +185,21 @@ pub fn zone_camera(
     zone: &ZoneWorld,
     samples: &ZoneSamples,
 ) -> Option<Camera> {
+    camera_from(camera, projection, aspect, free, zone.view, zone, samples)
+}
+
+/// Wie [`zone_camera`], aber aus Richtung `view` (von der Zone zur Kamera; `None`: aktuelle).
+fn camera_from(
+    camera: &Camera,
+    projection: Projection,
+    aspect: f32,
+    free: [Vector2<f32>; 2],
+    view: Option<Vector3<f32>>,
+    zone: &ZoneWorld,
+    samples: &ZoneSamples,
+) -> Option<Camera> {
     let mut target = camera.clone();
-    if let Some(angle) = zone.view.and_then(|v| camera.angle_for(v)) {
+    if let Some(angle) = view.and_then(|v| camera.angle_for(v)) {
         target.angle = angle;
     }
     let dir = target.position(1.0).normalize();
@@ -182,7 +220,8 @@ pub fn zone_camera(
     target.fit_sphere(projection, aspect, center, fit, free).then_some(target)
 }
 
-/// Kamera gleitet zur Zone ([`zone_camera`]); liefert die Zielkamera.
+/// Kamera gleitet zur Zone ([`focus_camera`]); liefert die Zielkamera und was dabei
+/// durchscheinend gezeichnet wird.
 #[allow(clippy::too_many_arguments)]
 pub fn glide_to_zone(
     camera: &Camera,
@@ -192,45 +231,330 @@ pub fn glide_to_zone(
     free: [Vector2<f32>; 2],
     zone: &ZoneWorld,
     samples: &ZoneSamples,
+    occluders: &Occluders,
     now: Instant,
-) -> Option<Camera> {
-    let target = zone_camera(camera, projection, aspect, free, zone, samples)?;
+) -> Option<(Camera, SeeThrough)> {
+    let (target, fade) = focus_camera(camera, projection, aspect, free, zone, samples, occluders)?;
     fit.glide_view(camera, target.target, target.distance, target.angle, now);
-    Some(target)
+    Some((target, fade))
+}
+
+/// Kamera für „Zeigen“ mit Sichtprüfung: aus der Richtung der Zone ([`zone_camera`]) oder – sind
+/// Modell, Stützen, Streben oder Raft im Weg – aus der freiesten Richtung im Kegel bis
+/// [`VIEW_CONE_DEG`] darum (kleine Abweichungen bevorzugt). Bleibt weniger als
+/// [`SEE_THROUGH_BELOW`] der Zone frei, kommen die Verdecker im Blickweg dazu: sie werden
+/// durchscheinend gezeichnet, solange die Zone pulsiert.
+pub fn focus_camera(
+    camera: &Camera,
+    projection: Projection,
+    aspect: f32,
+    free: [Vector2<f32>; 2],
+    zone: &ZoneWorld,
+    samples: &ZoneSamples,
+    occluders: &Occluders,
+) -> Option<(Camera, SeeThrough)> {
+    let base = zone_camera(camera, projection, aspect, free, zone, samples)?;
+    let none = SeeThrough::default();
+    // nur die Modelle als Verdecker: Stützen, Streben und Raft gelten als durchscheinend
+    let models_only = occluders.all_supports();
+    let share = |cam: &Camera, faded: &SeeThrough| visible_share(occluders, cam, projection, &samples.probes, faded);
+    let Some(base_share) = share(&base, &none) else { return Some((base, none)) };
+    let d0 = base.position(1.0).normalize();
+    let (u, v) = basis(d0);
+    // Kandidaten: (Abweichung in Grad, Kamera, Sichtanteil)
+    let mut candidates = vec![(0.0, base, base_share)];
+    for ring in (1..=VIEW_RINGS).take_while(|_| base_share < 1.0) {
+        let ang = (VIEW_CONE_DEG * ring as f32 / VIEW_RINGS as f32).to_radians();
+        for k in 0..VIEW_AZIMUTHS {
+            let az = k as f32 / VIEW_AZIMUTHS as f32 * std::f32::consts::TAU;
+            let dir = d0 * ang.cos() + (u * az.cos() + v * az.sin()) * ang.sin();
+            let Some(cam) = camera_from(camera, projection, aspect, free, Some(dir), zone, samples) else { continue };
+            let Some(s) = share(&cam, &none) else { continue };
+            // tatsächliche Abweichung (die Höhe des Blickwinkels ist begrenzt)
+            let dev = cam.position(1.0).normalize().dot(&d0).clamp(-1.0, 1.0).acos().to_degrees();
+            candidates.push((dev, cam, s));
+        }
+    }
+    // beste Wertung: Sichtanteil abzüglich der Abweichung (bei Gleichstand die kleinere)
+    let best = |list: &mut dyn Iterator<Item = (f32, usize)>| {
+        list.fold((f32::MIN, 0), |b, (score, i)| if score > b.0 + 1e-4 { (score, i) } else { b }).1
+    };
+    let cost = |dev: f32| DEVIATION_COST * dev / VIEW_CONE_DEG;
+    let i = best(&mut candidates.iter().enumerate().map(|(i, (dev, _, s))| (s - cost(*dev), i)));
+    if candidates[i].2 >= SEE_THROUGH_BELOW {
+        return Some((candidates.swap_remove(i).1, none));
+    }
+    // aus keiner Richtung frei genug: Stützen, Streben und Raft werden ohnehin durchscheinend –
+    // die Richtung wählen, aus der das Modell am wenigsten verdeckt
+    let i = best(&mut candidates.iter().enumerate().map(|(i, (dev, cam, _))| (share(cam, &models_only).unwrap_or(0.0) - cost(*dev), i)));
+    let cam = candidates.swap_remove(i).1;
+    // Abstand der dichten Stichpunkte quer zur Blickrichtung: Stützen, die zwischen zwei Strahlen
+    // hindurchführen, gelten ebenfalls als Verdecker
+    let (_, r) = extent_in_view(zone, &samples.extent, cam.position(1.0).normalize());
+    let n = samples.dense.len().max(1) as f32;
+    let margin = (r * (std::f32::consts::PI / n).sqrt() * 0.5).clamp(0.2, 2.0);
+    let fade = occluding(occluders, &cam, projection, &samples.dense, margin);
+    Some((cam, fade))
+}
+
+/// Zwei Einheitsvektoren senkrecht zu `d` (und zueinander).
+fn basis(d: Vector3<f32>) -> (Vector3<f32>, Vector3<f32>) {
+    let a = if d.z.abs() < 0.9 { Vector3::z() } else { Vector3::x() };
+    let u = d.cross(&a).normalize();
+    (u, d.cross(&u))
+}
+
+/// Ein Verdecker: ein ganzes Modell oder ein Bereich `[start, end)` im Stützen-Netz eines Modells
+/// (eine Stütze, eine Strebe, der Raft).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Model(ModelId),
+    Supports(ModelId, [u32; 2]),
+}
+
+/// Stützen-Netz eines Modells (Stützen, Streben, Raft) als Verdecker.
+struct SupportOccluder {
+    model: ModelId,
+    mesh: Mesh,
+    bvh: Bvh,
+    ranges: FaceRanges,
+    /// Bereiche, die nicht verdecken: Stützen der gezeigten Zone (sie sind das Ziel) und
+    /// ausgeblendete Streben
+    skip: Vec<Range<u32>>,
+    /// je Stütze Bereich, Kontakt/Spitze/Fuß und Radius – für die Prüfung „knapp am Blickstrahl“
+    shafts: Vec<(Range<u32>, [Vector3<f32>; 3], f32)>,
+}
+
+impl SupportOccluder {
+    /// Bereich (Stütze, Strebe, Raft) des Dreiecks `face`.
+    fn part_of(&self, face: u32) -> [u32; 2] {
+        let r = (self.ranges.support_at(face).and_then(|id| self.ranges.of(id)))
+            .or_else(|| self.ranges.braces.iter().find(|b| b.contains(&face)).cloned())
+            .or_else(|| self.ranges.raft.clone().filter(|r| r.contains(&face)))
+            .unwrap_or(face..face + 1);
+        [r.start, r.end]
+    }
+}
+
+/// Was die Sicht auf eine gezeigte Zone verdecken kann: die sichtbaren Modelle (mit fertigem BVH)
+/// und ihre Stützen-Netze samt Streben und Raft (BVH beim „Zeigen“ gebaut).
+#[derive(Default)]
+pub struct Occluders {
+    models: Vec<(ModelId, Mesh, Arc<Bvh>)>,
+    supports: Vec<SupportOccluder>,
+}
+
+impl Occluders {
+    /// Nur die Modelle.
+    pub fn models(project: &Project) -> Self {
+        let models = (project.models.iter().filter(|m| !m.hidden))
+            .filter_map(|m| Some((m.id, m.mesh.clone(), m.bvh.clone()?)))
+            .collect();
+        Self { models, supports: Vec::new() }
+    }
+
+    /// Modelle und Stützen-Netze; die Stützen der Zone von `focus` verdecken nicht, ebenso wenig
+    /// ausgeblendete Streben (`show_braces` aus).
+    pub fn build(project: &mut Project, focus: &RiskFocus, show_braces: bool) -> Self {
+        let mut out = Self::models(project);
+        for m in project.models.iter_mut().filter(|m| !m.hidden) {
+            let own: Vec<u32> = (m.id == focus.model)
+                .then(|| m.supports.risks().and_then(|r| r.zones.iter().find(|z| z.id == focus.zone)))
+                .flatten()
+                .map(|z| z.supports.clone())
+                .unwrap_or_default();
+            let hidden = m.supports.hidden_faces(show_braces);
+            let Some((mesh, ranges)) = m.supports.mesh().clone() else { continue };
+            let shafts = (ranges.supports.iter())
+                .filter_map(|s| {
+                    let info = m.supports.get(SupportId(s.id))?;
+                    Some((s.faces.clone(), info.points, info.radius))
+                })
+                .collect();
+            let skip = own.iter().filter_map(|&id| ranges.of(id)).chain(hidden).collect();
+            let bvh = Bvh::build(mesh.inner(), common::progress::Progress::new());
+            out.supports.push(SupportOccluder { model: m.id, mesh, bvh, ranges, skip, shafts });
+        }
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.models.is_empty() && self.supports.is_empty()
+    }
+
+    /// Alle Stützen-Netze (samt Streben und Raft) durchscheinend, die Modelle nicht.
+    fn all_supports(&self) -> SeeThrough {
+        let supports = self.supports.iter().map(|s| (s.model, vec![[0, u32::MAX]])).collect();
+        SeeThrough { models: Vec::new(), supports }
+    }
+
+    /// Verdecker auf der Strecke `a` → `b`; `visit` liefert `true`, um abzubrechen. Was in `faded`
+    /// steht, verdeckt nicht (durchscheinend).
+    fn walk(&self, a: Vector3<f32>, b: Vector3<f32>, faded: &SeeThrough, mut visit: impl FnMut(Part) -> bool) {
+        for (id, mesh, bvh) in &self.models {
+            if !faded.model(*id) && bvh.intersect_segment(mesh, a, b).is_some() && visit(Part::Model(*id)) {
+                return;
+            }
+        }
+        for s in &self.supports {
+            let fade = faded.support_ranges(s.model);
+            let mut from = a;
+            // alle Treffer der Reihe nach (übersprungene Teile verdecken nicht)
+            for _ in 0..MAX_HITS {
+                let d = b - from;
+                let len = d.norm();
+                if len < 1e-4 {
+                    break;
+                }
+                let Some(hit) = s.bvh.intersect_segment(&s.mesh, from, b) else { break };
+                let face = hit.face as u32;
+                let skipped = s.skip.iter().any(|r| r.contains(&face)) || in_ranges(fade, face);
+                if !skipped && visit(Part::Supports(s.model, s.part_of(face))) {
+                    return;
+                }
+                from += d * hit.t.clamp(0.0, 1.0) + d / len * 1e-3;
+            }
+        }
+    }
+
+    /// Stützen, deren Schaft näher als `margin` (plus Radius) an der Strecke `a` → `b`
+    /// vorbeiführt.
+    fn near_shafts(&self, a: Vector3<f32>, b: Vector3<f32>, margin: f32, mut visit: impl FnMut(Part)) {
+        for s in &self.supports {
+            for (faces, [contact, tip, landing], radius) in &s.shafts {
+                if s.skip.iter().any(|r| r.contains(&faces.start)) {
+                    continue;
+                }
+                let d = segment_distance(a, b, *contact, *tip).min(segment_distance(a, b, *tip, *landing));
+                if d < radius + margin {
+                    visit(Part::Supports(s.model, [faces.start, faces.end]));
+                }
+            }
+        }
+    }
+}
+
+/// Liegt `face` in einem der sortierten Bereiche `ranges`?
+fn in_ranges(ranges: &[[u32; 2]], face: u32) -> bool {
+    let i = ranges.partition_point(|r| r[1] <= face);
+    ranges.get(i).is_some_and(|r| r[0] <= face)
+}
+
+/// Kürzester Abstand der Strecken `p1`–`q1` und `p2`–`q2` (Ericson, „Real-Time Collision
+/// Detection“, 5.1.9).
+fn segment_distance(p1: Vector3<f32>, q1: Vector3<f32>, p2: Vector3<f32>, q2: Vector3<f32>) -> f32 {
+    const EPS: f32 = 1e-9;
+    let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
+    let (a, e, f) = (d1.dot(&d1), d2.dot(&d2), d2.dot(&r));
+    let (s, t) = if a <= EPS && e <= EPS {
+        (0.0, 0.0)
+    } else if a <= EPS {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(&r);
+        if e <= EPS {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(&d2);
+            let denom = a * e - b * b;
+            let s = if denom > EPS { ((b * f - c * e) / denom).clamp(0.0, 1.0) } else { 0.0 };
+            let t = (b * s + f) / e;
+            if t < 0.0 {
+                ((-c / a).clamp(0.0, 1.0), 0.0)
+            } else if t > 1.0 {
+                (((b - c) / a).clamp(0.0, 1.0), 1.0)
+            } else {
+                (s, t)
+            }
+        }
+    };
+    ((p1 + d1 * s) - (p2 + d2 * t)).norm()
+}
+
+/// Ende des Blickstrahls von `p` zur Kamera (parallel: weit in Richtung Kamera).
+fn ray_end(camera: &Camera, projection: Projection, p: Vector3<f32>) -> Vector3<f32> {
+    match projection {
+        Projection::Perspective => camera.target + camera.position(camera.distance),
+        Projection::Orthographic => p + camera.position(1.0).normalize() * (FAR / 2.0),
+    }
 }
 
 /// Anteil der Stichpunkte `probes`, die von `camera` aus frei zu sehen sind (Strahl zur Kamera
-/// trifft kein sichtbares Modell). `None` ohne Stichpunkte oder ohne fertige Beschleunigungs-
-/// struktur (BVH) – dann ist nichts bekannt.
-pub fn visible_share(project: &Project, camera: &Camera, projection: Projection, probes: &[Vector3<f32>]) -> Option<f32> {
-    let models: Vec<_> = project.models.iter().filter(|m| !m.hidden).filter_map(|m| Some((m, m.bvh.as_ref()?))).collect();
-    if probes.is_empty() || models.is_empty() {
+/// trifft weder Modell noch Stütze, Strebe oder Raft; durchscheinende Teile `faded` zählen nicht).
+/// `None` ohne Stichpunkte oder ohne Verdecker (BVH) – dann ist nichts bekannt.
+pub fn visible_share(
+    occluders: &Occluders,
+    camera: &Camera,
+    projection: Projection,
+    probes: &[Vector3<f32>],
+    faded: &SeeThrough,
+) -> Option<f32> {
+    if probes.is_empty() || occluders.is_empty() {
         return None;
     }
-    let toward = camera.position(1.0).normalize();
-    let eye = camera.target + camera.position(camera.distance);
     let free = probes
         .iter()
         .filter(|&&p| {
-            let to = match projection {
-                Projection::Perspective => eye,
-                Projection::Orthographic => p + toward * (FAR / 2.0),
-            };
-            !models.iter().any(|(m, bvh)| bvh.intersect_segment(&m.mesh, p, to).is_some())
+            let mut blocked = false;
+            occluders.walk(p, ray_end(camera, projection, p), faded, |_| {
+                blocked = true;
+                true
+            });
+            !blocked
         })
         .count();
     Some(free as f32 / probes.len() as f32)
 }
 
-/// Durchscheinend zeichnen? Fast nichts der Zone ist von `camera` aus zu sehen.
-pub fn needs_see_through(project: &Project, camera: &Camera, projection: Projection, samples: &ZoneSamples) -> bool {
-    visible_share(project, camera, projection, &samples.probes).is_some_and(|s| s < SEE_THROUGH_BELOW)
+/// Verdecker zwischen den Stichpunkten `probes` und der Kamera: jeder Treffer im Blickweg, dazu
+/// Stützen, die näher als `margin` an einem Blickstrahl vorbeiführen. Modelle erst ab
+/// [`MODEL_FADE_MIN`] der Stichpunkte.
+pub fn occluding(occluders: &Occluders, camera: &Camera, projection: Projection, probes: &[Vector3<f32>], margin: f32) -> SeeThrough {
+    let mut parts = Vec::new();
+    let none = SeeThrough::default();
+    for &p in probes {
+        let b = ray_end(camera, projection, p);
+        occluders.walk(p, b, &none, |part| {
+            parts.push(part);
+            false
+        });
+        occluders.near_shafts(p, b, margin, |part| parts.push(part));
+    }
+    let mut out = SeeThrough::default();
+    let mut blocked: Vec<(ModelId, usize)> = Vec::new();
+    for part in parts {
+        match part {
+            Part::Model(id) => match blocked.iter_mut().find(|(m, _)| *m == id) {
+                Some((_, n)) => *n += 1,
+                None => blocked.push((id, 1)),
+            },
+            Part::Supports(id, r) => match out.supports.iter_mut().find(|(m, _)| *m == id) {
+                Some((_, list)) => list.push(r),
+                None => out.supports.push((id, vec![r])),
+            },
+        }
+    }
+    let min = (MODEL_FADE_MIN * probes.len() as f32).ceil().max(1.0) as usize;
+    out.models = blocked.into_iter().filter(|&(_, n)| n >= min).map(|(m, _)| m).collect();
+    // sortiert, ohne Überlappung (für die binäre Suche im Shader)
+    for (_, list) in &mut out.supports {
+        list.sort_unstable();
+        let mut merged: Vec<[u32; 2]> = Vec::with_capacity(list.len());
+        for r in list.drain(..) {
+            match merged.last_mut() {
+                Some(last) if r[0] <= last[1] => last[1] = last[1].max(r[1]),
+                _ => merged.push(r),
+            }
+        }
+        *list = merged;
+    }
+    out
 }
 
 /// Je Frame in der 3D-Ansicht (vor `camera_fit.step`): Gleiten für ein neues „Zeigen“ starten,
 /// den Puls am Leben halten und nach 2 s beenden.
 pub fn update(app: &mut App, ctx: &Context, viewport: Rect, now: Instant) {
-    let Some(mut focus) = app.state.risk_focus else { return };
+    let Some(mut focus) = app.state.risk_focus.clone() else { return };
     if focus.pulse(now).is_none() {
         app.state.risk_focus = None;
         return;
@@ -249,8 +573,10 @@ pub fn update(app: &mut App, ctx: &Context, viewport: Rect, now: Instant) {
             let free = [ndc(free.left_bottom()), ndc(free.right_top())];
             let projection = app.config.render.projection;
             let samples = zone_samples(&app.project, &focus);
-            if let Some(target) = glide_to_zone(&app.camera, &mut app.state.camera_fit, projection, aspect, free, &zone, &samples, now) {
-                focus.see_through = needs_see_through(&app.project, &target, projection, &samples);
+            let occluders = Occluders::build(&mut app.project, &focus, app.config.ui.show_braces);
+            let fit = &mut app.state.camera_fit;
+            if let Some((_, fade)) = glide_to_zone(&app.camera, fit, projection, aspect, free, &zone, &samples, &occluders, now) {
+                focus.see_through = fade;
                 focus.glide = false;
             }
         } else {
@@ -277,8 +603,8 @@ fn project(vp: &Matrix4<f32>, rect: Rect, p: Vector3<f32>) -> Option<Pos2> {
 /// dem Modell liegt).
 pub fn pulse_ring(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>) {
     let now = Instant::now();
-    let Some((focus, level)) = app.state.risk_focus.and_then(|f| f.pulse(now).map(|p| (f, p))) else { return };
-    let Some(zone) = focus_target(&app.project, &focus) else { return };
+    let Some((focus, level)) = app.state.risk_focus.as_ref().and_then(|f| f.pulse(now).map(|p| (f, p))) else { return };
+    let Some(zone) = focus_target(&app.project, focus) else { return };
     let Some(center) = project(vp, rect, zone.anchor) else { return };
     // Bildschirmradius: Abstand zu einem Punkt im Abstand des Radius (quer zur Ansicht reicht hier)
     let edge = project(vp, rect, zone.anchor + Vector3::x() * zone.anchor_radius);
@@ -510,8 +836,8 @@ mod tests {
         let zone_id = project.models[0].supports.risks().unwrap().zones[0].id;
         show_zone(&mut state, id, zone_id);
         assert!(!state.risks_hidden, "Zeigen schaltet das Overlay ein");
-        let focus = state.risk_focus.unwrap();
-        assert!(focus.glide && focus.pulse(focus.at).is_some() && !focus.see_through);
+        let focus = state.risk_focus.clone().unwrap();
+        assert!(focus.glide && focus.pulse(focus.at).is_some() && focus.see_through.is_empty());
         assert!(focus.pulse(focus.at + RiskFocus::PULSE).is_none(), "Puls endet nach 2 s");
         let zone = focus_target(&project, &focus).expect("Zone in Weltlage");
         let samples = zone_samples(&project, &focus);
@@ -523,7 +849,8 @@ mod tests {
         for projection in [Projection::Perspective, Projection::Orthographic] {
             let camera = Camera::default();
             let mut fit = CameraFit::default();
-            let target = glide_to_zone(&camera, &mut fit, projection, 1.5, free, &zone, &samples, now).expect("Ziel");
+            let occluders = Occluders::models(&project);
+            let (target, _) = glide_to_zone(&camera, &mut fit, projection, 1.5, free, &zone, &samples, &occluders, now).expect("Ziel");
             let mut cam = camera.clone();
             fit.step(&mut cam, now + std::time::Duration::from_secs(10));
             assert_eq!(cam.key(), target.key(), "Gleiten endet am Ziel (samt Blickwinkel)");
@@ -565,9 +892,10 @@ mod tests {
                 let b = screen_box(&cam, projection, rect, &samples.extent);
                 let share = b.width().max(b.height()) / rect.height();
                 assert!((0.25..=0.45).contains(&share), "{}: Zone füllt {share} statt ≈ ⅓", projection.name());
-                let seen = visible_share(&project, &cam, projection, &samples.probes).expect("Sichtprüfung");
+                // (nur das Modell als Verdecker – Stützen und Raft: `resin_trap_behind_supports`)
+                let models = Occluders::models(&project);
+                let seen = visible_share(&models, &cam, projection, &samples.probes, &SeeThrough::default()).expect("Sichtprüfung");
                 assert!(seen >= 0.5, "{}: nur {seen} der Harzfalle zu sehen", projection.name());
-                assert!(!needs_see_through(&project, &cam, projection, &samples));
             }
         }
     }
@@ -583,14 +911,129 @@ mod tests {
         let zone = focus_target(&project, &focus).unwrap();
         let samples = zone_samples(&project, &focus);
         let free = [Vector2::new(-1.0, -1.0), Vector2::new(1.0, 1.0)];
+        let occluders = Occluders::models(&project);
         for projection in [Projection::Perspective, Projection::Orthographic] {
             let cam = zone_camera(&Camera::default(), projection, 1.5, free, &zone, &samples).unwrap();
-            assert_eq!(visible_share(&project, &cam, projection, &samples.probes), Some(0.0));
-            assert!(needs_see_through(&project, &cam, projection, &samples), "{}: Transparenz-Flag", projection.name());
+            assert_eq!(visible_share(&occluders, &cam, projection, &samples.probes, &SeeThrough::default()), Some(0.0));
+            let (cam, fade) = focus_camera(&Camera::default(), projection, 1.5, free, &zone, &samples, &occluders).unwrap();
+            assert_eq!(fade.models, vec![id], "{}: Modell durchscheinend", projection.name());
+            let seen = visible_share(&occluders, &cam, projection, &samples.probes, &fade);
+            assert_eq!(seen, Some(1.0), "{}: durchscheinend frei", projection.name());
         }
         project.models[0].bvh = None;
-        let cam = zone_camera(&Camera::default(), Projection::Perspective, 1.5, free, &zone, &samples).unwrap();
-        assert!(!needs_see_through(&project, &cam, Projection::Perspective, &samples));
+        let (_, fade) = focus_camera(&Camera::default(), Projection::Perspective, 1.5, free, &zone, &samples, &Occluders::models(&project)).unwrap();
+        assert!(fade.is_empty());
+    }
+
+    /// Becher in Lage [180, −45, 180] mit Stützen, Streben und Raft, „Zeigen“ von Zone `kind`:
+    /// Projekt, Fokus, Verdecker, Dreiecksbereiche des Stützen-Netzes.
+    fn tilted_cup(kind: supportgen::RiskKind) -> (Project, RiskFocus, Occluders, FaceRanges) {
+        let (mut project, id) = model_project(testmodels::cup(), [180.0, -45.0, 180.0]);
+        let zone = project.models[0].supports.risks().unwrap().zones.iter().find(|z| z.kind == kind).expect("Zone").id;
+        let focus = RiskFocus::new(id, zone);
+        let occluders = Occluders::build(&mut project, &focus, true);
+        let ranges = project.models[0].supports.mesh().clone().unwrap().1;
+        assert!(ranges.raft.is_some() && !ranges.braces.is_empty(), "mit Raft und Streben");
+        (project, focus, occluders, ranges)
+    }
+
+    /// Startkameras: Standard und von hinten unten.
+    fn starts() -> [Camera; 2] {
+        let mut behind = Camera::default();
+        behind.angle = Vector2::new(1.2, -0.6);
+        [Camera::default(), behind]
+    }
+
+    /// P9a (Rest, Befund cup.stl [180, −45, 180], 181 Stützen): Raft und Stützen im Becher
+    /// verdecken die Harzfalle aus ihrer Richtung (und aus jeder im Kegel). Nach „Zeigen“ sind sie
+    /// durchscheinend: mindestens 60 % der Zone frei zu sehen (Verdecker Modell + Stützen +
+    /// Streben + Raft, abzüglich der durchscheinenden). Das Modell, das nicht im Weg ist, bleibt
+    /// voll; durchscheinend werden nur Stützen und Raft im Blickweg, nicht alle Stützen.
+    #[test]
+    fn resin_trap_behind_supports() {
+        let (project, focus, occluders, ranges) = tilted_cup(supportgen::RiskKind::ResinTrap);
+        let zone = focus_target(&project, &focus).unwrap();
+        let samples = zone_samples(&project, &focus);
+        let free = [Vector2::new(-1.0, -1.0), Vector2::new(1.0, 1.0)];
+        let none = SeeThrough::default();
+        for start in starts() {
+            for projection in [Projection::Perspective, Projection::Orthographic] {
+                let name = projection.name();
+                let plain = zone_camera(&start, projection, 1.5, free, &zone, &samples).unwrap();
+                let before = visible_share(&occluders, &plain, projection, &samples.probes, &none).unwrap();
+                assert!(before < SEE_THROUGH_BELOW, "{name}: Befund nicht nachgestellt ({before})");
+                let (cam, fade) = focus_camera(&start, projection, 1.5, free, &zone, &samples, &occluders).unwrap();
+                for probes in [&samples.probes, &samples.dense] {
+                    let seen = visible_share(&occluders, &cam, projection, probes, &fade).unwrap();
+                    assert!(seen >= SEE_THROUGH_BELOW, "{name}: nur {seen} der Harzfalle zu sehen");
+                }
+                assert!(fade.models.is_empty(), "{name}: Modell ist nicht im Weg");
+                let faded = fade.support_ranges(focus.model);
+                // Raft durchscheinend, wenn er im Blickweg liegt (parallel: Strahlen kreuzen ihn)
+                let raft = ranges.raft.clone().unwrap();
+                let on_path = samples.dense.iter().any(|&p| {
+                    let mut hit = false;
+                    occluders.walk(p, ray_end(&cam, projection, p), &none, |part| {
+                        hit |= part == Part::Supports(focus.model, [raft.start, raft.end]);
+                        hit
+                    });
+                    hit
+                });
+                assert_eq!(in_ranges(faded, raft.start), on_path, "{name}: Raft");
+                if projection == Projection::Orthographic {
+                    assert!(on_path, "{name}: Raft im Weg");
+                }
+                let supports = ranges.supports.iter().filter(|s| in_ranges(faded, s.faces.start)).count();
+                // (hier liegt etwa die Hälfte im Blickweg: im Becher und unter seiner Wand)
+                assert!(supports > 0 && supports < ranges.supports.len() * 3 / 4, "{name}: {supports} Stützen durchscheinend");
+            }
+        }
+    }
+
+    /// Eine Zone mit eigenen Stützen (Spitzenlast): ihre Stützen werden nie durchscheinend, und
+    /// nach „Zeigen“ ist sie zu mindestens 60 % zu sehen.
+    #[test]
+    fn support_zone_stays_visible() {
+        let (project, focus, occluders, ranges) = tilted_cup(supportgen::RiskKind::TipLoad);
+        let own = project.models[0].supports.risks().unwrap().zones.iter().find(|z| z.id == focus.zone).unwrap().supports.clone();
+        assert!(!own.is_empty(), "Zone mit Stützen");
+        let zone = focus_target(&project, &focus).unwrap();
+        let samples = zone_samples(&project, &focus);
+        let free = [Vector2::new(-1.0, -1.0), Vector2::new(1.0, 1.0)];
+        for start in starts() {
+            for projection in [Projection::Perspective, Projection::Orthographic] {
+                let (cam, fade) = focus_camera(&start, projection, 1.5, free, &zone, &samples, &occluders).unwrap();
+                let faded = fade.support_ranges(focus.model);
+                assert!(!faded.is_empty(), "{}: Verdecker durchscheinend", projection.name());
+                for id in &own {
+                    let r = ranges.of(*id).unwrap();
+                    assert!(r.clone().all(|f| !in_ranges(faded, f)), "{}: eigene Stütze {id} durchscheinend", projection.name());
+                }
+                let seen = visible_share(&occluders, &cam, projection, &samples.dense, &fade).unwrap();
+                assert!(seen >= SEE_THROUGH_BELOW, "{}: nur {seen} zu sehen", projection.name());
+            }
+        }
+    }
+
+    /// Ohne Verdecker im Weg wird nichts durchscheinend (und die Richtung der Zone bleibt).
+    #[test]
+    fn nothing_faded_without_occluders() {
+        let (mut project, focus, _, _) = tilted_cup(supportgen::RiskKind::ResinTrap);
+        let zone = focus_target(&project, &focus).unwrap();
+        let samples = zone_samples(&project, &focus);
+        let free = [Vector2::new(-1.0, -1.0), Vector2::new(1.0, 1.0)];
+        // ohne Stützen: nur das Modell, das die Öffnung nicht verdeckt
+        project.models[0].supports.clear();
+        let occluders = Occluders::build(&mut project, &focus, true);
+        for projection in [Projection::Perspective, Projection::Orthographic] {
+            let plain = zone_camera(&Camera::default(), projection, 1.5, free, &zone, &samples).unwrap();
+            let (cam, fade) = focus_camera(&Camera::default(), projection, 1.5, free, &zone, &samples, &occluders).unwrap();
+            assert!(fade.is_empty(), "{}: {fade:?}", projection.name());
+            assert_eq!(cam.key(), plain.key(), "{}: Richtung der Zone", projection.name());
+        }
+        // gar keine Verdecker (kein BVH)
+        let (_, fade) = focus_camera(&Camera::default(), Projection::Perspective, 1.5, free, &zone, &samples, &Occluders::default()).unwrap();
+        assert!(fade.is_empty());
     }
 
     /// Risiko-Farben: Farbton passend zu den Signalfarben der Karten, aber klar verschieden von
@@ -625,3 +1068,4 @@ mod tests {
         assert!(sat >= 0.9, "Risiko-Rot kräftig");
     }
 }
+

@@ -19,8 +19,9 @@ const RISK_MIX: f32 = 0.7;
 const RISK_DOT_PX: f32 = 7.0;
 const RISK_DOT_R: f32 = 1.6;
 const PULSE_MIX: f32 = 0.75;
-// ORSA: „Zeigen“ einer verdeckten Zone – nur jedes SEE_THROUGH_PX-te Pixel je Richtung bleibt
-// (stark durchscheinend), die pulsierende Zone voll
+// ORSA: „Zeigen“ einer verdeckten Zone – von ihren Verdeckern (Bereiche `fade`: Modelle, Stützen,
+// Streben, Raft) bleibt nur jedes SEE_THROUGH_PX-te Pixel je Richtung (stark durchscheinend), die
+// pulsierende Zone voll
 const SEE_THROUGH_PX: u32 = 3u;
 
 struct Context {
@@ -45,7 +46,7 @@ struct Context {
     risk_dots: u32,
     risk_yellow_color: vec3f,
     risk_red_color: vec3f,
-    see_through: u32
+    fade: vec2u
 }
 
 struct VertexOutput {
@@ -78,7 +79,7 @@ fn frag(
     if index >= ctx.hide.x && index < ctx.hide.y {
         discard;
     }
-    if ctx.see_through != 0u && !in_ranges(index, ctx.pulse) {
+    if in_ranges(index, ctx.fade) && !in_ranges(index, ctx.pulse) {
         let px = vec2u(in.position.xy);
         if px.x % SEE_THROUGH_PX != 0u || px.y % SEE_THROUGH_PX != 0u {
             discard;

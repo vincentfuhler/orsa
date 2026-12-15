@@ -1328,8 +1328,10 @@ pub(crate) fn braces_hint(show_braces: bool, supports: &crate::core::project::su
 /// Klick – dann sollen die Streben wieder eingeblendet werden.
 fn braces_hidden_note(ui: &mut Ui, st: &Style) -> bool {
     let text = RichText::new(format!("{}  {}", egui_phosphor::regular::EYE_SLASH, tr!("Braces hidden"))).size(11.5).color(st.weak);
-    ui.add(Label::new(text).sense(Sense::click()))
-        .on_hover_text(tr!("Only hidden in the view – slicing keeps them. Click to show them again."))
+    let resp = ui.add(Label::new(text).sense(Sense::click()));
+    // Für Bedienungshilfen ein Knopf (sonst nur statischer Text, per AXPress nicht auslösbar)
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Braces hidden")));
+    resp.on_hover_text(tr!("Only hidden in the view – slicing keeps them. Click to show them again."))
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
 }

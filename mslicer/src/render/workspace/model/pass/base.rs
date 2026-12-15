@@ -67,9 +67,9 @@ struct Uniforms {
     /// ORSA: Farben des Risiko-Overlays (sRGB, [`RISK_YELLOW`], [`RISK_RED`])
     risk_yellow_color: Vector3<f32>,
     risk_red_color: Vector3<f32>,
-    /// ORSA: „Zeigen“ einer verdeckten Zone – stark durchscheinend zeichnen (Punktraster, nur
-    /// die pulsierende Zone bleibt voll), 0 = aus
-    see_through: u32,
+    /// ORSA: „Zeigen“ einer verdeckten Zone – diese Bereiche (Verdecker) stark durchscheinend
+    /// zeichnen (Punktraster; die pulsierende Zone bleibt voll), (start, length)
+    fade: Vector2<u32>,
 }
 
 /// Bereiche des Risiko-Overlays für ein Modell: Modell [gelb, rot], Stützen [gelb, rot] und die
@@ -90,6 +90,7 @@ struct Ranges {
     risk_yellow: Vec<[u32; 2]>,
     risk_red: Vec<[u32; 2]>,
     pulse: Vec<[u32; 2]>,
+    fade: Vec<[u32; 2]>,
 }
 
 impl BasePass {
@@ -378,6 +379,7 @@ impl BaseResources {
                 uniform.risk_yellow = push(&r.risk_yellow);
                 uniform.risk_red = push(&r.risk_red);
                 uniform.pulse = push(&r.pulse);
+                uniform.fade = push(&r.fade);
 
                 let offset = uniform_buffer.write(&uniform);
                 self.uniform_offsets.push(offset.unwrap() as u32);
@@ -415,9 +417,12 @@ impl BaseResources {
         let now = std::time::Instant::now();
         // (nicht im Wahlmodus „Sichtflächen“ – dort zählen nur die Markierungen)
         let show_risks = !app.state.risks_hidden && app.state.face_pick.is_none();
-        let focus = app.state.risk_focus.and_then(|f| f.pulse(now).map(|p| (f, p)));
-        // verdeckte Zone: alle Modelle (und Stützen) durchscheinend, solange sie pulsiert
-        let see_through = focus.is_some_and(|(f, _)| f.see_through && !f.glide) as u32;
+        let focus = app.state.risk_focus.as_ref().and_then(|f| f.pulse(now).map(|p| (f.clone(), p)));
+        // verdeckte Zone: ihre Verdecker (Modelle, Stützen, Streben, Raft) durchscheinend,
+        // solange sie pulsiert
+        let see_through = (focus.as_ref())
+            .filter(|(f, _)| !f.glide && !f.see_through.is_empty())
+            .map(|(f, _)| f.see_through.clone());
         let show_braces = app.config.ui.show_braces;
         // Überhänge gedämpft, solange das Overlay etwas färbt (Farben nicht verwechselbar)
         let overhang_mix = if show_risks && crate::interface::risk_overlay::any_colored(app) { OVERHANG_DAMPED } else { 1.0 };
@@ -456,7 +461,7 @@ impl BaseResources {
                 risk_dots: 1,
                 risk_yellow_color: RISK_YELLOW.into(),
                 risk_red_color: RISK_RED.into(),
-                see_through: if preview.is_some() { 0 } else { see_through },
+                fade: Vector2::zeros(),
             };
 
             // mslicer-ai: im Sichtflächen-Modus statt des Dreiecks die ganze Fläche als Vorschau
@@ -478,7 +483,7 @@ impl BaseResources {
             let hover = picking.map(|p| p.hover_ranges().to_vec()).unwrap_or_default();
 
             // ORSA: Risiko-Overlay nicht in der Lage-Vorschau (Karte gehört zur alten Lage)
-            let pulse = focus.filter(|(f, _)| f.model == model.id && preview.is_none());
+            let pulse = focus.as_ref().filter(|(f, _)| f.model == model.id && preview.is_none());
             // Bereiche aus dem gecachten Overlay (gebaut nur bei neuer Karte bzw. neuem Netz)
             let mut overlay = RiskRanges::default();
             if show_risks && preview.is_none()
@@ -487,7 +492,7 @@ impl BaseResources {
                 overlay = RiskRanges { model: o.model.clone(), supports: o.supports.clone(), zone: None };
                 overlay.zone = pulse.and_then(|(f, _)| o.zone(f.zone)).map(|z| (z.model.clone(), z.supports.clone()));
             }
-            let pulse_level = pulse.map_or(0.0, |(_, p)| p);
+            let pulse_level = pulse.map_or(0.0, |(_, p)| *p);
             let [yellow, red] = std::mem::take(&mut overlay.model);
             let ranges = Ranges {
                 selected: selected.into_inner(),
@@ -496,6 +501,12 @@ impl BaseResources {
                 risk_yellow: yellow,
                 risk_red: red,
                 pulse: overlay.zone.as_mut().map(|z| std::mem::take(&mut z.0)).unwrap_or_default(),
+                // nicht in der Lage-Vorschau
+                fade: if preview.is_none() && see_through.as_ref().is_some_and(|s| s.model(model.id)) {
+                    vec![[0, model.mesh.face_count() as u32]]
+                } else {
+                    Vec::new()
+                },
             };
             let mut out = vec![(Uniforms { pulse_level, ..base.clone() }, ranges)];
 
@@ -531,6 +542,7 @@ impl BaseResources {
                     risk_yellow: yellow,
                     risk_red: red,
                     pulse: overlay.zone.take().map(|z| z.1).unwrap_or_default(),
+                    fade: see_through.as_ref().map(|s| s.support_ranges(model.id).to_vec()).unwrap_or_default(),
                     ..Default::default()
                 };
                 out.push((uniform, ranges));
@@ -581,7 +593,7 @@ impl BaseResources {
                 risk_dots: 0,
                 risk_yellow_color: RISK_YELLOW.into(),
                 risk_red_color: RISK_RED.into(),
-                see_through: 0,
+                fade: Vector2::zeros(),
             };
 
             let selected = Selected::default().into_inner();

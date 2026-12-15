@@ -31,7 +31,7 @@ pub struct AutoFit {
 
 /// ORSA: „Zeigen“ einer Zone der Risikokarte (Halt-Karte): Kamera gleitet zur Zone, die Zone
 /// pulsiert [`RiskFocus::PULSE`] lang.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct RiskFocus {
     pub model: ModelId,
     /// `RiskZone::id` der aktuellen Karte
@@ -39,16 +39,45 @@ pub struct RiskFocus {
     pub at: Instant,
     /// Kamera-Gleiten noch nicht gestartet (braucht die Größe der 3D-Ansicht)
     pub glide: bool,
-    /// Zone aus der Blickrichtung verdeckt: Modelle durchscheinend zeichnen, solange die Zone
-    /// pulsiert (gesetzt beim Start des Gleitens)
-    pub see_through: bool,
+    /// Was die Zone aus der gewählten Blickrichtung verdeckt (Modelle, Stützen, Streben, Raft)
+    /// und deshalb durchscheinend gezeichnet wird, solange sie pulsiert (gesetzt beim Start des
+    /// Gleitens; leer = nichts)
+    pub see_through: SeeThrough,
+}
+
+/// ORSA: Verdecker einer gezeigten Zone, die während des Pulsierens durchscheinend gezeichnet
+/// werden ([`RiskFocus::see_through`]). Die Zone selbst (auch ihre eigenen Stützen) bleibt voll.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SeeThrough {
+    /// Modelle, die die Zone verdecken (ganz durchscheinend)
+    pub models: Vec<ModelId>,
+    /// Je Modell Dreiecksbereiche `[start, end)` im Stützen-Netz (Stützen, Streben, Raft),
+    /// sortiert und ohne Überlappung
+    pub supports: Vec<(ModelId, Vec<[u32; 2]>)>,
+}
+
+impl SeeThrough {
+    /// Nichts durchscheinend?
+    pub fn is_empty(&self) -> bool {
+        self.models.is_empty() && self.supports.iter().all(|(_, r)| r.is_empty())
+    }
+
+    /// Modell `id` durchscheinend?
+    pub fn model(&self, id: ModelId) -> bool {
+        self.models.contains(&id)
+    }
+
+    /// Durchscheinende Bereiche im Stützen-Netz von Modell `id`.
+    pub fn support_ranges(&self, id: ModelId) -> &[[u32; 2]] {
+        self.supports.iter().find(|(m, _)| *m == id).map_or(&[], |(_, r)| r.as_slice())
+    }
 }
 
 impl RiskFocus {
     pub const PULSE: std::time::Duration = std::time::Duration::from_secs(2);
 
     pub fn new(model: ModelId, zone: u32) -> Self {
-        Self { model, zone, at: Instant::now(), glide: true, see_through: false }
+        Self { model, zone, at: Instant::now(), glide: true, see_through: SeeThrough::default() }
     }
 
     /// Helligkeit des Pulses (0–1) zum Zeitpunkt `now`; `None` nach [`Self::PULSE`].
