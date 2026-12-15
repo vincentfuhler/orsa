@@ -30,6 +30,7 @@ use crate::{
         panels::{models::duplicate_selected, resin, slice_config, sliced},
         ribbon::{self, RibbonTab},
         scene_hints,
+        signal::{Signal, signal_color},
     },
     system::live::{Card, CardBlock, LiveModelInfo, LiveRole},
     task::{FileDialog, ReloadModel, SplitBodies},
@@ -62,8 +63,11 @@ struct Style {
     value: Color32,
     weak: Color32,
     warn: Color32,
+    /// Rot (kritisch) – dieselbe Farbe wie der rote Ampelpunkt
+    bad: Color32,
     ok: Color32,
     active_bg: Color32,
+    dark: bool,
 }
 
 fn style(theme: Theme) -> Style {
@@ -77,8 +81,10 @@ fn style(theme: Theme) -> Style {
             value: Color32::WHITE,
             weak: Color32::from_rgb(169, 176, 184),
             warn: super::theme::warn_text(Theme::Dark),
+            bad: signal_color(true, Signal::Red),
             ok: Color32::from_rgb(108, 186, 72),
             active_bg: Color32::from_rgb(47, 56, 67),
+            dark: true,
         },
         Theme::Light => Style {
             fill: Color32::from_rgb(250, 251, 253),
@@ -89,8 +95,10 @@ fn style(theme: Theme) -> Style {
             value: Color32::from_rgb(15, 18, 24),
             weak: Color32::from_rgb(92, 100, 112), // wie theme LIGHT.text_weak: ≥ 4,5 : 1 gegen fill/head_bg
             warn: super::theme::warn_text(Theme::Light),
+            bad: signal_color(false, Signal::Red),
             ok: Color32::from_rgb(46, 125, 50),
             active_bg: Color32::from_rgb(236, 241, 248),
+            dark: false,
         },
     }
 }
@@ -106,6 +114,8 @@ enum Tone {
     Normal,
     Weak,
     Warn,
+    /// Rot: kritisch (Risikostufe Rot)
+    Bad,
     Ok,
 }
 
@@ -115,7 +125,17 @@ impl Tone {
             Tone::Normal => st.value,
             Tone::Weak => st.weak,
             Tone::Warn => st.warn,
+            Tone::Bad => st.bad,
             Tone::Ok => st.ok,
+        }
+    }
+
+    /// Ton einer Risikostufe der Engine (Rot/Gelb/Grün).
+    fn of_level(level: supportgen::risk::Level) -> Self {
+        match level {
+            supportgen::risk::Level::Red => Tone::Bad,
+            supportgen::risk::Level::Yellow => Tone::Warn,
+            supportgen::risk::Level::Green => Tone::Ok,
         }
     }
 }
@@ -392,16 +412,33 @@ fn block_body(ui: &mut Ui, st: &Style, active: bool, add: impl FnOnce(&mut Ui)) 
 /// bei Platzmangel bricht zuerst die Bezeichnung um, ein zu langer Wert wird mit „…“ gekürzt
 /// (voller Text im Tooltip). Nie zeichenweise umbrochen.
 fn row(ui: &mut Ui, st: &Style, a: &str, b: &str, tone: Tone) {
-    if b.is_empty() {
+    row_signal(ui, st, None, a, b, tone);
+}
+
+/// Breite des Ampelpunkts vor einer Risiko-Zeile (Punkt + Luft) und sein Radius.
+const DOT_WIDTH: f32 = 13.0;
+const DOT_RADIUS: f32 = 4.0;
+
+/// Wie [`row`], mit `signal` davor ein Ampelpunkt (wie die Statuszeichen im Chat) – Rot und
+/// Gelb unterscheiden sich so nicht nur über die Schriftfarbe.
+fn row_signal(ui: &mut Ui, st: &Style, signal: Option<Signal>, a: &str, b: &str, tone: Tone) {
+    if b.is_empty() && signal.is_none() {
         ui.add(Label::new(RichText::new(a).size(12.0).color(tone.color(st))).wrap());
         return;
     }
+    let indent = if signal.is_some() { DOT_WIDTH } else { 0.0 };
     let total = ui.available_width();
-    let (label, value) = row_layout(ui, a, b, st.label, tone.color(st), total);
+    let label_color = if b.is_empty() { tone.color(st) } else { st.label };
+    let (label, value) = row_layout(ui, a, b, label_color, tone.color(st), total - indent);
     let height = label.size().y.max(value.size().y);
     let (rect, response) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
     let painter = ui.painter();
-    painter.galley(rect.left_top() - label.rect.min.to_vec2(), label.clone(), st.label);
+    if let Some(signal) = signal {
+        let line = ui.fonts_mut(|f| f.row_height(&FontId::proportional(12.0)));
+        let center = pos2(rect.left() + DOT_RADIUS + 0.5, rect.top() + 0.5 * line.min(height));
+        painter.circle_filled(center, DOT_RADIUS, signal_color(st.dark, signal));
+    }
+    painter.galley(rect.left_top() + vec2(indent, 0.0) - label.rect.min.to_vec2(), label.clone(), label_color);
     // rechtsbündig: rechte Kante des Werts an der rechten Kante der Zeile
     painter.galley(pos2(rect.right() - value.rect.max.x, rect.top() - value.rect.min.y), value.clone(), tone.color(st));
     if value.elided {
@@ -476,16 +513,13 @@ fn assistant_card(app: &App, tab: &str) -> Option<Card> {
 /// Karte des Assistenten; `after` läuft nach jedem Block (z. B. „Lage vorschlagen“ unter den
 /// Risiken). Zugeklappte Blöcke erscheinen als einklappbarer Abschnitt ([`fold`]).
 fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card, mut after: impl FnMut(&mut Ui, &CardBlock)) {
-    let tone = |t: Option<&String>| match t.map(|s| s.as_str()) {
-        Some("warn") => Tone::Warn,
-        _ => Tone::Normal,
-    };
     for b in &card.blocks {
         let rows = |ui: &mut Ui| {
             for r in &b.rows {
                 let a = r.first().map(String::as_str).unwrap_or("");
                 let v = r.get(1).map(String::as_str).unwrap_or("");
-                row(ui, st, a, v, tone(r.get(2)));
+                let (tone, signal) = row_tone(r);
+                row_signal(ui, st, signal, a, v, tone);
             }
         };
         if collapsed(b) {
@@ -498,6 +532,19 @@ fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card, mut after: impl FnM
     Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| note(ui, st, tr!("Provided by the ORSA assistant.")));
 }
 
+/// Ton und Ampelpunkt einer Zeile der Assistenten-Karte (`[Bezeichnung, Wert, Ton, "dot"]`,
+/// mslicer-mcp `cards.rs`): Ton `"bad"` Rot, `"warn"` Gelb, sonst normal; der Punkt nur bei
+/// Risiko-Zeilen (viertes Element `"dot"`) mit bekanntem Ton (`"ok"` Grün).
+fn row_tone(r: &[String]) -> (Tone, Option<Signal>) {
+    let (tone, signal) = match r.get(2).map(String::as_str) {
+        Some("bad") => (Tone::Bad, Some(Signal::Red)),
+        Some("warn") => (Tone::Warn, Some(Signal::Yellow)),
+        Some("ok") => (Tone::Normal, Some(Signal::Green)),
+        _ => (Tone::Normal, None),
+    };
+    (tone, signal.filter(|_| r.get(3).is_some_and(|d| d == "dot")))
+}
+
 /// Block der Assistenten-Karte zugeklappt zeigen? Im Block-JSON `"collapsed": true` (der MCP
 /// setzt es für „Details“). Solange `CardBlock` (system/live.rs) das Feld nicht kennt, gilt der
 /// Kopf „Details“ als zugeklappt – dieselbe Konvention wie in der Halt-Karte von ORSA.
@@ -508,7 +555,8 @@ fn collapsed(b: &CardBlock) -> bool {
 /// Farbe eines Tags; Risiko-Tags der Engine: „<Stufe> · unkalibriert“ – die Stufe bestimmt sie.
 fn tag_tone(tag: &str) -> Tone {
     match tag.split(" · ").next().unwrap_or("") {
-        "offen" | "unkalibriert" | "Prüfen" | "Kritisch" => Tone::Warn,
+        "Kritisch" => Tone::Bad,
+        "offen" | "unkalibriert" | "Prüfen" => Tone::Warn,
         "bestanden" | "geschlossen" | "Keine Risiken erkannt" => Tone::Ok,
         _ => Tone::Weak,
     }
@@ -1223,12 +1271,15 @@ fn risks_block(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
     };
     let tag = map.tag();
     // Auswahl und Texte der Engine wie in der Karte des Assistenten: Top-3 (Stützen- und
-    // Analyse-Risiken wie Saugnapf, Hohlraum, Harzfalle), „flache Unterseite“ immer, Rest gezählt
-    let shown = map.shown(3).len();
-    let rows = map.summary_de(3);
-    block(ui, st, tr!("Risks"), &tag, tag_tone(&tag), |ui| {
-        for (k, [a, b]) in rows.iter().enumerate() {
-            row(ui, st, a, b, if k < shown { Tone::Warn } else { Tone::Normal });
+    // Analyse-Risiken wie Saugnapf, Hohlraum, Harzfalle), „flache Unterseite“ immer, Rest gezählt.
+    // Jede Risiko-Zeile in der Farbe ihrer Stufe mit Ampelpunkt, der Tag in der schwersten Stufe.
+    let rows = map.summary_levels_de(3);
+    block(ui, st, tr!("Risks"), &tag, Tone::of_level(map.level), |ui| {
+        for (level, [a, b]) in &rows {
+            match level {
+                Some(level) => row_signal(ui, st, Some(Signal::of_level(*level)), a, b, Tone::of_level(*level)),
+                None => row(ui, st, a, b, Tone::Normal),
+            }
         }
     });
     if map.flat_underside().is_some() {
@@ -1637,6 +1688,65 @@ mod tests {
                 assert!(v.elided);
             });
         });
+    }
+
+    /// T11a: Ampelpunkte (Rot, Gelb, Grün) ≥ 3 : 1 gegen den Kartengrund, roter Text ≥ 4,5 : 1;
+    /// Rot ist eine eigene Farbe, nicht die von Gelb (hell und dunkel).
+    #[test]
+    fn signal_dots_and_red_text_contrast() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let st = style(theme);
+            assert_eq!(st.dark, theme == Theme::Dark);
+            for signal in [Signal::Red, Signal::Yellow, Signal::Green] {
+                for bg in [st.fill, st.active_bg] {
+                    let c = contrast(signal_color(st.dark, signal), bg);
+                    assert!(c >= 3.0, "{theme:?} {signal:?}: {c:.2} < 3 gegen {bg:?}");
+                }
+            }
+            let c = contrast(st.bad, st.fill);
+            assert!(c >= 4.5, "{theme:?}: Rot als Text {c:.2} < 4,5");
+            assert_eq!(st.bad, signal_color(st.dark, Signal::Red));
+            assert_ne!(Tone::Bad.color(&st), Tone::Warn.color(&st));
+            let (red, _) = crate::interface::signal::hue_sat(st.bad);
+            let (yellow, _) = crate::interface::signal::hue_sat(st.warn);
+            assert!((yellow - red).abs() >= 30.0, "{theme:?}: Rot {red:.0}° zu nah an Gelb {yellow:.0}°");
+        }
+    }
+
+    /// T11a: Der Tag hat die Farbe der schwersten Stufe; Risiko-Zeilen der Assistenten-Karte
+    /// bekommen ihre Stufe als Farbe und Ampelpunkt, alte Zeilen ohne „dot“ keinen Punkt,
+    /// unbekannte Töne bleiben normal.
+    #[test]
+    fn risk_tones_follow_level() {
+        assert!(tag_tone("Kritisch · unkalibriert") == Tone::Bad);
+        assert!(tag_tone("Prüfen · unkalibriert") == Tone::Warn);
+        assert!(tag_tone("Keine Risiken erkannt · unkalibriert") == Tone::Ok);
+        let r = |v: &[&str]| row_tone(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(r(&["Große Abzugsfläche – 30–45° kippen", "10.499 mm²", "bad", "dot"]) == (Tone::Bad, Some(Signal::Red)));
+        assert!(r(&["Harzfalle – kippen", "120 mm³", "warn", "dot"]) == (Tone::Warn, Some(Signal::Yellow)));
+        assert!(r(&["Längste Stütze", "45 mm", "warn"]) == (Tone::Warn, None));
+        assert!(r(&["Inseln ohne Halt", "0", "ok"]) == (Tone::Normal, None));
+        assert!(r(&["Etwas", "1", "neu", "dot"]) == (Tone::Normal, None));
+        assert!(r(&["Weitere Risiken", "2"]) == (Tone::Normal, None));
+        use supportgen::risk::Level;
+        assert!(Tone::of_level(Level::Red) == Tone::Bad && Tone::of_level(Level::Yellow) == Tone::Warn);
+    }
+
+    /// T11a: große flache Platte (wie `tray.stl` flach) → Zeile „Große Abzugsfläche“ in der
+    /// Halt-Karte von ORSA rot mit rotem Punkt, Tag rot.
+    #[test]
+    fn native_card_peel_area_is_red() {
+        use supportgen::risk::{Level, RiskKind};
+        let m = meshkit::primitives::cuboid(meshkit::V3::zeros(), meshkit::V3::new(120.0, 90.0, 3.0));
+        let (set, rep) = supportgen::generate(&m, [0.0; 3], &Default::default(), &Default::default());
+        let map = supportgen::risks_full(&m, &set, &rep, &Default::default());
+        let z = map.zones.iter().find(|z| z.kind == RiskKind::PeelArea).expect("Abzugsfläche");
+        assert!(z.value > 3000.0 && z.level == Level::Red, "{z:?}");
+        assert!(Tone::of_level(map.level) == Tone::Bad);
+        let rows = map.summary_levels_de(3);
+        let (level, _) = rows.iter().find(|(_, r)| r[0] == z.text).expect("Zeile");
+        let level = level.expect("Stufe");
+        assert!(Tone::of_level(level) == Tone::Bad && Signal::of_level(level) == Signal::Red);
     }
 
     #[test]

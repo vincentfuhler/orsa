@@ -42,6 +42,11 @@ pub struct History {
     pub future: VecDeque<Action>,
 
     pub max_mesh_size: u32, // in MiB
+
+    /// ORSA: zählt jede Änderung am Projekt über den Verlauf (neuer Schritt, auch ein in den
+    /// vorigen aufgegangener, Rückgängig, Wiederholen) – Claudes Rückfragen merken sich den Stand
+    /// und gelten danach als veraltet.
+    revision: u64,
 }
 
 pub struct ActionDescription {
@@ -197,6 +202,11 @@ impl History {
         self.history.clear();
     }
 
+    /// ORSA: Stand der Änderungen (siehe Feld `revision`).
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.history.is_empty()
     }
@@ -222,6 +232,7 @@ impl History {
     }
 
     pub fn track(&mut self, action: Action) {
+        self.revision += 1;
         if let Action::ModelRemoved { model, .. } = &action
             && (model.mesh.memory_size() / B_PER_MIB) as u32 > self.max_mesh_size
         {
@@ -249,6 +260,7 @@ impl History {
             && merge_until.is_some_and(|t| Instant::now() < t)
         {
             *merge_until = None;
+            self.revision += 1;
             return;
         }
         let merge_until = mergeable.then(|| Instant::now() + MERGE_WINDOW);
@@ -258,6 +270,7 @@ impl History {
     /// Rückgängig am Projekt (ohne übrige App); `true`, wenn ein Schritt zurückgenommen wurde.
     pub fn undo_in(&mut self, project: &mut Project) -> bool {
         let Some(action) = self.history.pop_back() else { return false };
+        self.revision += 1;
         if let Some(redo) = action.undo(project) {
             self.constrain_size();
             self.future.push_back(redo);
@@ -268,6 +281,7 @@ impl History {
     /// Wiederholen am Projekt (ohne übrige App).
     pub fn redo_in(&mut self, project: &mut Project) -> bool {
         let Some(action) = self.future.pop_back() else { return false };
+        self.revision += 1;
         if let Some(redo) = action.undo(project) {
             self.constrain_size();
             self.history.push_back(redo);
@@ -553,5 +567,27 @@ impl ModelAction {
 impl From<SliceConfigAction> for Action {
     fn from(value: SliceConfigAction) -> Self {
         Self::SliceConfig(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ORSA: jeder Schritt, Rückgängig und Wiederholen ändert den Stand (Rückfragen des
+    /// Assistenten veralten damit).
+    #[test]
+    fn revision_counts_every_change() {
+        let mut project = Project::default();
+        let mut history = History::default();
+        assert_eq!(history.revision(), 0);
+        history.track(SliceConfigAction::Supersample(Supersample::default()).into());
+        assert_eq!(history.revision(), 1);
+        assert!(history.undo_in(&mut project));
+        assert_eq!(history.revision(), 2);
+        assert!(history.redo_in(&mut project));
+        assert_eq!(history.revision(), 3);
+        assert!(!history.redo_in(&mut project), "nichts zu wiederholen");
+        assert_eq!(history.revision(), 3);
     }
 }

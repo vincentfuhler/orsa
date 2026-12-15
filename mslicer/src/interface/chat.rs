@@ -40,6 +40,7 @@ use crate::{
         face_pick,
         ribbon::{self, RibbonTab},
         shortcuts,
+        signal::{Signal, signal_color},
         theme::ACCENT,
     },
     system::{
@@ -110,6 +111,11 @@ pub fn usable(app: &App) -> bool {
 /// Schickt `text` (mit Bezug, falls nicht entfernt) an Claude und klappt die Leiste auf.
 /// `via_button` = über einen Assistenten-Knopf (Zusatz „über Knopf“ im Verlauf).
 pub fn send(app: &mut App, ctx: &Context, text: &str, via_button: bool) -> bool {
+    send_shown(app, ctx, text, via_button, None)
+}
+
+/// Wie [`send`]; im Verlauf steht `shown` statt `text` (Antwort auf eine Rückfrage).
+fn send_shown(app: &mut App, ctx: &Context, text: &str, via_button: bool, shown: Option<&str>) -> bool {
     if live::blocked(app).is_some() {
         return false; // kein Lauf ins Leere
     }
@@ -119,7 +125,7 @@ pub fn send(app: &mut App, ctx: &Context, text: &str, via_button: bool) -> bool 
     };
     app.config.ui.assistant_collapsed = false;
     app.state.chat.scroll_to_end = true;
-    app.assistant_chat.send_with(&full, via_button).is_ok()
+    app.assistant_chat.send_shown(&full, via_button, shown).is_ok()
 }
 
 /// Setzt `text` ins Eingabefeld (⌥-Klick auf einen Assistenten-Knopf), ohne zu senden.
@@ -741,7 +747,10 @@ fn transcript_text(entries: &[ChatEntry]) -> String {
     let mut out = Vec::new();
     for e in display_order(entries).into_iter().map(|i| &entries[i]) {
         match e {
-            ChatEntry::User { text, .. } => out.push(format!("{}: {text}", tr!("You"))),
+            ChatEntry::User { text, shown, .. } => {
+                let text = shown.as_deref().unwrap_or(text);
+                out.push(format!("{}: {text}", tr!("You")))
+            }
             ChatEntry::Assistant(text) => out.push(format!("Claude: {text}")),
             ChatEntry::ToolCall { name, input, .. } => {
                 out.push(format!("  · {} {input}", short_tool_name(name)))
@@ -774,8 +783,8 @@ enum Act {
     Send(String),
     /// Antwort auf den Vorschlag (Index, Antwort, Titel)
     Answer(usize, String, String),
-    /// Nachricht unverändert erneut senden (Text inkl. Bezug, über Knopf)
-    Retry(String, bool),
+    /// Nachricht unverändert erneut senden (Text inkl. Bezug, über Knopf, angezeigter Text)
+    Retry(String, bool, Option<String>),
     /// Karten-Chip: in den Reiter springen
     Jump(String),
     Restore,
@@ -821,6 +830,7 @@ fn history(app: &mut App, ui: &mut Ui) {
             &app.assistant_chat,
             &mut app.state.chat,
             can_restore,
+            app.history.revision(),
             &mut acts,
         );
     }
@@ -847,16 +857,17 @@ fn history(app: &mut App, ui: &mut Ui) {
                     Some(TipAction::DiscardPreview) => crate::interface::scene_hints::preview_message(app, false),
                     _ => format!("{choice} ({}: {title})", tr!("Suggestion")),
                 };
-                if send(app, &ctx, &text, false) {
+                // die eigene Blase zeigt nur die gewählte Antwort, Claude bekommt die Frage dazu
+                if send_shown(app, &ctx, &text, false, Some(&choice)) {
                     app.assistant_chat.answer_tip(index, &choice);
                 }
             }
-            Act::Retry(text, via_button) => {
+            Act::Retry(text, via_button, shown) => {
                 if live::blocked(app).is_some() {
                     continue;
                 }
                 app.state.chat.scroll_to_end = true;
-                let _ = app.assistant_chat.send_with(&text, via_button);
+                let _ = app.assistant_chat.send_shown(&text, via_button, shown.as_deref());
             }
             Act::Jump(tab) => {
                 if let Some(tab) = tab_from_key(&tab) {
@@ -1201,7 +1212,9 @@ fn group_steps(entries: &[ChatEntry], busy: bool) -> Vec<Steps<'_>> {
 /// Anzeigereihenfolge des Verlaufs (Indizes in `entries`). Innerhalb eines Zuges (eigene
 /// Nachricht bis Zugende) stehen Systemzeilen und Karten-Verweise nicht verstreut, sondern
 /// gesammelt am Ende des Zuges, je Ereignisart bzw. Reiter nur der letzte Stand – erst die
-/// Systemzeilen, dann die Karten. Läuft der Zug noch, steht diese Fußzeile unten.
+/// Systemzeilen, dann die Karten, zuletzt Claudes Rückfragen (alle, in ihrer Reihenfolge): eine
+/// Frage kommt per Werkzeug, oft vor dem Text mit der Begründung, gehört aber unter ihn. Läuft
+/// der Zug noch, steht diese Fußzeile unten.
 fn display_order(entries: &[ChatEntry]) -> Vec<usize> {
     let mut order = Vec::with_capacity(entries.len());
     let mut i = 0;
@@ -1224,17 +1237,20 @@ fn display_order(entries: &[ChatEntry]) -> Vec<usize> {
             }
         }
         let mut footer: Vec<usize> = Vec::new();
+        let mut tips: Vec<usize> = Vec::new();
         for j in i..end {
             match footer_key(&entries[j]) {
                 Some(key) => {
                     footer.retain(|&k| footer_key(&entries[k]) != Some(key));
                     footer.push(j);
                 }
+                None if matches!(entries[j], ChatEntry::Tip { .. }) => tips.push(j),
                 None => order.push(j),
             }
         }
         footer.sort_by_key(|&k| matches!(entries[k], ChatEntry::Card { .. }));
         order.extend(footer);
+        order.extend(tips);
         i = end;
     }
     order
@@ -1275,11 +1291,13 @@ fn step_names(steps: &[Step]) -> String {
     out
 }
 
+/// `scene` = aktueller Stand der Szene ([`crate::core::history::History::revision`]).
 fn transcript(
     ui: &mut Ui,
     chat: &AssistantChat,
     st: &mut ChatUi,
     can_restore: bool,
+    scene: u64,
     acts: &mut Vec<Act>,
 ) {
     let entries = chat.entries();
@@ -1303,18 +1321,18 @@ fn transcript(
             ui.add_space(10.0);
             ui.spacing_mut().item_spacing.y = 8.0;
             let mut groups = groups.iter().peekable();
-            let mut last_user: Option<(&str, bool)> = None;
+            let mut last_user: Option<Sent> = None;
             let mut last_context: Option<&str> = None;
             for i in display_order(entries) {
                 let e = &entries[i];
                 match e {
-                    ChatEntry::User { text, via_button } => {
-                        last_user = Some((text, *via_button));
+                    ChatEntry::User { text, via_button, shown } => {
+                        last_user = Some((text, *via_button, shown.as_deref()));
                         // Bezug nur zeigen, wenn er sich seit der letzten eigenen Nachricht geändert hat
                         let context = split_context(text).0;
                         let show_context = context.is_some() && context != last_context;
                         last_context = context.or(last_context);
-                        user_bubble(ui, text, *via_button, show_context);
+                        user_bubble(ui, text, shown.as_deref(), *via_button, show_context);
                     }
                     ChatEntry::Assistant(text) => markdown(ui, text, acts),
                     ChatEntry::ToolCall { .. } | ChatEntry::ToolResult { .. } => {
@@ -1351,6 +1369,7 @@ fn transcript(
                             text,
                             options,
                             answer: answer.as_deref(),
+                            inactive: tip_inactive(entries, i, scene),
                         };
                         tip_block(ui, &tip, busy, restore, acts);
                     }
@@ -1381,10 +1400,14 @@ fn transcript(
     }
 }
 
+/// Gesendete eigene Nachricht für „Erneut senden“: Text inkl. Bezug, über Knopf, angezeigter Text.
+type Sent<'a> = (&'a str, bool, Option<&'a str>);
+
 /// Eigene Nachricht: rechtsbündig mit hellem Grund; Bezug (nur wenn `show_context`) klein darüber,
-/// „über Knopf“ darunter.
-fn user_bubble(ui: &mut Ui, text: &str, via_button: bool, show_context: bool) {
+/// „über Knopf“ darunter. `shown` ersetzt den Text (ohne Bezug) in der Blase.
+fn user_bubble(ui: &mut Ui, text: &str, shown: Option<&str>, via_button: bool, show_context: bool) {
     let (context, body) = split_context(text);
+    let body = shown.unwrap_or(body);
     let weak = ui.visuals().weak_text_color();
     let max_w = ui.available_width() * 0.85;
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
@@ -1423,7 +1446,7 @@ fn system_line(ui: &mut Ui, text: &str) {
 
 /// Nachricht, die an der Verbindung scheiterte: kleine graue Zeile; die Erklärung steht in der
 /// Verbinden-Karte. Nach dem Verbinden bekommt die letzte „Erneut senden“.
-fn not_sent_row(ui: &mut Ui, retry: Option<(&str, bool)>, acts: &mut Vec<Act>) {
+fn not_sent_row(ui: &mut Ui, retry: Option<Sent>, acts: &mut Vec<Act>) {
     let weak = ui.visuals().weak_text_color();
     ui.horizontal_wrapped(|ui| {
         let text = match retry {
@@ -1431,17 +1454,17 @@ fn not_sent_row(ui: &mut Ui, retry: Option<(&str, bool)>, acts: &mut Vec<Act>) {
             None => tr!("Not sent – Claude is not connected"),
         };
         ui.add(Label::new(RichText::new(text).size(12.0).color(weak)).wrap());
-        if let Some((text, via_button)) = retry
+        if let Some((text, via_button, shown)) = retry
             && ui.small_button(tr!("Resend")).clicked()
         {
-            acts.push(Act::Retry(text.to_owned(), via_button));
+            acts.push(Act::Retry(text.to_owned(), via_button, shown.map(str::to_owned)));
         }
     });
 }
 
 /// Rote Zeile mit Meldung (erste Zeile; der Rest unter „Technische Details“); die letzte bekommt
 /// „Erneut versuchen“ (sendet die letzte Nachricht).
-fn error_row(ui: &mut Ui, index: usize, err: &ChatError, retry: Option<(&str, bool)>, acts: &mut Vec<Act>) {
+fn error_row(ui: &mut Ui, index: usize, err: &ChatError, retry: Option<Sent>, acts: &mut Vec<Act>) {
     let red = error_color(ui);
     let message = err.message();
     let (head, rest) = message.split_once('\n').unwrap_or((&message, ""));
@@ -1465,10 +1488,10 @@ fn error_row(ui: &mut Ui, index: usize, err: &ChatError, retry: Option<(&str, bo
                         ui.add(Label::new(RichText::new(rest.trim()).monospace().size(11.0).color(weak)).wrap());
                     });
             }
-            if let Some((text, via_button)) = retry
+            if let Some((text, via_button, shown)) = retry
                 && ui.button(tr!("Try Again")).clicked()
             {
-                acts.push(Act::Retry(text.to_owned(), via_button));
+                acts.push(Act::Retry(text.to_owned(), via_button, shown.map(str::to_owned)));
             }
         });
 }
@@ -1497,6 +1520,38 @@ struct TipView<'a> {
     text: &'a str,
     options: &'a [String],
     answer: Option<&'a str>,
+    inactive: Option<Inactive>,
+}
+
+/// Warum die Antwortknöpfe einer offenen Rückfrage nicht mehr gelten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Inactive {
+    /// Die Szene hat sich seit der Frage geändert (z. B. Stützen neu generiert, ⌘Z)
+    SceneChanged,
+    /// Eine neuere Rückfrage ersetzt sie
+    Replaced,
+}
+
+/// Gelten die Antwortknöpfe der Rückfrage `index` noch? `scene` = aktueller Stand der Szene.
+/// Lage-Vorschauen („Übernehmen“/„Verwerfen“) beziehen sich auf die Vorschau, nicht auf den
+/// Stand, und werden nur durch eine neuere Vorschau ersetzt; andere Rückfragen durch jede neuere
+/// andere Rückfrage.
+fn tip_inactive(entries: &[ChatEntry], index: usize, scene: u64) -> Option<Inactive> {
+    let preview = |e: &ChatEntry| match e {
+        ChatEntry::Tip { actions, .. } => Some(
+            (actions.iter().flatten())
+                .any(|a| matches!(a, TipAction::ApplyPreview | TipAction::DiscardPreview)),
+        ),
+        _ => None,
+    };
+    let ChatEntry::Tip { answer: None, scene: asked, .. } = &entries[index] else {
+        return None;
+    };
+    let is_preview = preview(&entries[index])?;
+    if entries[index + 1..].iter().any(|e| preview(e) == Some(is_preview)) {
+        return Some(Inactive::Replaced);
+    }
+    (!is_preview && asked.is_some_and(|s| s != scene)).then_some(Inactive::SceneChanged)
 }
 
 /// Vorschlag/Rückfrage: eingerückter Block mit gelber Kante und Antwortknöpfen; beantwortet grau
@@ -1553,6 +1608,16 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
                 );
                 return;
             }
+            let why = tip.inactive.map(|why| match why {
+                Inactive::SceneChanged => (
+                    tr!("The scene has changed"),
+                    tr!("The scene has changed since this question. Ask Claude again or answer in the chat."),
+                ),
+                Inactive::Replaced => (
+                    tr!("Replaced by a newer question"),
+                    tr!("Claude has asked a newer question; answer that one or write in the chat."),
+                ),
+            });
             ui.horizontal_wrapped(|ui| {
                 let defaults = [tr!("Apply").to_owned(), tr!("Dismiss").to_owned()];
                 let options = if tip.options.is_empty() {
@@ -1560,9 +1625,11 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
                 } else {
                     tip.options
                 };
+                let disabled_hint = why.map_or(tr!("Claude is working …"), |(_, hint)| hint);
                 for option in options {
-                    let b = ui.add_enabled(!busy, Button::new(RichText::new(option).size(12.5)));
-                    if b.on_disabled_hover_text(tr!("Claude is working …"))
+                    let enabled = !busy && why.is_none();
+                    let b = ui.add_enabled(enabled, Button::new(RichText::new(option).size(12.5)));
+                    if b.on_disabled_hover_text(disabled_hint)
                         .clicked()
                     {
                         acts.push(Act::Answer(tip.index, option.clone(), tip.title.to_owned()));
@@ -1578,9 +1645,13 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
                     acts.push(Act::Restore);
                 }
             });
+            if let Some((short, hint)) = why {
+                ui.add(Label::new(RichText::new(short).size(11.0).color(weak)).wrap())
+                    .on_hover_text(hint);
+            }
         });
     let r = inner.response.rect;
-    let edge = if answered { weak } else { ASSIST_YELLOW };
+    let edge = if answered || tip.inactive.is_some() { weak } else { ASSIST_YELLOW };
     ui.painter()
         .vline(r.left() + 1.5, r.y_range(), Stroke::new(3.0_f32, edge));
 }
@@ -1687,16 +1758,6 @@ enum Mark {
     Warning,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Signal {
-    Green,
-    Yellow,
-    Orange,
-    Red,
-    Blue,
-    Neutral,
-}
-
 /// Breite eines gezeichneten Statuszeichens in der Zeile (Punkt + Luft)
 const MARK_WIDTH: f32 = 15.0;
 
@@ -1758,25 +1819,6 @@ fn drop_missing(text: &str, mut has: impl FnMut(char) -> bool) -> std::borrow::C
 /// Text ohne Zeichen, die `font` nicht hat.
 fn displayable<'a>(ui: &Ui, text: &'a str, font: &FontId) -> std::borrow::Cow<'a, str> {
     ui.fonts_mut(|f| drop_missing(text, |c| f.has_glyph(font, c)))
-}
-
-/// Signalfarben für Statuszeichen; als Grafik ≥ 3 : 1 gegen den Grund der Leiste in hell und
-/// dunkel (Grün/Rot wie Erfolgs-/Fehlerzeilen, Gelb wie Hinweise, Orange dazwischen).
-fn signal_color(dark: bool, signal: Signal) -> Color32 {
-    match (signal, dark) {
-        (Signal::Green, true) => Color32::from_rgb(108, 186, 72),
-        (Signal::Green, false) => Color32::from_rgb(46, 125, 50),
-        (Signal::Yellow, true) => Color32::from_rgb(232, 200, 121),
-        (Signal::Yellow, false) => Color32::from_rgb(166, 118, 0),
-        (Signal::Orange, true) => Color32::from_rgb(240, 152, 72),
-        (Signal::Orange, false) => Color32::from_rgb(196, 94, 0),
-        (Signal::Red, true) => Color32::from_rgb(255, 128, 118),
-        (Signal::Red, false) => Color32::from_rgb(178, 34, 34),
-        (Signal::Blue, true) => Color32::from_rgb(110, 168, 240),
-        (Signal::Blue, false) => ACCENT,
-        (Signal::Neutral, true) => Color32::from_rgb(170, 176, 188),
-        (Signal::Neutral, false) => Color32::from_rgb(92, 100, 112),
-    }
 }
 
 /// Zeichnet ein Statuszeichen in die Zeile (Höhe einer Textzeile).
@@ -2893,6 +2935,7 @@ mod tests {
             ChatEntry::User {
                 text: "a".into(),
                 via_button: false,
+                shown: None,
             },
             ChatEntry::Assistant("x".into()),
             call("1", "mcp__orsa__generate_supports"),
@@ -2907,6 +2950,7 @@ mod tests {
             ChatEntry::User {
                 text: "b".into(),
                 via_button: true,
+                shown: None,
             },
             call("4", "mcp__orsa__slice"),
         ];
@@ -2924,6 +2968,7 @@ mod tests {
         let user = || ChatEntry::User {
             text: "a".into(),
             via_button: false,
+            shown: None,
         };
         let card = |tab: &str, title: &str| ChatEntry::Card {
             tab: tab.into(),
@@ -2960,5 +3005,82 @@ mod tests {
         let text = transcript_text(&entries);
         assert_eq!(text.matches("→ Netz").count(), 2);
         assert_eq!(text.matches("Szene aktualisiert (").count(), 1);
+    }
+
+    fn tip(title: &str, actions: Vec<Option<TipAction>>, answer: Option<&str>, scene: Option<u64>) -> ChatEntry {
+        ChatEntry::Tip {
+            tab: "supports".into(),
+            title: title.into(),
+            kind: "Frage".into(),
+            text: String::new(),
+            options: vec!["Flacher kippen".into(), "So lassen".into()],
+            actions,
+            answer: answer.map(Into::into),
+            scene,
+        }
+    }
+
+    /// Claudes Rückfrage kommt per Werkzeug vor dem Text mit der Begründung, steht aber unter
+    /// ihm am Ende des Zuges (auch hinter Karten und Systemzeilen) – fertig und noch laufend.
+    #[test]
+    fn question_stands_below_the_reasoning() {
+        let user = || ChatEntry::User { text: "a".into(), via_button: false, shown: None };
+        let call = ChatEntry::ToolCall { id: "1".into(), name: "mcp__orsa__ask_choice".into(), input: String::new() };
+        let result = ChatEntry::ToolResult { id: "1".into(), content: String::new(), is_error: false };
+        let entries = vec![
+            user(),                                         // 0
+            call.clone(),                                   // 1
+            result.clone(),                                 // 2
+            tip("Wie weiter?", vec![None, None], None, None), // 3
+            ChatEntry::Assistant("Begründung".into()),      // 4
+            ChatEntry::Card { tab: "supports".into(), title: "Halt".into() }, // 5
+            ChatEntry::System("12:00 · Szene aktualisiert".into()), // 6
+            ChatEntry::TurnEnd { duration: Duration::from_secs(3), is_error: false }, // 7
+            user(),                                         // 8 laufender Zug
+            tip("Und jetzt?", vec![None, None], None, None), // 9
+            ChatEntry::Assistant("Weil …".into()),          // 10
+        ];
+        assert_eq!(display_order(&entries), [0, 1, 2, 4, 7, 6, 5, 3, 8, 10, 9]);
+        let text = transcript_text(&entries);
+        assert!(text.find("Begründung").unwrap() < text.find("Wie weiter?").unwrap());
+    }
+
+    /// Die eigene Blase (und der kopierte Verlauf) zeigt bei einer Antwort nur die gewählte Option.
+    #[test]
+    fn answer_bubble_shows_only_the_choice() {
+        let entries = vec![ChatEntry::User {
+            text: "Ja, kippen (Vorschlag: Gekippte Lage suchen?)".into(),
+            via_button: false,
+            shown: Some("Ja, kippen".into()),
+        }];
+        let text = transcript_text(&entries);
+        assert!(text.ends_with(": Ja, kippen"), "{text}");
+    }
+
+    /// Antwortknöpfe gelten nicht mehr, wenn sich die Szene seit der Frage geändert hat oder eine
+    /// neuere Frage sie ersetzt; Lage-Vorschauen nur durch eine neuere Vorschau.
+    #[test]
+    fn stale_and_replaced_questions_are_inactive() {
+        let preview = || vec![Some(TipAction::ApplyPreview), Some(TipAction::DiscardPreview)];
+        let entries = vec![
+            tip("Vorschau", preview(), None, Some(1)),         // 0
+            tip("Alt", vec![None, None], None, Some(1)),       // 1 ersetzt durch 3
+            tip("Beantwortet", vec![None, None], Some("So lassen"), Some(1)), // 2
+            tip("Wie weiter?", vec![None, None], None, Some(2)), // 3
+        ];
+        let entries = &entries[..];
+        assert_eq!(tip_inactive(entries, 3, 2), None);
+        assert_eq!(tip_inactive(entries, 3, 3), Some(Inactive::SceneChanged));
+        assert_eq!(tip_inactive(entries, 1, 2), Some(Inactive::Replaced));
+        assert_eq!(tip_inactive(entries, 2, 5), None, "beantwortet: nur Anzeige");
+        assert_eq!(tip_inactive(entries, 0, 7), None, "Vorschau hängt nicht am Stand");
+
+        let mut more = entries.to_vec();
+        more.push(tip("Neu", vec![None, None], None, None));
+        assert_eq!(tip_inactive(&more, 4, 9), None, "Stand erst am Ende des Frames");
+        assert_eq!(tip_inactive(&more, 3, 2), Some(Inactive::Replaced));
+        more.push(tip("Vorschau 2", preview(), None, Some(9)));
+        assert_eq!(tip_inactive(&more, 0, 9), Some(Inactive::Replaced));
+        assert_eq!(tip_inactive(&more, 4, 9), None, "eine Vorschau ersetzt keine Frage");
     }
 }

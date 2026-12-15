@@ -89,6 +89,10 @@ pub enum ChatEntry {
     User {
         text: String,
         via_button: bool,
+        /// Angezeigter Text, falls er vom gesendeten abweicht: bei der Antwort auf eine Rückfrage
+        /// nur die gewählte Antwort, Claude bekommt die Frage dazu (bezieht sich die Antwort auf
+        /// eine ältere Frage oder kam Text dazwischen, bleibt sie so eindeutig).
+        shown: Option<String>,
     },
     /// Antworttext von Claude; wird beim Streamen fortlaufend verlängert.
     Assistant(String),
@@ -129,6 +133,9 @@ pub enum ChatEntry {
         /// Aktion je Option (parallel zu `options`), z. B. Harz wählen
         actions: Vec<Option<TipAction>>,
         answer: Option<String>,
+        /// Stand der Szene, als die Frage erschien ([`crate::core::history::History::revision`]);
+        /// `None` bis zum Ende des Frames (siehe [`AssistantChat::bind_tip_scene`]).
+        scene: Option<u64>,
     },
 }
 
@@ -1060,6 +1067,8 @@ pub struct AssistantChat {
     login_failed: bool,
     /// Aktionen angeklickter Antwortoptionen, die [`process`] ausführt
     tip_actions: Vec<TipAction>,
+    /// Rückfragen ohne gemerkten Szenen-Stand vorhanden ([`Self::bind_tip_scene`])
+    unbound_tips: bool,
 }
 
 #[allow(dead_code)] // mslicer-ai: Teile der API nutzt erst die Chat-Oberfläche
@@ -1104,6 +1113,7 @@ impl AssistantChat {
             login: None,
             login_failed: false,
             tip_actions: Vec::new(),
+            unbound_tips: false,
         }
     }
 
@@ -1355,6 +1365,12 @@ impl AssistantChat {
     /// Wie [`Self::send`]; `via_button` markiert die Nachricht als über einen Assistenten-Knopf
     /// gesendet (nur Anzeige).
     pub fn send_with(&mut self, text: &str, via_button: bool) -> Result<(), SendError> {
+        self.send_shown(text, via_button, None)
+    }
+
+    /// Wie [`Self::send_with`]; im Verlauf steht `shown` statt `text` (z. B. nur die gewählte
+    /// Antwort einer Rückfrage, siehe [`ChatEntry::User`]).
+    pub fn send_shown(&mut self, text: &str, via_button: bool, shown: Option<&str>) -> Result<(), SendError> {
         let text = text.trim();
         if text.is_empty() {
             return Err(SendError::Empty);
@@ -1387,6 +1403,7 @@ impl AssistantChat {
         self.entries.push(ChatEntry::User {
             text: text.to_string(),
             via_button,
+            shown: shown.map(str::trim).filter(|s| !s.is_empty() && *s != text).map(str::to_owned),
         });
         self.begin_turn();
         if started {
@@ -1489,7 +1506,23 @@ impl AssistantChat {
             options,
             actions,
             answer: None,
+            scene: None,
         });
+        self.unbound_tips = true;
+    }
+
+    /// Merkt neuen Rückfragen den Stand `revision` der Szene. Erst nach dem Abholen aller
+    /// Live-Nachrichten des Frames: Ändert Claude die Szene und fragt gleich danach, zählt die
+    /// Änderung noch zum Stand der Frage.
+    pub fn bind_tip_scene(&mut self, revision: u64) {
+        if !std::mem::take(&mut self.unbound_tips) {
+            return;
+        }
+        for e in &mut self.entries {
+            if let ChatEntry::Tip { scene: scene @ None, .. } = e {
+                *scene = Some(revision);
+            }
+        }
     }
 
     /// Merkt die gewählte Antwort am Vorschlag `index` (der Block wird dann grau). Trägt die
@@ -2022,6 +2055,8 @@ pub fn short_tool_name(name: &str) -> &str {
 /// Pro Frame: Projektwechsel erkennen (eigene Unterhaltung pro Projekt), Einstellungen
 /// übernehmen, Ereignisse abholen und eine neue Session-ID ins Projekt schreiben.
 pub fn process(app: &mut App) {
+    // läuft nach `live::process`: neue Rückfragen dieses Frames bekommen den Stand danach
+    app.assistant_chat.bind_tip_scene(app.history.revision());
     for action in app.assistant_chat.take_tip_actions() {
         crate::system::live_query::run_action(app, action);
     }
@@ -2499,6 +2534,7 @@ mod tests {
 key="${ANTHROPIC_API_KEY-unset}"
 turn=0
 while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$(dirname "$0")/stdin.txt"
   turn=$((turn+1))
   echo '{"type":"system","subtype":"init","session_id":"fake-session","apiKeySource":"none","served_by_anthropic":true}'
   echo "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"msg_$turn\"}},\"parent_tool_use_id\":null}"
@@ -2525,7 +2561,8 @@ done
             &[
                 ChatEntry::User {
                     text: "Hallo".into(),
-                    via_button: false
+                    via_button: false,
+                    shown: None,
                 },
                 ChatEntry::Assistant("Hallo key=unset turn=1".into()),
             ]
@@ -2546,6 +2583,19 @@ done
             chat.entries()
                 .contains(&ChatEntry::Assistant("Hallo key=unset turn=2".into()))
         );
+
+        // Antwort auf eine Rückfrage: Claude bekommt die Frage dazu, der Verlauf zeigt nur die
+        // gewählte Antwort
+        let sent = "Ja, kippen (Vorschlag: Gekippte Lage suchen?)";
+        chat.send_shown(sent, false, Some("Ja, kippen")).unwrap();
+        wait_until(&mut chat, |c| c.status() == &ChatStatus::Idle);
+        assert!(chat.entries().contains(&ChatEntry::User {
+            text: sent.into(),
+            via_button: false,
+            shown: Some("Ja, kippen".into()),
+        }));
+        let stdin = std::fs::read_to_string(dir.join("stdin.txt")).unwrap();
+        assert!(stdin.lines().last().is_some_and(|l| l.contains(sent)), "{stdin}");
 
         let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
         assert!(args.contains("--input-format\nstream-json\n"), "{args}");
@@ -2726,5 +2776,23 @@ fi
         chat.push_tip("slice", "Harz?", "Frage", "", vec!["Wie eingestellt".into()], vec![None]);
         chat.answer_tip(i + 1, "Wie eingestellt");
         assert!(chat.take_tip_actions().is_empty());
+    }
+
+    /// Rückfragen merken sich den Stand der Szene erst beim Binden (Ende der Live-Nachrichten des
+    /// Frames), danach bleibt er.
+    #[test]
+    fn tips_remember_the_scene_revision() {
+        let mut chat = AssistantChat::new(None, None, None, None);
+        let scene = |chat: &AssistantChat, i: usize| match &chat.entries()[i] {
+            ChatEntry::Tip { scene, .. } => *scene,
+            _ => unreachable!(),
+        };
+        chat.push_tip("supports", "Wie weiter?", "Frage", "", vec!["Flacher kippen".into(), "So lassen".into()], vec![None, None]);
+        assert_eq!(scene(&chat, 0), None);
+        chat.bind_tip_scene(3);
+        chat.push_tip("supports", "Und jetzt?", "Frage", "", vec!["A".into(), "B".into()], vec![None, None]);
+        chat.bind_tip_scene(5);
+        chat.bind_tip_scene(9);
+        assert_eq!((scene(&chat, 0), scene(&chat, 1)), (Some(3), Some(5)));
     }
 }

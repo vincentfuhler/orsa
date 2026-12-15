@@ -1,8 +1,8 @@
 use std::{mem, path::PathBuf};
 
 use egui::{
-    Align, Button, Color32, Context, Grid, Id, Key, Label, Layout, Modifiers, RichText, Ui,
-    UiBuilder, Widget, WidgetInfo, WidgetText, WidgetType, Window, vec2,
+    Align, Area, Button, Color32, Context, Event, Grid, Id, Key, Label, LayerId, Layout, Modifiers,
+    Order, RichText, Sense, Ui, UiBuilder, Widget, WidgetInfo, WidgetText, WidgetType, Window, vec2,
 };
 use egui_phosphor::regular::X;
 use remote_print::manager::RemotePrintManager;
@@ -108,6 +108,13 @@ impl PopupManager {
             && !ctx.wants_keyboard_input()
             && ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none());
 
+        // ORSA: oberster Dialog modal (Werkzeugfenster mit Schließen-Knopf nicht): darunter
+        // nimmt nichts mehr Klicks an, auch nicht über Bedienungshilfen
+        let modal = top.filter(|&t| !self.popups[t].close_button);
+        if modal.is_some() {
+            drop_blocked_accesskit_actions(ctx);
+        }
+
         let mut i = 0;
         let mut close = false;
         while i < self.popups.len() {
@@ -115,6 +122,9 @@ impl PopupManager {
             let is_top = Some(i) == top;
             if is_top && confirm {
                 ctx.data_mut(|d| d.insert_temp(confirm_id(), true));
+            }
+            if Some(i) == modal {
+                modal_backdrop(ctx, popup.id);
             }
             let size = vec2(400.0, 0.0);
             // Titel als Fenstername: Bedienungshilfen nennen den Dialog (die Titelzeile bleibt aus)
@@ -163,6 +173,65 @@ impl PopupManager {
             }
         }
     }
+}
+
+/// ORSA: Ebene des Dialogfensters `id` (Fenster liegen in [`Order::Middle`]).
+fn window_layer(id: Id) -> LayerId {
+    LayerId::new(Order::Middle, id)
+}
+
+/// ORSA: Sperrfläche unter dem modalen Dialog `id`: leicht abgedunkelt über dem ganzen Fenster,
+/// fängt Zeiger-Eingaben ab (auch Klicks ohne vorherige Zeigerbewegung, wie sie Automationen
+/// schicken – egui nimmt dann die letzte Zeigerlage, oft über einem Element hinter dem Dialog).
+/// Der Dialog liegt als Unterebene direkt darüber; egui beschränkt Fokus und Tab-Reihenfolge auf
+/// ihn ([`egui::Memory::set_modal_layer`]).
+fn modal_backdrop(ctx: &Context, id: Id) {
+    let backdrop = Id::new(("orsa_popup_backdrop", id));
+    let rect = ctx.content_rect();
+    Area::new(backdrop)
+        .order(Order::Middle)
+        .fixed_pos(rect.min)
+        .movable(false)
+        .constrain(false)
+        .interactable(true)
+        .sense(Sense::hover())
+        .show(ctx, |ui| {
+            // nur Hover: blockiert die Trefferprüfung darunter, ohne fokussierbar zu sein (kein
+            // namenloser Knoten für Bedienungshilfen)
+            ui.allocate_rect(rect, Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(40));
+        });
+    let layer = LayerId::new(Order::Middle, backdrop);
+    ctx.move_to_top(layer);
+    ctx.set_sublayer(layer, window_layer(id));
+    ctx.memory_mut(|m| m.set_modal_layer(window_layer(id)));
+}
+
+/// ORSA: AccessKit-Aktionen (AXPress usw.) an Elemente unterhalb des modalen Dialogs verwerfen.
+/// egui stellt sie allein über die Widget-Id zu, ohne Ebenen zu prüfen; die Ebene eines Ziels
+/// steht im vorigen Durchlauf. Muss vor allen übrigen Widgets laufen (Dialoge zeichnen zuerst).
+fn drop_blocked_accesskit_actions(ctx: &Context) {
+    let any = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::AccessKitActionRequest(_))));
+    if !any {
+        return;
+    }
+    let widgets: Vec<(LayerId, u64)> = ctx.viewport(|v| {
+        (v.prev_pass.widgets.layers())
+            .flat_map(|(layer, ws)| ws.iter().map(|w| (*layer, w.id.value())))
+            .collect()
+    });
+    let blocked: std::collections::HashSet<u64> = ctx.memory(|m| {
+        (widgets.into_iter())
+            .filter(|(layer, _)| !m.is_above_modal_layer(*layer))
+            .map(|(_, id)| id)
+            .collect()
+    });
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            Event::AccessKitActionRequest(request) => !blocked.contains(&request.target.0),
+            _ => true,
+        })
+    });
 }
 
 /// ORSA: Knopf eines Dialogs. `primary` = hervorgehobene Aktion: Return im obersten Dialog löst
@@ -422,6 +491,8 @@ mod tests {
         ctx: Context,
         parts: Parts,
         popups: PopupManager,
+        /// Klicks auf den Aufklapper „Details“ einer Karte hinter den Dialogen
+        details: u32,
     }
 
     /// Antworten eines Testdialogs: welche Knöpfe ausgelöst wurden.
@@ -433,7 +504,7 @@ mod tests {
             let ctx = Context::default();
             ctx.enable_accesskit();
             let parts = Parts { tasks: Some(TaskManager::new()), ..Default::default() };
-            Self { ctx, parts, popups: PopupManager::default() }
+            Self { ctx, parts, popups: PopupManager::default(), details: 0 }
         }
 
         /// Dialog „Cancel | Save“ (Save primär); zählt (Abbrechen, Sichern).
@@ -460,7 +531,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
                 ..Default::default()
             };
-            let Self { ctx, parts, popups } = self;
+            let Self { ctx, parts, popups, details } = self;
             ctx.run(raw, |ctx| {
                 let p = &mut *parts;
                 let mut app = PopupApp {
@@ -476,7 +547,31 @@ mod tests {
                     history: &mut p.history,
                 };
                 popups.show(ctx, &mut app, true);
+                // wie in der App: Dialoge zuerst, dann die Leisten – hier eine Karte mit einem
+                // Aufklapper wie `cards::fold` (Fläche mit Auto-Id, Name nur über `widget_info`)
+                egui::SidePanel::right("card").exact_width(300.0).show(ctx, |ui| {
+                    let (_, resp) = ui.allocate_exact_size(vec2(280.0, 30.0), Sense::click());
+                    resp.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, true, "Details"));
+                    *details += resp.clicked() as u32;
+                });
             })
+        }
+
+        fn ax_click(&mut self, target: accesskit::NodeId) {
+            let click = accesskit::ActionRequest { action: accesskit::Action::Click, target, data: None };
+            self.frame(vec![Event::AccessKitActionRequest(click)]);
+        }
+
+        /// Klick an `pos` ohne vorherige Zeigerbewegung (wie über Automationen)
+        fn click_at(&mut self, pos: egui::Pos2) {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![button(true), button(false)]);
+            self.frame(vec![]);
         }
     }
 
@@ -530,7 +625,7 @@ mod tests {
         let log = h.open_dialog("Dialog");
         h.frame(vec![]);
         let raw = RawInput { events: vec![key(Key::Escape), key(Key::Enter)], ..Default::default() };
-        let Harness { ctx, parts, popups } = &mut h;
+        let Harness { ctx, parts, popups, .. } = &mut h;
         let _ = ctx.run(raw, |ctx| {
             let p = &mut *parts;
             let mut app = PopupApp {
@@ -594,5 +689,79 @@ mod tests {
         done.set(true);
         h.frame(vec![]);
         assert!(h.popups.popups.is_empty());
+    }
+
+    /// Dialogknöpfe haben eigene Ids (keine Kollision mit Widgets dahinter, etwa „Details“ einer
+    /// Karte); AXPress auf einen Dialogknopf ändert nur den Dialog.
+    #[test]
+    fn dialog_button_ids_are_unique_and_ax_click_only_hits_the_dialog() {
+        let mut h = Harness::new();
+        let log = h.open_dialog("Generate Supports");
+        h.frame(vec![]);
+        let out = h.frame(vec![]);
+        let ids: Vec<_> = nodes(&out).into_iter().map(|(id, _)| id).collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "jede Id nur einmal im Baum");
+        let (details, _) = node_by_label(&out, "Details");
+        let (cancel, _) = node_by_label(&out, tr!("Cancel"));
+        let (save, _) = node_by_label(&out, tr!("Save"));
+        assert!(details != cancel && details != save);
+
+        h.ax_click(save);
+        assert_eq!((log.0.get(), h.details), ((0, 1), 0));
+        assert!(h.popups.popups.is_empty());
+    }
+
+    /// Solange ein Dialog offen ist, lösen weder AXPress noch Mausklicks Elemente dahinter aus;
+    /// danach wieder.
+    #[test]
+    fn open_dialog_blocks_everything_behind_it() {
+        let mut h = Harness::new();
+        let log = h.open_dialog("Generate Supports");
+        h.frame(vec![]);
+        let out = h.frame(vec![]);
+        let (details, _) = node_by_label(&out, "Details");
+        let details_pos = egui::pos2(1280.0 - 150.0, 20.0);
+
+        h.ax_click(details);
+        assert_eq!(h.details, 0, "AXPress hinter den Dialog wird verworfen");
+        h.click_at(details_pos);
+        assert_eq!(h.details, 0, "Mausklick hinter den Dialog trifft die Sperrfläche");
+        assert_eq!((h.popups.popups.len(), log.0.get()), (1, (0, 0)));
+
+        // Dialogknopf per Maus geht weiterhin
+        let out = h.frame(vec![]);
+        let (cancel, _) = node_by_label(&out, tr!("Cancel"));
+        let cancel_rect = (h.ctx)
+            .viewport(|v| {
+                (v.prev_pass.widgets.layers())
+                    .flat_map(|(_, ws)| ws.iter())
+                    .find(|w| w.id.value() == cancel.0)
+                    .map(|w| w.rect)
+            })
+            .expect("Abbrechen-Knopf");
+        h.click_at(cancel_rect.center());
+        assert_eq!(log.0.get(), (1, 0));
+        assert!(h.popups.popups.is_empty());
+
+        // ohne Dialog wieder bedienbar
+        h.ax_click(details);
+        h.click_at(details_pos);
+        assert_eq!(h.details, 2);
+    }
+
+    /// Werkzeugfenster (mit Schließen-Knopf) sperren nichts.
+    #[test]
+    fn tool_windows_are_not_modal() {
+        let mut h = Harness::new();
+        h.popups.open(Popup::new("Tool", |_app, ui| {
+            ui.label("…");
+            false
+        }).close_button(true));
+        h.frame(vec![]);
+        let out = h.frame(vec![]);
+        let (details, _) = node_by_label(&out, "Details");
+        h.ax_click(details);
+        assert_eq!(h.details, 1);
     }
 }

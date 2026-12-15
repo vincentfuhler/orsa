@@ -17,6 +17,7 @@ pub mod ribbon;
 pub mod scene_hints;
 pub mod settings;
 pub mod shortcuts;
+pub mod signal;
 pub mod theme;
 pub mod tools;
 

@@ -267,7 +267,8 @@ pub struct CardBlock {
     /// Hervorgehoben (z. B. die aktive Lage)
     #[serde(default)]
     pub active: bool,
-    /// `[Bezeichnung, Wert]` oder `[Bezeichnung, Wert, "warn" | "ok"]`.
+    /// `[Bezeichnung, Wert]`, `[Bezeichnung, Wert, "bad" | "warn" | "ok"]` oder mit viertem Feld
+    /// `"dot"` (Ampelpunkt vor der Zeile).
     #[serde(default)]
     pub rows: Vec<Vec<String>>,
     /// Block anfangs eingeklappt (z. B. Details)
