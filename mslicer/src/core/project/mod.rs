@@ -8,16 +8,17 @@ use common::{
     id_type,
     progress::CombinedProgress,
     slice::{Layer, SliceConfig},
-    units::Milimeters,
 };
 use slicer::post_process::{
     elephant_foot_fixer::ElephantFootFixer, variable_layer_height::VariableLayerHeight,
 };
-use tools::supports::{auto::PlacementConfig, mesh::SupportPreset};
+use supportgen::{Preset, SupportParams};
 
 pub mod model;
 pub mod storage;
 pub mod supports;
+#[cfg(test)]
+mod supports_tests;
 
 #[derive(Default, Clone)]
 pub struct Project {
@@ -66,15 +67,30 @@ impl AssistantSession {
     }
 }
 
+/// ORSA: Einstellungen für „Stützen generieren“ (Engine, Konzept Stützen v2, A5): gewähltes
+/// Preset und die aktuellen Werte (Preset plus eigene Änderungen, siehe [`SupportConfig::customized`]).
 #[derive(Clone)]
 pub struct SupportConfig {
-    pub auto_placement: PlacementConfig,
-    pub preset: SupportPreset,
-    pub mesh_resolution: u32,
+    pub preset: Preset,
+    pub params: SupportParams,
+}
 
-    pub default_lift: Milimeters,
-    pub raft_height: Milimeters,
-    pub raft_offset: Milimeters,
+impl SupportConfig {
+    /// Preset wählen: Werte auf das Preset zurücksetzen (erzeugt nichts neu).
+    pub fn select(&mut self, preset: Preset) {
+        self.preset = preset;
+        self.params = preset.params();
+    }
+
+    /// Werte weichen vom gewählten Preset ab („Normal*“).
+    pub fn customized(&self) -> bool {
+        !same_params(&self.params, &self.preset.params())
+    }
+}
+
+/// Gleiche Parameter (über alle Felder, auch künftige der Engine).
+pub fn same_params(a: &SupportParams, b: &SupportParams) -> bool {
+    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
 }
 
 #[derive(Default, Clone)]
@@ -125,11 +141,6 @@ impl Project {
 
     pub fn collection(&mut self, id: CollectionId) -> Option<&mut Collection> {
         self.collections.iter_mut().find(|x| x.id == id)
-    }
-
-    pub fn update(&mut self) {
-        let res = self.support_config.mesh_resolution;
-        (self.models.iter_mut()).for_each(|x| x.supports.set_resolution(res));
     }
 }
 
@@ -204,14 +215,6 @@ impl PartialEq for Collection {
 
 impl Default for SupportConfig {
     fn default() -> Self {
-        Self {
-            auto_placement: PlacementConfig::default(),
-            preset: SupportPreset::MDEIUM,
-            mesh_resolution: 20,
-
-            default_lift: Milimeters::new(5.0),
-            raft_height: Milimeters::new(1.0),
-            raft_offset: Milimeters::new(1.0),
-        }
+        Self { preset: Preset::Normal, params: Preset::Normal.params() }
     }
 }

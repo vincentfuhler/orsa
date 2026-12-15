@@ -12,3 +12,6 @@ pub use self::{
     auto_layout::AutoLayout, flip_winding::FlipWinding, generate::GenerateMesh,
     generate_supports::GenerateSupports, repair::MeshRepair, split_bodies::SplitBodies,
 };
+
+#[cfg(test)]
+pub use self::generate_supports::run_generate;

@@ -156,7 +156,7 @@ impl App {
     }
 }
 
-fn transform_mesh(mesh: &mut Mesh, mm_to_px: Vector3<f32>, offset: Vector3<f32>) {
+pub(crate) fn transform_mesh(mesh: &mut Mesh, mm_to_px: Vector3<f32>, offset: Vector3<f32>) {
     mesh.set_scale_unchecked(mesh.scale().component_mul(&mm_to_px));
     mesh.set_position_unchecked(mesh.position().component_mul(&mm_to_px) + offset);
     mesh.update_transformation_matrix();

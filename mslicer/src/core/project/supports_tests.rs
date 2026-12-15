@@ -1,0 +1,208 @@
+//! ORSA × Engine (Konzept Stützen v2, Pakete 4 und 7):
+//! - Menüband-Pfad mit Preset X = Engine-Aufruf mit Preset X (wie Claude: STL-Export, Einlesen,
+//!   `generate`) → identisches `SupportSet`.
+//! - Projektdatei behält die Stützen.
+//! - ORSA-Slice (Modell + Stützen in Weltlage) = Slice der Engine-Szene (`print_scene`).
+
+use std::sync::Arc;
+
+use analyze::Cosmetic;
+use common::{
+    progress::Progress,
+    serde::{DynamicSerializer, SliceDeserializer},
+    slice::SliceConfig,
+    units::Milimeter,
+};
+use nalgebra::{Vector2, Vector3};
+use slicer::{
+    geometry::{bounds::Bounds3D, mesh::Mesh},
+    slicer::{Slicer, SlicerModel},
+};
+use supportgen::{Preset, SupportSet};
+
+use super::supports::EngineInput;
+use crate::{
+    core::project::{Project, SupportConfig, model::Model},
+    task::run_generate,
+};
+
+fn orsa_model(m: &meshkit::Mesh, position: Vector3<f32>, rotation: Vector3<f32>) -> Model {
+    let mut model = Model::from_mesh(Mesh::new(m.vertices.clone(), m.faces.clone()));
+    model.mesh.set_rotation(rotation);
+    model.mesh.set_position(position);
+    model.update_oob(&Vector3::repeat(common::units::Milimeters::new(500.0)));
+    model
+}
+
+fn json(set: &SupportSet) -> serde_json::Value {
+    serde_json::to_value(set).unwrap()
+}
+
+/// Menüband: Preset wählen → `EngineInput` + `run_generate` (das, was der Hintergrund-Task
+/// rechnet). Engine/Claude: `export_model`-STL lesen, Sichtflächen abbilden, `generate`.
+fn ribbon_and_engine(model: &Model, preset: Preset) -> (SupportSet, SupportSet) {
+    let mut config = SupportConfig::default();
+    config.select(preset);
+    assert!(!config.customized());
+    let input = EngineInput::new(&model.mesh, &model.visible_faces, None);
+    let (ribbon, _) = run_generate(&input, None, &config.params, true);
+
+    let dir = std::env::temp_dir().join(format!("orsa-supports-test-{}", std::process::id()));
+    let path = dir.join(format!("{preset:?}.stl"));
+    crate::system::live_query::write_stl(&path, &model.mesh).unwrap();
+    let (mesh, face_map) = meshkit::stl::read_with_face_map(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let faces = (model.visible_faces.iter().flatten())
+        .filter_map(|&f| face_map[f as usize])
+        .collect();
+    let cosmetic = Cosmetic { cones: Vec::new(), faces };
+    let (engine, _) = supportgen::generate(&mesh, [0.0; 3], &preset.params(), &cosmetic);
+    (ribbon, engine)
+}
+
+#[test]
+fn ribbon_preset_equals_engine_preset() {
+    let mut model = orsa_model(&testmodels::island_hook(), Vector3::new(12.5, -7.25, 3.0), Vector3::new(0.0, 0.0, 0.5));
+    // eine Sichtfläche, damit auch die Abbildung der Dreiecke mitgeprüft wird
+    model.visible_faces = vec![vec![0, 1, 2]];
+    for preset in Preset::ALL {
+        let (ribbon, engine) = ribbon_and_engine(&model, preset);
+        assert!(!ribbon.supports.is_empty(), "{preset:?}");
+        assert_eq!(json(&ribbon), json(&engine), "{preset:?}: Menüband ≠ Engine");
+    }
+    // verschiedene Presets → verschiedene Stützen
+    let (fine, _) = ribbon_and_engine(&model, Preset::Fine);
+    let (heavy, _) = ribbon_and_engine(&model, Preset::Heavy);
+    assert_ne!(json(&fine), json(&heavy));
+}
+
+/// Stützen eines Modells über die Engine erzeugen und das Modell anheben (wie der Task).
+fn with_supports(mut model: Model, preset: Preset) -> Model {
+    let input = EngineInput::new(&model.mesh, &model.visible_faces, None);
+    let (set, _) = run_generate(&input, None, &preset.params(), true);
+    let lift = set.model_z_offset() - input.frame.anchor[2];
+    model.supports.replace(set, input.frame, &model.mesh);
+    let pos = model.mesh.position();
+    model.set_position(&Vector3::repeat(common::units::Milimeters::new(500.0)), pos.xy().push(lift));
+    model
+}
+
+#[test]
+fn project_file_keeps_supports() {
+    let a = with_supports(orsa_model(&testmodels::cube(), Vector3::new(10.0, 5.0, 0.0), Vector3::new(0.0, 0.0, 0.25)), Preset::Normal);
+    let b = orsa_model(&testmodels::cylinder_part(), Vector3::new(-30.0, 0.0, 0.0), Vector3::zeros());
+    let before = json(a.supports.active().unwrap());
+    let frame = *a.supports.stored().unwrap().0;
+    let count = a.supports.count();
+    assert!(count > 10);
+    let project = Project { models: vec![b, a], ..Default::default() };
+    let mut ser = DynamicSerializer::new();
+    project.serialize(&mut ser, Progress::new());
+    let bytes = ser.into_inner();
+    let mut back = Project::deserialize(&mut SliceDeserializer::new(&bytes), Progress::new()).unwrap();
+    assert_eq!(back.models[0].supports.count(), 0);
+    assert_eq!(back.models[1].supports.count(), count);
+    assert_eq!(json(back.models[1].supports.active().unwrap()), before);
+    assert_eq!(*back.models[1].supports.stored().unwrap().0, frame);
+    // Netz steht nach dem Laden wieder an derselben Stelle
+    let original = with_supports(orsa_model(&testmodels::cube(), Vector3::new(10.0, 5.0, 0.0), Vector3::new(0.0, 0.0, 0.25)), Preset::Normal);
+    let mut original = original;
+    let (m1, _) = original.supports.mesh().clone().unwrap();
+    let (m2, _) = back.models[1].supports.mesh().clone().unwrap();
+    assert!((m1.transformation_matrix() - m2.transformation_matrix()).abs().max() < 1e-5);
+
+    // Datei ohne Stützen-Abschnitt (älterer Stand) lädt wie bisher
+    let plain = Project { models: vec![orsa_model(&testmodels::cube(), Vector3::zeros(), Vector3::zeros())], ..Default::default() };
+    let mut ser = DynamicSerializer::new();
+    plain.serialize(&mut ser, Progress::new());
+    let back = Project::deserialize(&mut SliceDeserializer::new(&ser.into_inner()), Progress::new()).unwrap();
+    assert_eq!(back.models[0].supports.count(), 0);
+}
+
+fn slice(meshes: Vec<Mesh>) -> Vec<(u64, Vec<common::container::Run>)> {
+    let mut config = SliceConfig::default();
+    config.platform_resolution = Vector2::new(800, 500);
+    config.platform_size = Vector3::new(80.0, 50.0, 100.0).map(common::units::Milimeters::new);
+    config.slice_height = common::units::Milimeters::new(0.1);
+    let platform = config.platform_resolution.cast::<f32>();
+    let size = config.platform_size.xy().map(|x| x.get::<Milimeter>());
+    let mm_to_px = platform.component_div(&size).push(1.0);
+    let offset = (platform / 2.0).push(-config.slice_height.get::<Milimeter>() / 2.0);
+    let models = (meshes.into_iter())
+        .map(|mut mesh| {
+            crate::core::slice::runner::transform_mesh(&mut mesh, mm_to_px, offset);
+            let bounds = Bounds3D::from_mesh(&mesh);
+            SlicerModel { mesh, bounds, exposure: 255 }
+        })
+        .collect();
+    let layers = Slicer::new(config, models).slice_raster();
+    layers.into_iter().map(|l| (l.area, Arc::unwrap_or_clone(l.data))).collect()
+}
+
+/// ORSA slict Modell + `print_meshes` in Weltlage – dasselbe wie die Szene der Engine
+/// (`print_scene`), an dieselbe Stelle gelegt: Pixel-Differenz 0.
+#[test]
+fn orsa_slice_equals_engine_scene() {
+    let position = Vector3::new(6.5, -4.25, 0.0);
+    let mut model = with_supports(orsa_model(&testmodels::overhang(), position, Vector3::zeros()), Preset::Normal);
+    let set = model.supports.active().unwrap().clone();
+    assert!(set.supports.len() > 5);
+    let (support_mesh, _) = model.supports.mesh().clone().unwrap();
+    let orsa = slice(vec![model.mesh.clone(), support_mesh]);
+
+    let input = EngineInput::new(&model.mesh, &[], None);
+    let (oriented, offset) = input.mesh.oriented([0.0; 3]);
+    let (m, s) = supportgen::print_scene(&oriented, &set);
+    // Analyse-Rahmen → Welt: XY-Mitte der Hülle zurück (z ist schon Druck-Rahmen)
+    let shift = Vector3::new(-offset.x, -offset.y, 0.0);
+    let place = |x: meshkit::Mesh| Mesh::new(x.vertices.iter().map(|v| v + shift).collect(), x.faces);
+    let engine = slice(vec![place(m), place(s)]);
+
+    assert_eq!(orsa.len(), engine.len());
+    let diff = orsa.iter().zip(&engine).filter(|(a, b)| a != b).count();
+    assert_eq!(diff, 0, "{diff} Schichten unterscheiden sich");
+    assert!(orsa.iter().any(|(area, _)| *area > 0));
+}
+
+/// Verschieben und Drehen um Z nehmen die Stützen mit; Kippen blendet sie aus, Zurückdrehen
+/// bringt sie wieder.
+#[test]
+fn supports_follow_model() {
+    let mut model = with_supports(
+        orsa_model(&testmodels::overhang(), Vector3::new(3.0, 2.0, 0.0), Vector3::new(0.2, 0.1, 0.3)),
+        Preset::Normal,
+    );
+    let n = model.supports.count();
+    assert!(n > 0);
+    let platform = Vector3::repeat(common::units::Milimeters::new(500.0));
+    let contact = |model: &mut Model| {
+        let set = model.supports.active().unwrap().clone();
+        let s = &set.supports[0];
+        let (frame, dz) = model.supports.active_frame().unwrap();
+        let c = Vector3::from(s.contact) + Vector3::z() * set.model_z_offset();
+        frame.to_world(&set, c, model.mesh.position(), dz)
+    };
+    // Kontakt liegt auf dem Modell: Abstand zur Modellhülle unten ≈ 0 entlang z
+    let before = contact(&mut model);
+    let rot = model.mesh.rotation();
+    model.set_rotation(&platform, rot + Vector3::new(0.0, 0.0, 0.7));
+    assert_eq!(model.supports.count(), n);
+    let pos = model.mesh.position();
+    model.set_position(&platform, pos + Vector3::new(5.0, -3.0, 0.0));
+    let after = contact(&mut model);
+    // Kontakt = gleicher Modellpunkt: in Modellkoordinaten zurückrechnen
+    let local_before = {
+        let mut m = model.mesh.clone();
+        m.set_rotation(rot);
+        m.set_position(pos);
+        m.inv_transform(&before)
+    };
+    let local_after = model.mesh.inv_transform(&after);
+    assert!((local_before - local_after).norm() < 1e-3, "{local_before} vs {local_after}");
+
+    model.set_rotation(&platform, rot + Vector3::new(0.5, 0.0, 0.7));
+    assert_eq!(model.supports.count(), 0, "gekippt: ausgeblendet");
+    assert!(model.supports.mesh().is_none());
+    model.set_rotation(&platform, rot + Vector3::new(0.0, 0.0, 0.7));
+    assert_eq!(model.supports.count(), n, "zurückgedreht: wieder da");
+}

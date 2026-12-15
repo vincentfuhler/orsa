@@ -379,35 +379,16 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
 
 fn supports_tab(app: &mut App, ui: &mut Ui) {
     let single = single_model(app);
-    let pending_id = Id::new("mslicer_ai_pending_generate");
-    let pending: Option<crate::core::project::model::ModelId> = ui.ctx().data(|d| d.get_temp(pending_id));
-
-    // Vorbereitung fertig? Dann jetzt generieren.
-    if let Some(id) = pending
-        && let Some(idx) = app.project.models.iter().position(|m| m.id == id)
-        && app.project.models[idx].has_acceleration_structures()
-    {
-        generate_support(app, idx);
-        ui.ctx().data_mut(|d| d.remove::<crate::core::project::model::ModelId>(pending_id));
-    }
-    let busy = pending.is_some();
+    // ORSA: Stützen kommen von der Engine – dieselbe wie bei Claude (Konzept Stützen v2, A5)
+    let changed = single.is_some_and(|i| crate::interface::panels::supports::settings_changed(&app.project, i));
 
     group(ui, tr!("Automatic"), |ui| {
-        let label = if busy { tr!("Preparing…") } else { tr!("Generate Supports") };
-        large(ui, icon!("gen"), label, single.is_some() && !busy, false)
-            .on_disabled_hover_text(tr(SELECT_ONE_HINT))
-            .clicked()
-            .then(|| {
-                let idx = single.unwrap();
-                let model = &app.project.models[idx];
-                if model.has_acceleration_structures() {
-                    generate_support(app, idx);
-                } else {
-                    let id = model.id;
-                    app.tasks.add(crate::task::BuildAccelerationStructures::new(model));
-                    ui.ctx().data_mut(|d| d.insert_temp(pending_id, id));
-                }
-            });
+        let resp = large(ui, icon!("gen"), tr!("Generate Supports"), single.is_some(), changed)
+            .on_disabled_hover_text(tr(SELECT_ONE_HINT));
+        let resp = if changed { resp.on_hover_text(tr!("Settings changed – generate again to apply them.")) } else { resp };
+        if resp.clicked() {
+            generate_support(app, single.unwrap());
+        }
     });
 
     group(ui, tr!("Manual"), |ui| {
@@ -429,50 +410,45 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
     });
 
     group(ui, tr!("Preset"), |ui| {
-        use ::tools::supports::mesh::SupportPreset;
+        use crate::interface::panels::supports::preset_name;
         ui.vertical(|ui| {
-            let preset = &mut app.project.support_config.preset;
-            let name = |p: &SupportPreset| {
-                if *p == SupportPreset::LIGHT {
-                    crate::i18n::tr_ctx("support preset", "Light")
-                } else if *p == SupportPreset::HEAVY {
-                    crate::i18n::tr_ctx("support preset", "Heavy")
-                } else if *p == SupportPreset::MDEIUM {
-                    crate::i18n::tr_ctx("support preset", "Medium")
-                } else {
-                    tr!("Custom")
-                }
-            };
-            egui::Grid::new("ribbon_support_preset_grid").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
-                ui.label(RichText::new(tr!("Strength")).size(12.0).weak());
-                ComboBox::from_id_salt("ribbon_support_preset")
-                    .width(96.0)
-                    .selected_text(name(preset))
-                    .show_ui(ui, |ui| {
-                        for p in [SupportPreset::LIGHT, SupportPreset::MDEIUM, SupportPreset::HEAVY] {
-                            let label = name(&p);
-                            ui.selectable_value(preset, p, label);
-                        }
-                    });
-                ui.end_row();
-
-                ui.label(RichText::new(tr!("Tip Ø")).size(12.0).weak());
-                preset.tip_radius.with::<common::units::Milimeter, _>(|r| {
-                    let mut d = *r * 2.0;
-                    if crate::interface::components::drag_value(&mut d).speed(0.01).range(0.05..=5.0).fixed_decimals(2).suffix(" mm").ui(ui).changed() {
-                        *r = d / 2.0;
+            let config = &mut app.project.support_config;
+            let custom = config.customized();
+            // Segment Fein / Normal / Schwer; „Normal*“ = Werte angepasst. Ein Wechsel erzeugt
+            // nichts neu – „Stützen generieren“ wird hervorgehoben.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for preset in supportgen::Preset::ALL {
+                    let on = config.preset == preset;
+                    let mut label = preset_name(preset).to_owned();
+                    if on && custom {
+                        label.push('*');
                     }
-                });
+                    let hover = if on && custom { tr!("Values changed from the preset.") } else { tr!("Choose how strong the supports are. Generate again to apply.") };
+                    if ui.add(Button::new(RichText::new(label).size(12.5)).selected(on)).on_hover_text(hover).clicked() {
+                        config.select(preset);
+                    }
+                }
+            });
+            egui::Grid::new("ribbon_support_preset_grid").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
+                let p = &mut config.params;
+                ui.label(RichText::new(tr!("Tip Ø")).size(12.0).weak());
+                crate::interface::components::drag_value(&mut p.tip_diameter_mm)
+                    .speed(0.01)
+                    .range(0.1..=2.0)
+                    .fixed_decimals(2)
+                    .suffix(" mm")
+                    .ui(ui)
+                    .on_hover_text(tr!("Thickness where the support touches the model. Larger holds better but leaves bigger marks. (tip diameter)"));
                 ui.end_row();
 
                 ui.label(RichText::new(tr!("Spacing")).size(12.0).weak());
-                let placement = &mut app.project.support_config.auto_placement;
-                crate::interface::components::drag_value(&mut placement.face_support_spacing)
-                    .speed(0.01)
-                    .range(0.1..=50.0)
+                crate::interface::components::drag_value(&mut p.spacing_mm)
+                    .speed(0.05)
+                    .range(0.5..=20.0)
                     .suffix(" mm")
                     .ui(ui)
-                    .on_hover_text(tr!("Distance between supports under flat downward faces."));
+                    .on_hover_text(tr!("Distance between supports under downward faces. Smaller = more supports, firmer hold. (grid spacing)"));
                 ui.end_row();
             });
         });
@@ -483,16 +459,22 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
 
     group(ui, tr!("Foundation"), |ui| {
         egui::Grid::new("ribbon_support_base").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
-            let config = &mut app.project.support_config;
+            let p = &mut app.project.support_config.params;
             ui.label(RichText::new(tr!("Raft")).size(12.0).weak());
-            config.raft_height.with::<common::units::Milimeter, _>(|x| {
-                crate::interface::components::drag_value(x).suffix(" mm").speed(0.1).range(0.0..=20.0).ui(ui)
-            }).on_hover_text(tr!("Height of the raft under the supports. The raft offset is under Preset › Advanced…"));
+            crate::interface::components::drag_value(&mut p.raft_thickness_mm)
+                .suffix(" mm")
+                .speed(0.05)
+                .range(0.0..=10.0)
+                .ui(ui)
+                .on_hover_text(tr!("Thickness of the base plate under the supports. (raft thickness)"));
             ui.end_row();
             ui.label(RichText::new(tr!("Lift off Plate")).size(12.0).weak());
-            config.default_lift.with::<common::units::Milimeter, _>(|x| {
-                crate::interface::components::drag_value(x).suffix(" mm").speed(0.1).range(0.0..=50.0).ui(ui)
-            }).on_hover_text(tr!("How far the model is lifted off the plate when supports are generated."));
+            crate::interface::components::drag_value(&mut p.lift_mm)
+                .suffix(" mm")
+                .speed(0.1)
+                .range(0.0..=50.0)
+                .ui(ui)
+                .on_hover_text(tr!("Gap between raft and the lowest point of the model. (lift)"));
             ui.end_row();
         });
     });
@@ -1021,6 +1003,7 @@ fn export_mesh(app: &mut App, index: usize) {
 /// Ausgeführt wird es von der 3D-Ansicht ([`fit_view`]), sobald deren Größe bekannt ist.
 pub(crate) fn view_all(app: &mut App) {
     app.state.pending_view_all = true;
+    app.state.view_all_manual = true;
 }
 
 /// Hülle aller sichtbaren Modelle für „Alles anzeigen“; eine offene Lage-Vorschau zählt in ihrer

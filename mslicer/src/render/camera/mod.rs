@@ -1,6 +1,7 @@
 use std::{
     f32::consts::{FRAC_PI_2, FRAC_PI_4},
     ops::Neg,
+    time::{Duration, Instant},
 };
 
 use egui::{PointerButton, Response, Ui};
@@ -23,6 +24,12 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// mslicer-ai: Ziel, Winkel und Abstand – zum Erkennen von Änderungen.
+    pub fn key(&self) -> [f32; 6] {
+        let (t, a) = (self.target, self.angle);
+        [t.x, t.y, t.z, a.x, a.y, self.distance]
+    }
+
     pub fn view_projection_matrix(&self, projection: Projection, aspect: f32) -> Matrix4<f32> {
         match projection {
             Projection::Perspective => {
@@ -180,6 +187,77 @@ impl Camera {
     }
 }
 
+/// mslicer-ai: Dauer des Gleitens beim (automatischen oder manuellen) Einpassen.
+pub const GLIDE_TIME: Duration = Duration::from_millis(350);
+/// mslicer-ai: so lange nach der letzten Kamerabewegung des Nutzers wird nicht automatisch
+/// eingepasst.
+pub const USER_QUIET_TIME: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug)]
+struct Glide {
+    start: Instant,
+    from: (Vector3<f32>, f32),
+    to: (Vector3<f32>, f32),
+}
+
+/// mslicer-ai: sanftes Einpassen der Kamera (Ziel und Abstand gleiten mit Ease-out) und
+/// Erkennen von Bewegungen durch den Nutzer. Jeden Frame zuerst [`Self::observe`], dann ggf.
+/// [`Self::glide_to`], dann [`Self::step`]; jede Änderung der Kamera zwischen zwei `step`
+/// stammt vom Nutzer (Maus, Mausrad, Spacenav, Ansichtsknöpfe) und bricht das Gleiten ab.
+#[derive(Default)]
+pub struct CameraFit {
+    glide: Option<Glide>,
+    /// Kamera nach dem letzten `step`
+    written: Option<[f32; 6]>,
+    /// letzte Bewegung durch den Nutzer
+    user_at: Option<Instant>,
+}
+
+impl CameraFit {
+    /// Kamera seit dem letzten `step` verändert → Nutzerbewegung.
+    pub fn observe(&mut self, camera: &Camera, now: Instant) {
+        if self.written.is_some_and(|w| w != camera.key()) {
+            self.user_moved(now);
+        }
+    }
+
+    /// Der Nutzer bewegt die Kamera (auch Halten beim Ziehen): Gleiten sofort abbrechen.
+    pub fn user_moved(&mut self, now: Instant) {
+        self.user_at = Some(now);
+        self.glide = None;
+    }
+
+    /// Hat der Nutzer die Kamera in den letzten [`USER_QUIET_TIME`] bewegt?
+    pub fn user_recent(&self, now: Instant) -> bool {
+        self.user_at.is_some_and(|t| now.saturating_duration_since(t) < USER_QUIET_TIME)
+    }
+
+    /// Gleiten von der aktuellen Kamera zu `target`/`distance` beginnen (ein laufendes Gleiten
+    /// startet von der aktuellen Stelle neu, damit nichts springt).
+    pub fn glide_to(&mut self, camera: &Camera, target: Vector3<f32>, distance: f32, now: Instant) {
+        let from = (camera.target, camera.distance);
+        self.glide = Some(Glide { start: now, from, to: (target, distance) });
+    }
+
+    /// Kamera für `now` setzen; `true`, solange das Gleiten noch läuft.
+    pub fn step(&mut self, camera: &mut Camera, now: Instant) -> bool {
+        if let Some(glide) = self.glide {
+            let t = now.saturating_duration_since(glide.start).as_secs_f32() / GLIDE_TIME.as_secs_f32();
+            let t = t.clamp(0.0, 1.0);
+            let e = 1.0 - (1.0 - t).powi(3);
+            camera.target = glide.from.0.lerp(&glide.to.0, e);
+            camera.distance = glide.from.1 + (glide.to.1 - glide.from.1) * e;
+            if t >= 1.0 {
+                camera.target = glide.to.0;
+                camera.distance = glide.to.1;
+                self.glide = None;
+            }
+        }
+        self.written = Some(camera.key());
+        self.glide.is_some()
+    }
+}
+
 impl Projection {
     pub const ALL: [Projection; 2] = [Projection::Perspective, Projection::Orthographic];
 
@@ -238,5 +316,59 @@ mod tests {
             assert!(!camera.fit_sphere(Projection::Perspective, aspect, center, r, free));
         }
         assert_eq!(camera.distance, Camera::default().distance);
+    }
+
+    /// Gleiten: Ease-out von Ziel und Abstand, endet genau am Ziel; Nutzerbewegung bricht ab
+    /// und sperrt automatisches Einpassen für [`USER_QUIET_TIME`].
+    #[test]
+    fn camera_fit_glides_and_aborts() {
+        let ms = |x: u64| Duration::from_millis(x);
+        let t0 = Instant::now();
+        let to = Vector3::new(10.0, 20.0, 30.0);
+        let mut camera = Camera::default();
+        let mut fit = CameraFit::default();
+        fit.observe(&camera, t0);
+        assert!(!fit.user_recent(t0));
+        fit.glide_to(&camera, to, 50.0, t0);
+        assert!(fit.step(&mut camera, t0));
+        assert_eq!(camera.target, Vector3::zeros());
+        assert_eq!(camera.distance, 150.0);
+        // halbe Zeit: ease-out ist schon deutlich über der Hälfte
+        let half = t0 + GLIDE_TIME / 2;
+        fit.observe(&camera, half);
+        assert!(fit.step(&mut camera, half));
+        let p = (150.0 - camera.distance) / 100.0;
+        assert!((p - 0.875).abs() < 1e-4, "{p}");
+        assert!((camera.target - to * p).norm() < 1e-3);
+        // Ende: genau am Ziel, danach still
+        let end = t0 + GLIDE_TIME + ms(1);
+        fit.observe(&camera, end);
+        assert!(!fit.step(&mut camera, end));
+        assert_eq!((camera.target, camera.distance), (to, 50.0));
+        assert!(!fit.user_recent(end));
+
+        // Nutzer dreht während des Gleitens → sofortiger Abbruch, Kamera bleibt beim Nutzer
+        let mut camera = Camera::default();
+        let mut fit = CameraFit::default();
+        fit.glide_to(&camera, to, 50.0, t0);
+        fit.step(&mut camera, t0 + ms(100));
+        camera.angle.x += 0.3;
+        let user = camera.clone();
+        let t1 = t0 + ms(120);
+        fit.observe(&camera, t1);
+        assert!(fit.glide.is_none());
+        assert!(!fit.step(&mut camera, t1));
+        assert_eq!(camera.key(), user.key());
+        // ohne weitere Bewegung keine neue Meldung; Sperre läuft nach 3 s ab
+        fit.observe(&camera, t1 + ms(10));
+        assert!(fit.user_recent(t1 + USER_QUIET_TIME - ms(1)));
+        assert!(!fit.user_recent(t1 + USER_QUIET_TIME));
+
+        // Halten beim Ziehen (ohne Änderung) zählt ebenfalls
+        let mut fit = CameraFit::default();
+        fit.glide_to(&camera, to, 50.0, t0);
+        fit.user_moved(t0 + ms(50));
+        assert!(fit.glide.is_none());
+        assert!(fit.user_recent(t0 + ms(60)));
     }
 }

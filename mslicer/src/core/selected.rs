@@ -1,7 +1,7 @@
 use std::{collections::HashSet, iter};
 
 use itertools::Either;
-use tools::supports::SupportId;
+use crate::core::project::supports::SupportId;
 
 use crate::core::project::model::ModelId;
 

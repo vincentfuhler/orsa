@@ -56,6 +56,10 @@ const MSAI_CHAT_MAGIC: &[u8] = b"MSAI-CHATS";
 /// [`crate::core::visible_faces::encode`]). Steht als letzter Abschnitt in der Datei, damit
 /// ältere Builds (die bei unbekannter Kennung aufhören zu lesen) die anderen noch finden.
 const MSAI_VISIBLE_MAGIC: &[u8] = b"MSAI-VISFC";
+/// ORSA: Abschnitt mit den Stützen der Modelle (`SupportSet` der Engine samt Rahmen, JSON, siehe
+/// [`crate::core::project::supports::encode`]). Steht hinter den Sichtflächen als letzter
+/// Abschnitt: ältere Builds hören dort auf zu lesen und laden alles andere wie bisher.
+const MSAI_SUPPORTS_MAGIC: &[u8] = b"MSAI-SUPRT";
 const DESCRIPTION: &str = concatcp!(
     "Saved by mslicer v",
     crate::VERSION,
@@ -226,6 +230,11 @@ impl Project {
             ser.write_u32_be(bytes.len() as u32);
             ser.write_bytes(&bytes);
         }
+        if let Some(bytes) = crate::core::project::supports::encode(&self.models) {
+            ser.write_bytes(MSAI_SUPPORTS_MAGIC);
+            ser.write_u32_be(bytes.len() as u32);
+            ser.write_bytes(&bytes);
+        }
         progress.set_finished();
     }
 
@@ -288,6 +297,16 @@ impl Project {
                     if let Some(model) = models.get_mut(index as usize) {
                         let count = model.mesh.face_count();
                         model.visible_faces = crate::core::visible_faces::sanitize(regions, count);
+                    }
+                }
+                continue;
+            }
+            if magic == MSAI_SUPPORTS_MAGIC {
+                let len = des.read_u32_be() as usize;
+                let bytes = des.read_bytes(len).into_owned();
+                for entry in crate::core::project::supports::decode(&bytes) {
+                    if let Some(model) = models.get_mut(entry.model as usize) {
+                        model.supports.replace(entry.set, entry.frame, &model.mesh);
                     }
                 }
                 continue;

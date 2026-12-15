@@ -1,5 +1,7 @@
 # Deutsche Übersetzung der mslicer-Oberfläche (mslicer-ai Fork).
 # Schlüssel = englischer Originaltext (exakt, inkl. führender Leerzeichen), Wert = Deutsch.
+"support preset|Fine" = "Fein"
+"support preset|Normal" = "Normal"
 "support preset|Heavy" = "Schwer"
 "support preset|Light" = "Leicht"
 "support preset|Medium" = "Mittel"

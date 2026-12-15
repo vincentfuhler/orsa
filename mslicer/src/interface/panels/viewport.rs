@@ -35,11 +35,6 @@ fn fit_key(app: &App) -> [i64; 6] {
     crate::system::live::bounds_key(&b)
 }
 
-fn camera_key(app: &App) -> [f32; 6] {
-    let c = &app.camera;
-    [c.target.x, c.target.y, c.target.z, c.angle.x, c.angle.y, c.distance]
-}
-
 const CANT_SUPPORT: &str =
     "Supports can't yet be placed. Click to initialize acceleration structures.";
 const TOGGLE_HOVER_TIP: &str = "Toggle hover overlay.\nShift click to toggle detailed view.";
@@ -50,24 +45,40 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     // mslicer-ai: „Alles anzeigen“ erst mit gültiger Größe der Ansicht (im ersten Frame ist die
     // gemerkte Größe noch 0 – das ergab unendlichen Abstand und eine leere Szene)
     // Kurz danach erneut einpassen, wenn sich die Ansicht (Chat-Leiste, Fenster) oder die Hülle
-    // (Lage-Vorschau, Lagewechsel) noch ändert – nicht mehr, sobald der Nutzer die Kamera bewegt.
+    // (Lage-Vorschau, Lagewechsel) noch ändert. Automatisches Einpassen nie, solange der Nutzer
+    // die Kamera bewegt oder in den letzten 3 s bewegt hat; die Kamera gleitet statt zu springen.
+    let now = Instant::now();
+    app.state.camera_fit.observe(&app.camera, now);
+    let user_recent = app.state.camera_fit.user_recent(now);
     let basis = fit_key(app);
-    let camera = camera_key(app);
     let refit = match app.state.auto_fit {
-        Some(fit) if fit.camera != camera || fit.at.elapsed() > AUTO_FIT_WINDOW => {
+        Some(fit) if user_recent || fit.at.elapsed() > AUTO_FIT_WINDOW => {
             app.state.auto_fit = None;
             false
         }
         Some(fit) => fit.rect != rect || fit.bounds != basis,
         None => false,
     };
-    if (app.state.pending_view_all || refit) && crate::interface::ribbon::fit_view(app, rect) {
-        let at = match (app.state.pending_view_all, app.state.auto_fit) {
-            (false, Some(fit)) => fit.at,
-            _ => Instant::now(),
-        };
+    if app.state.pending_view_all && user_recent && !app.state.view_all_manual {
         app.state.pending_view_all = false;
-        app.state.auto_fit = Some(AutoFit { at, rect, bounds: basis, camera: camera_key(app) });
+    }
+    if app.state.pending_view_all || refit {
+        let before = app.camera.clone();
+        if crate::interface::ribbon::fit_view(app, rect) {
+            let (target, distance) = (app.camera.target, app.camera.distance);
+            app.camera = before;
+            app.state.camera_fit.glide_to(&app.camera, target, distance, now);
+            let at = match (app.state.pending_view_all, app.state.auto_fit) {
+                (false, Some(fit)) => fit.at,
+                _ => now,
+            };
+            app.state.pending_view_all = false;
+            app.state.view_all_manual = false;
+            app.state.auto_fit = Some(AutoFit { at, rect, bounds: basis });
+        }
+    }
+    if app.state.camera_fit.step(&mut app.camera, now) {
+        ctx.request_repaint();
     }
     if !app.camera.distance.is_finite() || !app.camera.target.iter().all(|x| x.is_finite()) {
         app.camera = Default::default();
@@ -95,10 +106,14 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     }
 
     let dragging_area = app.state.select_start.is_some();
-    (!dragging_area).then(|| app.camera.handle_movement(&response, ui));
+    let camera_moved = !dragging_area && app.camera.handle_movement(&response, ui);
 
     let focused = ui.input(|i| i.focused);
     let mut is_moving = app.spacenav().handle_movement(focused);
+    // mslicer-ai: auch Halten beim Ziehen zählt als Bewegung (bricht Gleiten ab, sperrt Einpassen)
+    if camera_moved || is_moving || (response.dragged() && !dragging_area) {
+        app.state.camera_fit.user_moved(Instant::now());
+    }
     if is_moving {
         app.state.move_timeout = ((0.025 / app.fps.avg_frame_time(None)).round() as u32).min(60);
     } else if app.state.move_timeout > 0 {

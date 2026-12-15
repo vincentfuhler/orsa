@@ -27,9 +27,6 @@ pub struct AutoFit {
     pub rect: egui::Rect,
     /// Hülle der eingepassten Modelle (0,01 mm)
     pub bounds: [i64; 6],
-    /// Kamera direkt nach dem Einpassen (Ziel, Winkel, Abstand) – weicht sie ab, hat der Nutzer
-    /// sie bewegt
-    pub camera: [f32; 6],
 }
 
 // todo: organize this...
@@ -69,8 +66,13 @@ pub struct UiState {
     /// mslicer-ai: im nächsten Frame „Alles anzeigen“ (nach Import, Projekt laden oder neuer
     /// Live-Szene mit anderem Modell); erst dann ist die Seitenverhältnis-Angabe aktuell.
     pub pending_view_all: bool,
+    /// mslicer-ai: das anstehende „Alles anzeigen“ kam vom Nutzer (Knopf) und gilt auch dann,
+    /// wenn er die Kamera gerade bewegt hat.
+    pub view_all_manual: bool,
+    /// mslicer-ai: Gleiten beim Einpassen und Erkennen von Kamerabewegungen durch den Nutzer
+    pub camera_fit: crate::render::camera::CameraFit,
     /// mslicer-ai: letztes „Alles anzeigen“ – kurz danach wird erneut eingepasst, falls sich die
-    /// Ansicht oder die Hülle der Modelle noch ändert, solange die Kamera unberührt ist.
+    /// Ansicht oder die Hülle der Modelle noch ändert, solange der Nutzer die Kamera nicht bewegt.
     pub auto_fit: Option<AutoFit>,
 
     // slice preview

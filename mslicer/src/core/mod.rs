@@ -166,7 +166,6 @@ impl eframe::App for App {
         save_before_close(self, ctx);
 
         self.config.keybinds.update(ctx);
-        self.project.update();
         self.fps.update();
         self.history
             .set_max_mesh_size(self.config.ui.history_max_mesh_size);

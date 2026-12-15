@@ -429,7 +429,9 @@ impl BaseResources {
 
                 let mut selected = Selected::default();
                 for support in app.state.selected_supports.for_model(model.id) {
-                    selected.set_selected_range(support_faces[&support]);
+                    if let Some(faces) = support_faces.of(support.raw()) {
+                        selected.set_selected_range(faces.into());
+                    }
                 }
 
                 out.push((uniform, [selected.into_inner(), Vec::new(), Vec::new()]));

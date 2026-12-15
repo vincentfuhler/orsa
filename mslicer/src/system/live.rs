@@ -48,6 +48,11 @@
 //! die übrigen Objekte (Stützen, Marker) werden mitverschoben. Passt das Netz nicht (andere
 //! Dreieckszahl/Maße, Skalierung geändert), erscheint wie bisher eine Kopie.
 //!
+//! Stützen als Daten: Eine Szene mit `"support_set": {"geometry": n, "set": {…SupportSet…}}`
+//! (gleiche `supportgen::GEOMETRY_VERSION`) übernimmt die Stützen als `SupportSet` am Original
+//! (`replaces`, keine Vorschau) – das Objekt mit Rolle `supports` wird dann nicht angelegt.
+//! Sonst (ältere Engine, andere Geometrie-Version) erscheint wie bisher das Stützen-Netz.
+//!
 //! Lage-Vorschau: Eine Szene mit `"preview": true` zeigt eine vorgeschlagene Lage nur als
 //! Vorschau (gelb getönt, „Vorschau“, Leiste mit „Übernehmen“/„Verwerfen“). Ein Original
 //! (`replaces`) bleibt dabei unverändert und wird nur in der Vorschau-Lage (auf der Platte)
@@ -147,6 +152,10 @@ enum Command {
         /// Nur Vorschau einer vorgeschlagenen Lage (Original unverändert bis „Übernehmen“)
         #[serde(default)]
         preview: bool,
+        /// ORSA: Stützen als Daten `{"geometry": n, "set": SupportSet}` – werden am Original
+        /// (`replaces`) übernommen statt des Stützen-Netzes (siehe [`adopt_supports`]).
+        #[serde(default)]
+        support_set: Option<serde_json::Value>,
     },
     /// Lage-Vorschau übernehmen bzw. verwerfen (Antwort `ok <json>`)
     ApplyPreview,
@@ -382,6 +391,7 @@ enum Message {
         rotation_deg: Option<[f32; 3]>,
         supports: Option<usize>,
         preview: bool,
+        support_set: Option<supportgen::SupportSet>,
         from: String,
     },
     /// Protokolleintrag (Statuszeile eines Clients oder Ereignis des Live-Kanals)
@@ -526,6 +536,9 @@ pub struct Live {
     preview_tip: Option<usize>,
     /// Markierungen der aktuellen Szene
     markers: Vec<MarkerGroup>,
+    /// ORSA: am Original übernommene Stützen der Szene (Modell, `rev`) – fallen mit der Szene
+    /// weg, solange der Nutzer sie nicht geändert hat
+    adopted: Option<(ModelId, u64)>,
 }
 
 /// Lage-Vorschau des Assistenten: wie Modell `model` gezeichnet wird, solange sie offen ist.
@@ -650,6 +663,7 @@ impl Live {
             applied: None,
             preview_tip: None,
             markers: Vec::new(),
+            adopted: None,
         })
     }
 
@@ -917,7 +931,9 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
             rotation_deg,
             supports,
             preview,
+            support_set,
         } => {
+            let support_set = support_set.and_then(parse_support_set);
             // Meshes im Listener-Thread laden, damit die UI nicht stockt
             let mut loaded = Vec::new();
             for m in models {
@@ -941,6 +957,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
                 rotation_deg,
                 supports,
                 preview,
+                support_set,
                 from,
             }
         }
@@ -987,6 +1004,8 @@ struct SceneData {
     supports: Option<usize>,
     /// nur Vorschau einer Lage (bis „Übernehmen“)
     preview: bool,
+    /// Stützen als Daten (am Original übernommen)
+    support_set: Option<supportgen::SupportSet>,
 }
 
 /// Aktuelle Szene und die vorige samt ihren Karten (ein Schritt zurück).
@@ -1072,10 +1091,11 @@ pub fn process(app: &mut App, _ctx: &Context) {
                 rotation_deg,
                 supports,
                 preview,
+                support_set,
                 from,
             } => {
                 let count = models.iter().filter(|o| o.role != LiveRole::Marker).count();
-                let scene = SceneData { title, platform, models, rotation_deg, supports, preview };
+                let scene = SceneData { title, platform, models, rotation_deg, supports, preview, support_set };
                 remember_current(app.live.as_mut().unwrap());
                 apply_scene(app, scene);
                 let text = match preview {
@@ -1259,7 +1279,7 @@ fn place_linked(
 /// gedreht/verschoben ([`place_linked`]), die übrigen Objekte folgen ihm.
 fn apply_scene(app: &mut App, scene: SceneData) {
     app.live.as_mut().unwrap().memory.current = Some(scene.clone());
-    let SceneData { title, platform, models, rotation_deg, supports, preview } = scene;
+    let SceneData { title, platform, models, rotation_deg, supports, preview, support_set } = scene;
     if let Some(p) = platform {
         let cfg = &mut app.project.slice_config;
         cfg.platform_resolution = Vector2::new(p.resolution_px[0], p.resolution_px[1]);
@@ -1311,11 +1331,20 @@ fn apply_scene(app: &mut App, scene: SceneData) {
         }
     }
 
+    // ORSA: Stützen als Daten am Original statt als eigenes Netz (gleiche Geometrie)
+    let adopted = match (&linked, support_set) {
+        (Some((id, _)), Some(set)) if !preview => adopt_supports(app, *id, set),
+        _ => false,
+    };
+
     let mut ids = Vec::new();
     let mut roles = Vec::new();
     let mut markers = Vec::new();
     for obj in models {
         let SceneObject { name, mut mesh, color, role, points, .. } = obj;
+        if adopted && role == LiveRole::Supports {
+            continue;
+        }
         let shift = match &linked {
             Some(_) if role == LiveRole::Model => continue, // das Original steht schon da
             Some((_, l)) => l.shift,
@@ -1377,7 +1406,8 @@ fn apply_scene(app: &mut App, scene: SceneData) {
     }
     let live = app.live.as_mut().unwrap();
     live.rotation_deg = rotation_deg;
-    live.supports = supports;
+    // übernommene Stützen zählen beim Modell selbst (sonst doppelt)
+    live.supports = if adopted { None } else { supports };
     if title.is_some() {
         live.title = title;
     }
@@ -1410,7 +1440,45 @@ fn remove_live_models(app: &mut App) {
     live.supports = None;
     live.markers.clear();
     live.preview = None;
+    let adopted = live.adopted.take();
     app.project.models.retain(|m| !ids.contains(&m.id));
+    // übernommene Stützen gehören zur Szene, solange der Nutzer sie nicht geändert hat
+    if let Some((id, rev)) = adopted
+        && let Some(model) = app.project.model(id)
+        && model.supports.stored().is_some_and(|(_, set)| set.rev == rev)
+    {
+        model.supports.clear();
+    }
+}
+
+/// `support_set` einer Szene lesen; andere Geometrie-Version oder unlesbar: `None` (dann zeigt
+/// ORSA wie bisher das Stützen-Netz).
+fn parse_support_set(v: serde_json::Value) -> Option<supportgen::SupportSet> {
+    if v.get("geometry").and_then(|g| g.as_u64()) != Some(supportgen::GEOMETRY_VERSION as u64) {
+        warn!("Live scene: support geometry version differs – showing the support mesh instead");
+        return None;
+    }
+    serde_json::from_value(v.get("set")?.clone()).ok()
+}
+
+/// Übernimmt die Stützen des Assistenten als `SupportSet` am Original `id` (das schon in der
+/// Lage der Szene steht). Der Analyse-Rahmen der Engine ist die Hülle des gedrehten Modells
+/// (XY-Mitte, Unterkante) – in ORSA dieselbe Hülle in Weltlage, Drehung 0.
+fn adopt_supports(app: &mut App, id: ModelId, mut set: supportgen::SupportSet) -> bool {
+    let Some(model) = app.project.model(id) else { return false };
+    let b = &model.bounds;
+    let corner = Vector3::new((b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5, b.min.z);
+    let frame = crate::core::project::supports::Frame {
+        rotation: model.mesh.rotation().into(),
+        scale: model.mesh.scale().into(),
+        anchor: (corner - model.mesh.position()).into(),
+    };
+    set.rotation_deg = [0.0; 3];
+    let rev = set.rev;
+    model.supports.replace(set, frame, &model.mesh);
+    model.supports.report = None;
+    app.live.as_mut().unwrap().adopted = Some((id, rev));
+    true
 }
 
 /// Offene Lage-Vorschau für Modell `id` (zum Zeichnen und für „Alles anzeigen“).

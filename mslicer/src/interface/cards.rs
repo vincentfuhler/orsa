@@ -426,9 +426,10 @@ fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card) {
             Some("ok") => Tone::Normal,
             _ => Tone::Normal,
         };
-        let tag_tone = match b.tag.as_str() {
-            "offen" | "unkalibriert" => Tone::Warn,
-            "bestanden" | "geschlossen" => Tone::Ok,
+        // Risiko-Tags der Engine: „<Stufe> · unkalibriert“ – die Stufe bestimmt die Farbe.
+        let tag_tone = match b.tag.split(" · ").next().unwrap_or("") {
+            "offen" | "unkalibriert" | "Prüfen" | "Kritisch" => Tone::Warn,
+            "bestanden" | "geschlossen" | "Keine Risiken erkannt" => Tone::Ok,
             _ => Tone::Weak,
         };
         block_filled(ui, st, &b.head, &b.tag, tag_tone, b.active, |ui| {
@@ -677,7 +678,7 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
         }
         RibbonTab::Supports => vec![
             (tr!("Supports"), supports),
-            (tr!("Raft Height"), format!("{} mm", de(app.project.support_config.raft_height.raw(), 1))),
+            (tr!("Raft Height"), format!("{} mm", de(m.supports.active().map_or(app.project.support_config.params.raft_thickness_mm, |s| s.raft.thickness_mm), 1))),
         ],
         RibbonTab::Slice => vec![(tr!("Supports"), supports), (tr!("Total Height"), format!("{} mm", de(m.bounds.max.z, 1)))],
         RibbonTab::Print => match sliced::summary(app) {
@@ -1018,6 +1019,13 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         None => local.to_string(),
     };
     let cfg = &app.project.support_config;
+    let mut preset = crate::interface::panels::supports::preset_name(cfg.preset).to_owned();
+    if cfg.customized() {
+        preset.push('*');
+    }
+    let focus = focus_model(app);
+    let model = focus.map(|i| &app.project.models[i]);
+    let changed = focus.is_some_and(|i| crate::interface::panels::supports::settings_changed(&app.project, i));
     let (islands, tone) = islands_text(app);
     block(ui, st, tr!("Supports"), "", Tone::Weak, |ui| {
         row(ui, st, tr!("Count"), &count, Tone::Normal);
@@ -1025,10 +1033,28 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         if sel.count() > 0 {
             row(ui, st, tr!("Selected"), &format!("{} ({})", sel.count(), crate::i18n::count(sel.model_count(), tr!("model"), tr!("models"))), Tone::Normal);
         }
-        row(ui, st, tr!("Tip Ø"), &format!("{} mm", de(cfg.preset.tip_radius.raw() * 2.0, 2)), Tone::Normal);
-        row(ui, st, tr!("Spacing"), &format!("{} mm", de(cfg.auto_placement.face_support_spacing, 1)), Tone::Normal);
-        row(ui, st, tr!("Raft"), &format!("{} mm", de(cfg.raft_height.raw(), 1)), Tone::Normal);
-        row(ui, st, tr!("Lift off Plate"), &format!("{} mm", de(cfg.default_lift.raw(), 1)), Tone::Normal);
+        row(ui, st, tr!("Preset"), &preset, Tone::Normal);
+        if let Some(set) = model.and_then(|m| m.supports.active()) {
+            let locked = set.locked().count();
+            if locked > 0 {
+                row(ui, st, tr!("Own supports"), &locked.to_string(), Tone::Normal);
+            }
+        }
+        if let Some(r) = model.and_then(|m| m.supports.report.as_ref())
+            && model.is_some_and(|m| m.supports.active().is_some())
+        {
+            let tone = if r.islands > 0 { Tone::Warn } else { Tone::Normal };
+            row(ui, st, tr!("Islands without hold"), &r.islands.to_string(), tone);
+            if r.on_cosmetic > 0 {
+                row(ui, st, tr!("Contacts on visible faces"), &r.on_cosmetic.to_string(), Tone::Warn);
+            }
+        }
+        if changed {
+            note(ui, st, tr!("Settings changed – generate again"));
+        }
+        if let Some(e) = model.and_then(|m| m.supports.error.as_deref()) {
+            note(ui, st, &format!("{} {e}", tr!("Support not possible:")));
+        }
     });
     block(ui, st, tr!("Inspection"), "", Tone::Weak, |ui| row(ui, st, tr!("Islands"), islands, tone));
 }
