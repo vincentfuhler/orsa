@@ -1515,7 +1515,7 @@ impl AssistantChat {
         self.unbound_tips = true;
     }
 
-    /// Merkt neuen Rückfragen den Stand `revision` der Szene. Erst nach dem Abholen aller
+    /// Merkt neuen Rückfragen den Stand `revision` der Szene ([`crate::core::history::History::state`]). Erst nach dem Abholen aller
     /// Live-Nachrichten des Frames: Ändert Claude die Szene und fragt gleich danach, zählt die
     /// Änderung noch zum Stand der Frage.
     pub fn bind_tip_scene(&mut self, revision: u64) {
@@ -2067,7 +2067,8 @@ pub fn short_tool_name(name: &str) -> &str {
 /// übernehmen, Ereignisse abholen und eine neue Session-ID ins Projekt schreiben.
 pub fn process(app: &mut App) {
     // läuft nach `live::process`: neue Rückfragen dieses Frames bekommen den Stand danach
-    app.assistant_chat.bind_tip_scene(app.history.revision());
+    // Inhalts-Stand: nach ⌘Z ⇧⌘Z gilt die Frage wieder (T17)
+    app.assistant_chat.bind_tip_scene(app.history.state());
     for action in app.assistant_chat.take_tip_actions() {
         crate::system::live_query::run_action(app, action);
     }

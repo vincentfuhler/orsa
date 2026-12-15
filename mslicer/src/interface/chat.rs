@@ -96,6 +96,106 @@ pub struct ChatUi {
     terminal_login: bool,
 }
 
+// ---------------------------------------------------------------- Klick-Schutz und -Protokoll
+
+/// Herkunft einer Bedienhandlung (Startvorschlag, Antwort auf eine Rückfrage, Übernehmen bzw.
+/// Verwerfen einer Lage-Vorschau) für das Klick-Protokoll im Log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Mouse,
+    /// Return bzw. Leertaste auf dem fokussierten Knopf
+    Keyboard,
+    /// AccessKit-Aktion (Bedienungshilfe, z. B. AXPress)
+    Accessibility,
+    /// Befehl über den Live-Kanal (MCP-Werkzeug) mit Kennung des Clients
+    Tool(String),
+}
+
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mouse => f.write_str("Maus"),
+            Self::Keyboard => f.write_str("Tastatur (Return)"),
+            Self::Accessibility => f.write_str("Bedienungshilfe (AccessKit)"),
+            Self::Tool(client) => write!(f, "Werkzeug ({client})"),
+        }
+    }
+}
+
+/// So lange (s) muss ein Knopf sichtbar und bedienbar sein, bevor ein Klick zählt.
+pub(crate) const ARM_DELAY: f64 = 0.3;
+
+/// Seit wann ein Knopf zu sehen und bedienbar ist (Zeit und Durchlauf) und wann zuletzt.
+#[derive(Clone, Copy)]
+struct Shown {
+    time: f64,
+    pass: u64,
+    last: u64,
+    enabled: bool,
+}
+
+#[derive(Clone, Default)]
+struct ShownButtons(std::collections::HashMap<Id, Shown>);
+
+/// P1: Klick auf einen Knopf, der eine Entscheidung trifft (Startvorschlag, Antwort,
+/// Übernehmen/Verwerfen) – mit Herkunft, aber nur, wenn der Knopf schon in einem früheren
+/// Durchlauf zu sehen und bedienbar war und seitdem mindestens [`ARM_DELAY`] vergangen ist.
+/// Klicks und AccessKit-Aktionen auf eben erst erschienene (oder eben erst freigegebene) Knöpfe
+/// – etwa eine wiederholte Aktion, die ein neues Element an derselben Stelle bzw. mit derselben
+/// Id trifft – werden verworfen und protokolliert. Jeden Frame aufrufen, in dem der Knopf
+/// gezeichnet wird (auch ungeklickt); `what` benennt ihn im Log.
+pub(crate) fn armed_click(ui: &Ui, resp: &egui::Response, what: &str) -> Option<Origin> {
+    let ctx = ui.ctx();
+    let now = ctx.input(|i| i.time);
+    let pass = ctx.cumulative_pass_nr();
+    let enabled = resp.enabled();
+    let shown = ctx.data_mut(|d| {
+        let map = &mut d.get_temp_mut_or_default::<ShownButtons>(Id::new("orsa_shown_buttons")).0;
+        let fresh = Shown { time: now, pass, last: pass, enabled };
+        let e = map.entry(resp.id).or_insert(fresh);
+        // gesperrt, eben erst freigegeben oder im vorigen Durchlauf nicht gezeichnet → gilt als
+        // neu erschienen
+        if !enabled || !e.enabled || e.last + 1 < pass {
+            *e = fresh;
+        }
+        e.last = pass;
+        let shown = *e;
+        if map.len() > 256 {
+            map.retain(|_, e| e.last + 2 >= pass);
+        }
+        shown
+    });
+    if !resp.clicked() {
+        return None;
+    }
+    let origin = click_origin(ctx, resp);
+    if pass <= shown.pass || now - shown.time < ARM_DELAY {
+        tracing::info!(
+            "Klick ignoriert ({origin}): {what} – erst seit {:.0} ms sichtbar",
+            (now - shown.time) * 1000.0
+        );
+        return None;
+    }
+    Some(origin)
+}
+
+/// Herkunft des Klicks auf `resp` in diesem Durchlauf.
+fn click_origin(ctx: &Context, resp: &egui::Response) -> Origin {
+    if ctx.input(|i| i.has_accesskit_action_request(resp.id, egui::accesskit::Action::Click)) {
+        Origin::Accessibility
+    } else if resp.clicked_by(egui::PointerButton::Primary) {
+        Origin::Mouse
+    } else {
+        Origin::Keyboard
+    }
+}
+
+/// Inhalt mit fester, inhaltsbezogener Id: Die Knöpfe darin bekommen ihre Ids aus `key` statt
+/// aus ihrer Position im Verlauf – ein neues Element an derselben Stelle hat eine andere Id.
+pub(crate) fn keyed<R>(ui: &mut Ui, key: impl std::hash::Hash, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(UiBuilder::new().id(key), add).inner
+}
+
 // ---------------------------------------------------------------- Schnittstelle
 
 /// Kann der Chat Nachrichten senden? Nein ohne CLI, ohne Anmeldung, bei API-Abrechnung oder
@@ -783,9 +883,9 @@ fn transcript_text(entries: &[ChatEntry]) -> String {
 
 enum Act {
     /// Vorschlags-Chip: wie eine getippte Nachricht senden
-    Send(String),
-    /// Antwort auf den Vorschlag (Index, Antwort, Titel)
-    Answer(usize, String, String),
+    Send(String, Origin),
+    /// Antwort auf den Vorschlag (Index, Antwort, Titel, Herkunft des Klicks)
+    Answer(usize, String, String, Origin),
     /// Nachricht unverändert erneut senden (Text inkl. Bezug, über Knopf, angezeigter Text)
     Retry(String, bool, Option<String>),
     /// Karten-Chip: in den Reiter springen
@@ -833,7 +933,7 @@ fn history(app: &mut App, ui: &mut Ui) {
             &app.assistant_chat,
             &mut app.state.chat,
             can_restore,
-            app.history.revision(),
+            app.history.state(),
             &mut acts,
         );
     }
@@ -844,10 +944,12 @@ fn history(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     for act in acts {
         match act {
-            Act::Send(text) => {
-                send(app, &ctx, &text, false);
+            Act::Send(text, origin) => {
+                let sent = send(app, &ctx, &text, false);
+                tracing::info!("Startvorschlag „{text}“ ({origin}){}", if sent { "" } else { " – nicht gesendet" });
             }
-            Act::Answer(index, choice, title) => {
+            Act::Answer(index, choice, title, origin) => {
+                tracing::info!("Antwort auf Rückfrage „{title}“: „{choice}“ ({origin})");
                 // „In der 3D-Ansicht wählen“: Wahlmodus starten; die Nachricht an Claude
                 // folgt erst mit „Fertig“
                 if let Some(TipAction::PickVisibleFaces(model)) = app.assistant_chat.tip_action(index, &choice) {
@@ -937,9 +1039,7 @@ fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             );
             ui.add_space(4.0);
             let question = tr!("What can ORSA do?");
-            if ui.add_enabled(enabled, chip(question)).clicked() {
-                acts.push(Act::Send(question.to_owned()));
-            }
+            starter_chip(ui, question, enabled, acts);
             if ui.add(chip(tr!("Import model …"))).on_hover_text("⌘I").clicked() {
                 acts.push(Act::Import);
             }
@@ -949,10 +1049,20 @@ fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             .into_iter()
             .take(SUGGESTIONS)
         {
-            let text = sentence.replace("{model}", &model);
-            if ui.add_enabled(enabled, chip(&text)).clicked() {
-                acts.push(Act::Send(text));
-            }
+            starter_chip(ui, &sentence.replace("{model}", &model), enabled, acts);
+        }
+    });
+}
+
+/// Startvorschlag als Chip (feste Id aus dem Text, Klick erst nach [`ARM_DELAY`]).
+fn starter_chip(ui: &mut Ui, text: &str, enabled: bool, acts: &mut Vec<Act>) {
+    let chip = Button::new(RichText::new(text).size(12.5))
+        .wrap()
+        .corner_radius(CornerRadius::same(12));
+    keyed(ui, ("orsa_chat_starter", text), |ui| {
+        let resp = ui.add_enabled(enabled, chip);
+        if let Some(origin) = armed_click(ui, &resp, &format!("Startvorschlag „{text}“")) {
+            acts.push(Act::Send(text.to_owned(), origin));
         }
     });
 }
@@ -1294,7 +1404,8 @@ fn is_short_note(text: &str) -> bool {
         && !text.starts_with('|')
 }
 
-/// Anzeigereihenfolge des Verlaufs (Indizes in `entries`). Innerhalb eines Zuges (eigene
+/// Anzeigereihenfolge des Verlaufs (Indizes in `entries`; Karten-Verweise nur am letzten Zug,
+/// je Reiter einmal). Innerhalb eines Zuges (eigene
 /// Nachricht bis Zugende) stehen Systemzeilen und Karten-Verweise nicht verstreut, sondern
 /// gesammelt am Ende des Zuges, je Ereignisart bzw. Reiter nur der letzte Stand – erst die
 /// Systemzeilen, dann die Karten, zuletzt Claudes Rückfragen (alle, in ihrer Reihenfolge): eine
@@ -1338,6 +1449,16 @@ fn display_order(entries: &[ChatEntry]) -> Vec<usize> {
         order.extend(tips);
         i = end;
     }
+    // T22: Sprungknöpfe zu den Karten nur am letzten Zug (ab der letzten eigenen Nachricht), je
+    // Reiter nur der letzte – ältere stünden nach jeder Szene erneut zwischen Antwort und Frage
+    let last_user = entries.iter().rposition(|e| matches!(e, ChatEntry::User { .. }));
+    order.retain(|&k| match &entries[k] {
+        ChatEntry::Card { tab, .. } => {
+            last_user.is_none_or(|u| k > u)
+                && !entries[k + 1..].iter().any(|e| matches!(e, ChatEntry::Card { tab: t, .. } if t == tab))
+        }
+        _ => true,
+    });
     order
 }
 
@@ -1376,7 +1497,7 @@ fn step_names(steps: &[Step]) -> String {
     out
 }
 
-/// `scene` = aktueller Stand der Szene ([`crate::core::history::History::revision`]).
+/// `scene` = aktueller Inhalts-Stand der Szene ([`crate::core::history::History::state`]).
 fn transcript(
     ui: &mut Ui,
     chat: &AssistantChat,
@@ -1706,7 +1827,9 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
                     tr!("Claude has asked a newer question; answer that one or write in the chat."),
                 ),
             });
-            ui.horizontal_wrapped(|ui| {
+            // feste Ids aus Eintrag, Frage und Optionen (nicht aus der Lage im Verlauf)
+            let key = ("orsa_chat_tip", tip.index, tip.title, tip.options);
+            keyed(ui, key, |ui| ui.horizontal_wrapped(|ui| {
                 let defaults = [tr!("Apply").to_owned(), tr!("Dismiss").to_owned()];
                 let options = if tip.options.is_empty() {
                     &defaults[..]
@@ -1717,10 +1840,10 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
                 for option in options {
                     let enabled = !busy && why.is_none();
                     let b = ui.add_enabled(enabled, Button::new(RichText::new(option).size(12.5)));
-                    if b.on_disabled_hover_text(disabled_hint)
-                        .clicked()
-                    {
-                        acts.push(Act::Answer(tip.index, option.clone(), tip.title.to_owned()));
+                    let b = b.on_disabled_hover_text(disabled_hint);
+                    let what = format!("Antwort „{option}“ auf „{}“", tip.title);
+                    if let Some(origin) = armed_click(ui, &b, &what) {
+                        acts.push(Act::Answer(tip.index, option.clone(), tip.title.to_owned(), origin));
                     }
                 }
                 if restore
@@ -1732,7 +1855,7 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
                 {
                     acts.push(Act::Restore);
                 }
-            });
+            }));
             if let Some((short, hint)) = why {
                 ui.add(Label::new(RichText::new(short).size(11.0).color(weak)).wrap())
                     .on_hover_text(hint);
@@ -3093,13 +3216,45 @@ mod tests {
             ChatEntry::Assistant("z".into()),                     // 16
             card("model", "Netz"),                                // 17
         ];
+        // Karten-Verweise nur am letzten Zug (T22): die des ersten Zuges (9, 10) entfallen
         assert_eq!(
             display_order(&entries),
-            [0, 1, 2, 6, 12, 11, 9, 10, 13, 14, 16, 17]
+            [0, 1, 2, 6, 12, 11, 13, 14, 16, 17]
         );
         let text = transcript_text(&entries);
-        assert_eq!(text.matches("→ Netz").count(), 2);
+        assert_eq!(text.matches("→ Netz").count(), 1);
         assert_eq!(text.matches("Szene aktualisiert (").count(), 1);
+    }
+
+    /// T22: Sprungknöpfe zu Karten stehen nur am letzten Zug, je Reiter einmal – auch wenn
+    /// Karten nach dem Zugende nachkommen; ältere Züge zeigen keine mehr.
+    #[test]
+    fn card_chips_only_at_the_last_turn() {
+        let user = || ChatEntry::User { text: "a".into(), via_button: false, shown: None };
+        let card = |tab: &str, title: &str| ChatEntry::Card { tab: tab.into(), title: title.into() };
+        let end = || ChatEntry::TurnEnd { duration: Duration::from_secs(1), is_error: false };
+        let entries = vec![
+            user(),                              // 0
+            card("supports", "Halt"),            // 1
+            card("model", "Netz"),               // 2
+            end(),                               // 3
+            card("supports", "Halt"),            // 4 nach dem Zug nachgekommen
+            user(),                              // 5 letzter Zug
+            ChatEntry::Assistant("Antwort".into()), // 6
+            card("orient", "Lagevorschläge"),    // 7
+            end(),                               // 8
+            card("orient", "Lagevorschläge"),    // 9 nachgekommen: derselbe Reiter → nur einmal
+            card("supports", "Halt"),            // 10
+        ];
+        let order = display_order(&entries);
+        let cards: Vec<usize> = order.iter().copied().filter(|&i| matches!(entries[i], ChatEntry::Card { .. })).collect();
+        assert_eq!(cards, [9, 10]);
+        let text = transcript_text(&entries);
+        assert_eq!((text.matches("→ Halt").count(), text.matches("→ Lagevorschläge").count()), (1, 1));
+        assert_eq!(text.matches("→ Netz").count(), 0, "älterer Zug: kein Sprungknopf mehr");
+        // ohne eigene Nachricht (nur Live-Ereignisse) bleibt der letzte je Reiter
+        let only = vec![card("model", "Netz"), card("model", "Netz")];
+        assert_eq!(display_order(&only), [1]);
     }
 
     fn tip(title: &str, actions: Vec<Option<TipAction>>, answer: Option<&str>, scene: Option<u64>) -> ChatEntry {
@@ -3135,7 +3290,7 @@ mod tests {
             tip("Und jetzt?", vec![None, None], None, None), // 9
             ChatEntry::Assistant("Weil …".into()),          // 10
         ];
-        assert_eq!(display_order(&entries), [0, 1, 2, 4, 7, 6, 5, 3, 8, 10, 9]);
+        assert_eq!(display_order(&entries), [0, 1, 2, 4, 7, 6, 3, 8, 10, 9]);
         let text = transcript_text(&entries);
         assert!(text.find("Begründung").unwrap() < text.find("Wie weiter?").unwrap());
     }
@@ -3243,5 +3398,175 @@ mod tests {
         more.push(tip("Vorschau 2", preview(), None, Some(9)));
         assert_eq!(tip_inactive(&more, 0, 9), Some(Inactive::Replaced));
         assert_eq!(tip_inactive(&more, 4, 9), None, "eine Vorschau ersetzt keine Frage");
+    }
+
+    // ------------------------------------------------------------ P1: kein Klick ohne Klick
+
+    /// Chat-Teile ohne Fenster, mit AccessKit und fester Zeit je Frame.
+    struct Ax {
+        ctx: Context,
+        time: f64,
+    }
+
+    impl Ax {
+        fn new() -> Self {
+            let ctx = Context::default();
+            ctx.enable_accesskit();
+            Self { ctx, time: 0.0 }
+        }
+
+        /// Ein Frame `dt` Sekunden nach dem vorigen; `add` zeichnet in die Mittelfläche.
+        fn frame(&mut self, dt: f64, events: Vec<egui::Event>, mut add: impl FnMut(&mut Ui)) -> egui::FullOutput {
+            self.time += dt;
+            let raw = egui::RawInput {
+                events,
+                time: Some(self.time),
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 800.0))),
+                ..Default::default()
+            };
+            self.ctx.run(raw, |ctx| {
+                CentralPanel::default().show(ctx, |ui| add(ui));
+            })
+        }
+    }
+
+    fn ax_click(target: egui::accesskit::NodeId) -> egui::Event {
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target,
+            data: None,
+        })
+    }
+
+    fn mouse_click(pos: egui::Pos2) -> Vec<egui::Event> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+    }
+
+    /// Knopf mit Namen `label` im AccessKit-Baum: Id und Mitte.
+    fn button(out: &egui::FullOutput, label: &str) -> (egui::accesskit::NodeId, egui::Pos2) {
+        let nodes = &out.platform_output.accesskit_update.as_ref().expect("AccessKit an").nodes;
+        let (id, node) = (nodes.iter())
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("kein Knopf „{label}“"));
+        let b = node.bounds().expect("Lage");
+        (*id, pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+    }
+
+    fn tip_view<'a>(title: &'a str, options: &'a [String]) -> TipView<'a> {
+        TipView { index: 7, title, kind: "Frage", text: "", options, answer: None, inactive: None }
+    }
+
+    fn answers(acts: &[Act]) -> Vec<(String, Origin)> {
+        (acts.iter())
+            .filter_map(|a| match a {
+                Act::Answer(_, choice, _, origin) => Some((choice.clone(), origin.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Ids der Antwortknöpfe einer Rückfrage, ermittelt in einem eigenen Kontext (sie hängen nur
+    /// vom Inhalt ab, nicht von Lage oder Vorgeschichte).
+    fn option_ids(title: &str, options: &[String]) -> Vec<egui::accesskit::NodeId> {
+        let mut h = Ax::new();
+        let out = h.frame(0.0, vec![], |ui| tip_block(ui, &tip_view(title, options), false, false, &mut Vec::new()));
+        let labels: Vec<String> = match options.is_empty() {
+            true => vec![tr!("Apply").to_owned(), tr!("Dismiss").to_owned()],
+            false => options.to_vec(),
+        };
+        labels.iter().map(|l| button(&out, l).0).collect()
+    }
+
+    /// P1: AX-Klick auf einen Startvorschlag sendet ihn (mit Herkunft); erscheint im nächsten
+    /// Frame Claudes Rückfrage, beantwortet weder eine wiederholte Aktion noch eine Aktion an ihre
+    /// erste Option sie – erst ein Klick, wenn sie schon eine Weile zu sehen ist.
+    #[test]
+    fn starter_then_question_is_not_answered_without_click() {
+        let starter = "Prüfe den Halt der Stützen von tray.stl";
+        let options = vec!["Ja, kippen".to_owned(), "Nein".to_owned()];
+        let title = "Gekippte Lage suchen?";
+        let tip_ids = option_ids(title, &options);
+
+        let mut h = Ax::new();
+        let mut acts = Vec::new();
+        let mut out = h.frame(0.0, vec![], |ui| starter_chip(ui, starter, true, &mut acts));
+        for _ in 0..4 {
+            out = h.frame(0.1, vec![], |ui| starter_chip(ui, starter, true, &mut acts));
+        }
+        let (chip, _) = button(&out, starter);
+        assert!(!tip_ids.contains(&chip), "Startvorschlag und Antwort haben verschiedene Ids");
+        h.frame(0.1, vec![ax_click(chip)], |ui| starter_chip(ui, starter, true, &mut acts));
+        assert!(matches!(&acts[..], [Act::Send(t, Origin::Accessibility)] if t == starter));
+        acts.clear();
+
+        // nächster Frame: statt des Vorschlags die Rückfrage; dieselbe Aktion noch einmal und eine
+        // an die erste Option
+        let events = vec![ax_click(chip), ax_click(tip_ids[0])];
+        let out = h.frame(0.016, events, |ui| tip_block(ui, &tip_view(title, &options), false, false, &mut acts));
+        assert_eq!(button(&out, "Ja, kippen").0, tip_ids[0]);
+        assert!(acts.is_empty(), "im Erscheinungs-Frame zählt nichts");
+        // auch kurz danach nicht (AX und Maus)
+        h.frame(0.1, vec![ax_click(tip_ids[0])], |ui| tip_block(ui, &tip_view(title, &options), false, false, &mut acts));
+        let (_, pos) = button(&out, "Ja, kippen");
+        h.frame(0.1, mouse_click(pos), |ui| tip_block(ui, &tip_view(title, &options), false, false, &mut acts));
+        assert!(answers(&acts).is_empty(), "noch keine {ARM_DELAY} s zu sehen");
+        // ohne Klick bleibt die Frage offen
+        for _ in 0..20 {
+            h.frame(0.5, vec![], |ui| tip_block(ui, &tip_view(title, &options), false, false, &mut acts));
+        }
+        assert!(acts.is_empty());
+        // ein echter Klick danach zählt, mit Herkunft
+        h.frame(0.1, vec![ax_click(tip_ids[1])], |ui| tip_block(ui, &tip_view(title, &options), false, false, &mut acts));
+        h.frame(0.1, mouse_click(pos), |ui| tip_block(ui, &tip_view(title, &options), false, false, &mut acts));
+        assert_eq!(answers(&acts), [("Nein".to_owned(), Origin::Accessibility), ("Ja, kippen".to_owned(), Origin::Mouse)]);
+    }
+
+    /// P1: Die Vorschau-Karte („Übernehmen“/„Verwerfen“) nimmt im Erscheinungs-Frame und kurz
+    /// danach nichts an, auch nicht, wenn sie während Claudes Arbeit gesperrt war und eben erst
+    /// bedienbar wurde.
+    #[test]
+    fn preview_card_is_not_applied_without_click() {
+        let title = "Lage A übernehmen?";
+        let ids = option_ids(title, &[]);
+        let apply = tr!("Apply");
+        let mut h = Ax::new();
+        let mut acts = Vec::new();
+        let draw = |h: &mut Ax, dt: f64, busy: bool, acts: &mut Vec<Act>| {
+            h.frame(dt, vec![ax_click(ids[0])], |ui| tip_block(ui, &tip_view(title, &[]), busy, false, acts));
+        };
+        draw(&mut h, 0.0, false, &mut acts);
+        assert!(acts.is_empty(), "Erscheinungs-Frame");
+
+        // gesperrt, solange Claude arbeitet; im Frame der Freigabe und kurz danach kein Übernehmen
+        for _ in 0..10 {
+            draw(&mut h, 0.5, true, &mut acts);
+        }
+        draw(&mut h, 0.5, false, &mut acts);
+        draw(&mut h, 0.1, false, &mut acts);
+        assert!(acts.is_empty(), "eben erst bedienbar");
+        draw(&mut h, 0.3, false, &mut acts);
+        assert_eq!(answers(&acts), [(apply.to_owned(), Origin::Accessibility)]);
+    }
+
+    /// P1: Verschwindet ein Knopf und erscheint wieder, beginnt die Frist neu.
+    #[test]
+    fn reappearing_button_is_armed_again() {
+        let options = vec!["A".to_owned()];
+        let ids = option_ids("Frage", &options);
+        let mut h = Ax::new();
+        let mut acts = Vec::new();
+        h.frame(0.0, vec![], |ui| tip_block(ui, &tip_view("Frage", &options), false, false, &mut acts));
+        h.frame(1.0, vec![], |ui| tip_block(ui, &tip_view("Frage", &options), false, false, &mut acts));
+        h.frame(1.0, vec![], |_| {});
+        h.frame(1.0, vec![ax_click(ids[0])], |ui| tip_block(ui, &tip_view("Frage", &options), false, false, &mut acts));
+        assert!(acts.is_empty());
+        h.frame(0.4, vec![ax_click(ids[0])], |ui| tip_block(ui, &tip_view("Frage", &options), false, false, &mut acts));
+        assert_eq!(answers(&acts).len(), 1);
     }
 }

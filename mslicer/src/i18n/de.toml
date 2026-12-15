@@ -537,6 +537,7 @@
 "Disconnected:" = "Getrennt:"
 "Rejected:" = "Abgelehnt:"
 "ORSA is connected to" = "ORSA ist verbunden mit"
+"{client} tried to change the scene – rejected, ORSA is working with {owner}" = "{client} wollte die Szene ändern – abgelehnt, ORSA arbeitet gerade mit {owner}"
 "Taken over by" = "Übernommen von"
 "Scene updated by" = "Szene aktualisiert von"
 "Scene cleared by" = "Szene geleert von"

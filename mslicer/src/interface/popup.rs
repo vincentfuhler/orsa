@@ -114,6 +114,10 @@ impl PopupManager {
         if modal.is_some() {
             drop_blocked_accesskit_actions(ctx);
         }
+        // AccessKit-Baum in Zeichenreihenfolge (Trefferprüfung der Bedienungshilfen)
+        if ctx.plugin_opt::<AccessKitPaintOrder>().is_none() {
+            ctx.add_plugin(AccessKitPaintOrder);
+        }
 
         let mut i = 0;
         let mut close = false;
@@ -180,7 +184,7 @@ fn window_layer(id: Id) -> LayerId {
     LayerId::new(Order::Middle, id)
 }
 
-/// ORSA: Sperrfläche unter dem modalen Dialog `id`: leicht abgedunkelt über dem ganzen Fenster,
+/// ORSA: Sperrfläche unter dem modalen Dialog `id`: abgedunkelt über dem ganzen Fenster,
 /// fängt Zeiger-Eingaben ab (auch Klicks ohne vorherige Zeigerbewegung, wie sie Automationen
 /// schicken – egui nimmt dann die letzte Zeigerlage, oft über einem Element hinter dem Dialog).
 /// Der Dialog liegt als Unterebene direkt darüber; egui beschränkt Fokus und Tab-Reihenfolge auf
@@ -196,15 +200,57 @@ fn modal_backdrop(ctx: &Context, id: Id) {
         .interactable(true)
         .sense(Sense::hover())
         .show(ctx, |ui| {
-            // nur Hover: blockiert die Trefferprüfung darunter, ohne fokussierbar zu sein (kein
-            // namenloser Knoten für Bedienungshilfen)
+            // nur Hover: blockiert die Trefferprüfung darunter, ohne fokussierbar zu sein; für
+            // Bedienungshilfen verborgen (kein Knoten über bzw. um die Dialogknöpfe)
             ui.allocate_rect(rect, Sense::hover());
-            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(40));
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| node.set_hidden());
+            // im dunklen Design deutlich stärker, sonst ist die Abdunklung auf Anthrazit kaum
+            // zu sehen (Fensterschatten gehen dort ebenso unter)
+            let alpha = if ui.visuals().dark_mode { 140 } else { 70 };
+            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(alpha));
         });
     let layer = LayerId::new(Order::Middle, backdrop);
     ctx.move_to_top(layer);
     ctx.set_sublayer(layer, window_layer(id));
     ctx.memory_mut(|m| m.set_modal_layer(window_layer(id)));
+}
+
+/// ORSA (T14a): Ordnet die Kinder der AccessKit-Wurzel nach der Zeichenreihenfolge der Ebenen.
+/// egui hängt sie in der Reihenfolge an, in der sie im Frame entstehen – die Dialoge zeichnen
+/// zuerst, Leisten und Szene danach. Die Trefferprüfung der Bedienungshilfen (macOS: Element an
+/// einer Stelle, dann AXPress) geht die Kinder von hinten durch und landete so auf der Szene bzw.
+/// einer Leiste hinter dem Dialog statt auf dessen Knopf.
+struct AccessKitPaintOrder;
+
+impl egui::Plugin for AccessKitPaintOrder {
+    fn debug_name(&self) -> &'static str {
+        "orsa_accesskit_paint_order"
+    }
+
+    fn on_end_pass(&mut self, ctx: &Context) {
+        sort_accesskit_root(ctx);
+    }
+}
+
+fn sort_accesskit_root(ctx: &Context) {
+    let layers: std::collections::HashMap<u64, LayerId> = ctx.viewport(|v| {
+        (v.this_pass.widgets.layers())
+            .flat_map(|(layer, ws)| ws.iter().map(move |w| (w.id.value(), *layer)))
+            .collect()
+    });
+    let order: std::collections::HashMap<LayerId, i64> =
+        ctx.memory(|m| m.layer_ids().enumerate().map(|(i, l)| (l, i as i64)).collect());
+    let key = |node: &egui::accesskit::NodeId| {
+        (layers.get(&node.0))
+            .map_or((Order::Background, -1), |l| (l.order, order.get(l).copied().unwrap_or(-1)))
+    };
+    ctx.accesskit_node_builder(egui::accesskit_root_id(), |root| {
+        let mut children = root.children().to_vec();
+        if !children.is_sorted_by_key(key) {
+            children.sort_by_key(key); // stabil: gleiche Ebene behält ihre Reihenfolge
+            root.set_children(children);
+        }
+    });
 }
 
 /// ORSA: AccessKit-Aktionen (AXPress usw.) an Elemente unterhalb des modalen Dialogs verwerfen.
@@ -493,6 +539,8 @@ mod tests {
         popups: PopupManager,
         /// Klicks auf den Aufklapper „Details“ einer Karte hinter den Dialogen
         details: u32,
+        /// Klicks auf die Szene (ganze Mittelfläche, ohne Namen – wie die 3D-Ansicht)
+        scene: u32,
     }
 
     /// Antworten eines Testdialogs: welche Knöpfe ausgelöst wurden.
@@ -504,7 +552,7 @@ mod tests {
             let ctx = Context::default();
             ctx.enable_accesskit();
             let parts = Parts { tasks: Some(TaskManager::new()), ..Default::default() };
-            Self { ctx, parts, popups: PopupManager::default(), details: 0 }
+            Self { ctx, parts, popups: PopupManager::default(), details: 0, scene: 0 }
         }
 
         /// Dialog „Cancel | Save“ (Save primär); zählt (Abbrechen, Sichern).
@@ -531,7 +579,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
                 ..Default::default()
             };
-            let Self { ctx, parts, popups, details } = self;
+            let Self { ctx, parts, popups, details, scene } = self;
             ctx.run(raw, |ctx| {
                 let p = &mut *parts;
                 let mut app = PopupApp {
@@ -553,6 +601,10 @@ mod tests {
                     let (_, resp) = ui.allocate_exact_size(vec2(280.0, 30.0), Sense::click());
                     resp.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, true, "Details"));
                     *details += resp.clicked() as u32;
+                });
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let resp = ui.allocate_rect(ui.max_rect(), Sense::click());
+                    *scene += resp.clicked() as u32;
                 });
             })
         }
@@ -763,5 +815,63 @@ mod tests {
         let (details, _) = node_by_label(&out, "Details");
         h.ax_click(details);
         assert_eq!(h.details, 1);
+    }
+
+    /// Trefferprüfung wie bei AccessKit (macOS: Element an einer Stelle): Kinder von hinten,
+    /// verborgene Teilbäume und namenlose Behälter übersprungen.
+    fn hit(out: &egui::FullOutput, p: (f64, f64)) -> Option<accesskit::NodeId> {
+        let update = out.platform_output.accesskit_update.as_ref().expect("AccessKit an");
+        let map: std::collections::HashMap<_, _> = update.nodes.iter().cloned().collect();
+        fn walk(
+            map: &std::collections::HashMap<accesskit::NodeId, accesskit::Node>,
+            id: accesskit::NodeId,
+            p: (f64, f64),
+        ) -> Option<accesskit::NodeId> {
+            let node = &map[&id];
+            if node.is_hidden() {
+                return None;
+            }
+            if let Some(hit) = node.children().iter().rev().find_map(|c| walk(map, *c, p)) {
+                return Some(hit);
+            }
+            let inside = node.bounds().is_some_and(|b| b.x0 <= p.0 && p.0 < b.x1 && b.y0 <= p.1 && p.1 < b.y1);
+            (inside && node.role() != accesskit::Role::GenericContainer).then_some(id)
+        }
+        walk(&map, update.tree.as_ref().unwrap().root, p)
+    }
+
+    fn center(node: &accesskit::Node) -> (f64, f64) {
+        let b = node.bounds().expect("Lage");
+        ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+    }
+
+    /// T14a: Bedienungshilfen finden an der Stelle eines Dialogknopfs den Knopf (nicht die
+    /// Sperrfläche, eine Leiste oder die Szene dahinter); AXPress darauf löst ihn aus, die Szene
+    /// bleibt unberührt. Die Sperrfläche ist im Baum verborgen.
+    #[test]
+    fn dialog_buttons_are_found_by_hit_testing() {
+        let mut h = Harness::new();
+        let log = h.open_dialog("Generate Supports");
+        h.frame(vec![]);
+        let out = h.frame(vec![]);
+        let (cancel, cancel_node) = node_by_label(&out, tr!("Cancel"));
+        let (save, save_node) = node_by_label(&out, tr!("Save"));
+        assert_eq!(hit(&out, center(&cancel_node)), Some(cancel));
+        assert_eq!(hit(&out, center(&save_node)), Some(save));
+        // die Sperrfläche ist für Bedienungshilfen verborgen
+        let backdrop = accesskit::NodeId(Id::new(("orsa_popup_backdrop", h.popups.popups[0].id)).value());
+        let (_, node) = nodes(&out).into_iter().find(|(id, _)| *id == backdrop).expect("Sperrfläche");
+        assert!(node.is_hidden());
+
+        let click = accesskit::ActionRequest { action: accesskit::Action::Click, target: cancel, data: None };
+        h.frame(vec![Event::AccessKitActionRequest(click)]);
+        assert_eq!((log.0.get(), h.scene, h.details), ((1, 0), 0, 0));
+        assert!(h.popups.popups.is_empty());
+
+        // ohne Dialog trifft dieselbe Stelle wieder die Szene
+        let out = h.frame(vec![]);
+        let scene = hit(&out, center(&cancel_node)).expect("Szene");
+        h.ax_click(scene);
+        assert_eq!(h.scene, 1);
     }
 }

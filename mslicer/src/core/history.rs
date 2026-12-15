@@ -43,10 +43,13 @@ pub struct History {
 
     pub max_mesh_size: u32, // in MiB
 
-    /// ORSA: zählt jede Änderung am Projekt über den Verlauf (neuer Schritt, auch ein in den
-    /// vorigen aufgegangener, Rückgängig, Wiederholen) – Claudes Rückfragen merken sich den Stand
-    /// und gelten danach als veraltet.
-    revision: u64,
+    /// ORSA: Inhalts-Stand nach jedem Schritt in `history` bzw. `future` (gleiche Reihenfolge)
+    /// und ohne Schritte (`base_mark`): Rückgängig und Wiederholen führen auf denselben Stand
+    /// zurück (siehe [`Self::state`]).
+    marks: VecDeque<u64>,
+    future_marks: VecDeque<u64>,
+    base_mark: u64,
+    next_mark: u64,
 }
 
 pub struct ActionDescription {
@@ -200,11 +203,34 @@ impl History {
     pub fn clear(&mut self) {
         self.future.clear();
         self.history.clear();
+        self.marks.clear();
+        self.future_marks.clear();
+        self.base_mark = self.fresh_mark();
     }
 
-    /// ORSA: Stand der Änderungen (siehe Feld `revision`).
-    pub fn revision(&self) -> u64 {
-        self.revision
+    /// ORSA: Inhalts-Stand des Projekts: ändert sich mit jeder Änderung über den Verlauf (neuer
+    /// Schritt, auch ein in den vorigen aufgegangener, Rückgängig, Wiederholen), ist aber wieder
+    /// derselbe, wenn derselbe Stand wieder erreicht ist (Rückgängig und danach Wiederholen).
+    /// Claudes Rückfragen merken sich ihn: nach einer Änderung veraltet, nach ⌘Z ⇧⌘Z wieder gültig.
+    pub fn state(&self) -> u64 {
+        self.marks.back().copied().unwrap_or(self.base_mark)
+    }
+
+    fn fresh_mark(&mut self) -> u64 {
+        self.next_mark += 1;
+        self.next_mark
+    }
+
+    /// Eine Änderung außerhalb der Schritte (z. B. Entfernen eines zu großen Modells ohne
+    /// Verlaufseintrag): kein früherer Stand ist mehr erreichbar.
+    fn invalidate_marks(&mut self) {
+        let mut marks = mem::take(&mut self.marks);
+        let mut future = mem::take(&mut self.future_marks);
+        for m in marks.iter_mut().chain(future.iter_mut()) {
+            *m = self.fresh_mark();
+        }
+        self.base_mark = self.fresh_mark();
+        (self.marks, self.future_marks) = (marks, future);
     }
 
     pub fn can_undo(&self) -> bool {
@@ -220,10 +246,14 @@ impl History {
     fn constrain_size(&mut self) {
         while self.history.len() >= MAX_HISTORY {
             self.history.pop_front();
+            if let Some(mark) = self.marks.pop_front() {
+                self.base_mark = mark;
+            }
         }
 
         while self.future.len() >= MAX_HISTORY {
             self.future.pop_front();
+            self.future_marks.pop_front();
         }
     }
 
@@ -232,16 +262,19 @@ impl History {
     }
 
     pub fn track(&mut self, action: Action) {
-        self.revision += 1;
         if let Action::ModelRemoved { model, .. } = &action
             && (model.mesh.memory_size() / B_PER_MIB) as u32 > self.max_mesh_size
         {
+            self.invalidate_marks();
             return;
         }
 
         self.constrain_size();
         self.history.push_back(action);
+        let mark = self.fresh_mark();
+        self.marks.push_back(mark);
         self.future.clear();
+        self.future_marks.clear();
     }
 
     pub fn track_model(&mut self, id: ModelId, action: ModelAction) {
@@ -260,7 +293,12 @@ impl History {
             && merge_until.is_some_and(|t| Instant::now() < t)
         {
             *merge_until = None;
-            self.revision += 1;
+                // der Schritt hat jetzt einen anderen Inhalt
+            let mark = self.fresh_mark();
+            match self.marks.back_mut() {
+                Some(m) => *m = mark,
+                None => self.base_mark = mark,
+            }
             return;
         }
         let merge_until = mergeable.then(|| Instant::now() + MERGE_WINDOW);
@@ -270,10 +308,11 @@ impl History {
     /// Rückgängig am Projekt (ohne übrige App); `true`, wenn ein Schritt zurückgenommen wurde.
     pub fn undo_in(&mut self, project: &mut Project) -> bool {
         let Some(action) = self.history.pop_back() else { return false };
-        self.revision += 1;
+        let mark = self.marks.pop_back().unwrap_or_else(|| self.fresh_mark());
         if let Some(redo) = action.undo(project) {
             self.constrain_size();
             self.future.push_back(redo);
+            self.future_marks.push_back(mark);
         }
         true
     }
@@ -281,10 +320,11 @@ impl History {
     /// Wiederholen am Projekt (ohne übrige App).
     pub fn redo_in(&mut self, project: &mut Project) -> bool {
         let Some(action) = self.future.pop_back() else { return false };
-        self.revision += 1;
+        let mark = self.future_marks.pop_back().unwrap_or_else(|| self.fresh_mark());
         if let Some(redo) = action.undo(project) {
             self.constrain_size();
             self.history.push_back(redo);
+            self.marks.push_back(mark);
         }
         true
     }
@@ -574,20 +614,31 @@ impl From<SliceConfigAction> for Action {
 mod tests {
     use super::*;
 
-    /// ORSA: jeder Schritt, Rückgängig und Wiederholen ändert den Stand (Rückfragen des
-    /// Assistenten veralten damit).
+    /// ORSA (T17): Der Inhalts-Stand ist nach Rückgängig und Wiederholen derselbe wie vorher;
+    /// eine neue Änderung ergibt einen neuen Stand, auch nach Rückgängig.
     #[test]
-    fn revision_counts_every_change() {
+    fn state_returns_after_undo_and_redo() {
         let mut project = Project::default();
         let mut history = History::default();
-        assert_eq!(history.revision(), 0);
+        let empty = history.state();
         history.track(SliceConfigAction::Supersample(Supersample::default()).into());
-        assert_eq!(history.revision(), 1);
+        let one = history.state();
+        history.track(SliceConfigAction::Supersample(Supersample::default()).into());
+        let two = history.state();
+        assert!(empty != one && one != two && empty != two);
         assert!(history.undo_in(&mut project));
-        assert_eq!(history.revision(), 2);
+        assert_eq!(history.state(), one);
+        assert!(history.undo_in(&mut project));
+        assert_eq!(history.state(), empty);
         assert!(history.redo_in(&mut project));
-        assert_eq!(history.revision(), 3);
+        assert!(history.redo_in(&mut project));
+        assert_eq!(history.state(), two, "⌘Z ⌘Z ⇧⌘Z ⇧⌘Z = Stand der Frage");
         assert!(!history.redo_in(&mut project), "nichts zu wiederholen");
-        assert_eq!(history.revision(), 3);
+        assert_eq!(history.state(), two);
+        assert!(history.undo_in(&mut project));
+        history.track(SliceConfigAction::Supersample(Supersample::default()).into());
+        assert!(![empty, one, two].contains(&history.state()), "neue Änderung, neuer Stand");
+        history.clear();
+        assert!(![empty, one, two].contains(&history.state()));
     }
 }

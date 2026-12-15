@@ -110,6 +110,7 @@ use slicer::geometry::{bounds::Bounds3D, mesh::Mesh};
 use tracing::{info, warn};
 
 use super::live_query::{self, Query, Reply, TipAction};
+use crate::interface::chat::Origin;
 use crate::{
     core::{
         App,
@@ -412,6 +413,11 @@ enum Message {
     },
     /// Protokolleintrag (Statuszeile eines Clients oder Ereignis des Live-Kanals)
     Status(String, LogLevel),
+    /// Technisches Ereignis des Kanals (Verbunden/Getrennt, abgelehntes hello): nur Protokoll
+    /// und Log, nicht im Chat (T20)
+    Log(String, LogLevel),
+    /// Hinweis für den Chat (und das Protokoll), z. B. ein fremder Client wollte schreiben
+    Notice(String, LogLevel),
     Sliced { path: PathBuf, from: String },
     Clear { from: String },
     Card(String, Card),
@@ -833,7 +839,7 @@ fn now() -> String {
 fn serve(stream: TcpStream, tx: &Sender<Message>, clients: &Mutex<Clients>, id: u64) -> Result<()> {
     let mut writer = stream.try_clone()?;
     let reader = BufReader::new(stream);
-    let mut conn = Conn { id, announced: false, rejected: false };
+    let mut conn = Conn::new(id);
     let result = (|| -> Result<()> {
         for line in reader.lines() {
             let line = line?;
@@ -852,7 +858,7 @@ fn serve(stream: TcpStream, tx: &Sender<Message>, clients: &Mutex<Clients>, id: 
     })();
     if conn.announced {
         let name = lock(clients).name(id).map(str::to_owned).unwrap_or_else(unknown_client);
-        let _ = tx.send(Message::Status(format!("{} {name}", tr!("Disconnected:")), LogLevel::Info));
+        let _ = tx.send(Message::Log(format!("{} {name}", tr!("Disconnected:")), LogLevel::Info));
     }
     result
 }
@@ -864,6 +870,14 @@ struct Conn {
     announced: bool,
     /// Ablehnung schon protokolliert (nur einmal je Verbindung)
     rejected: bool,
+    /// Hinweis im Chat schon gezeigt (ein fremder Client wollte schreiben; einmal je Verbindung)
+    notified: bool,
+}
+
+impl Conn {
+    fn new(id: u64) -> Self {
+        Self { id, announced: false, rejected: false, notified: false }
+    }
 }
 
 /// Bearbeitet eine Zeile; `Some(json)` ist die Nutzlast einer Anfrage (`ok <json>`).
@@ -878,7 +892,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
             }
             _ => unknown_client(),
         };
-        let _ = tx.send(Message::Status(format!("{} {name}", tr!("Connected:")), LogLevel::Ok));
+        let _ = tx.send(Message::Log(format!("{} {name}", tr!("Connected:")), LogLevel::Ok));
     }
     let cmd = cmd?;
     // ORSA: Datei öffnen (zweiter Start) braucht weder Schreibrecht noch den Assistenten
@@ -912,10 +926,18 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
     if let Some(Err(owner)) = check {
         if !conn.rejected {
             conn.rejected = true;
-            let _ = tx.send(Message::Status(
+            let _ = tx.send(Message::Log(
                 format!("{} {from} – {} {owner}", tr!("Rejected:"), tr!("ORSA is connected to")),
                 LogLevel::Warn,
             ));
+        }
+        // T20: im Chat nur, wenn ein fremder Client wirklich schreiben wollte (nicht beim hello)
+        if !matches!(cmd, Command::Hello { .. }) && !conn.notified {
+            conn.notified = true;
+            let text = tr!("{client} tried to change the scene – rejected, ORSA is working with {owner}")
+                .replace("{client}", &from)
+                .replace("{owner}", &owner);
+            let _ = tx.send(Message::Notice(text, LogLevel::Warn));
         }
         anyhow::bail!("{BUSY_PREFIX}{owner}");
     }
@@ -941,6 +963,12 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         Command::DiscardPreview => Some(Query::DiscardPreview),
         _ => None,
     };
+    // Klick-Protokoll (P1): Entscheidungen über die Vorschau per Werkzeug mit Herkunft
+    match query {
+        Some(Query::ApplyPreview) => info!("Lage-Vorschau übernehmen über {}", Origin::Tool(from.clone())),
+        Some(Query::DiscardPreview) => info!("Lage-Vorschau verwerfen über {}", Origin::Tool(from.clone())),
+        _ => {}
+    }
     if let Some(query) = query {
         return ask_ui(tx, query).map(Some);
     }
@@ -1063,6 +1091,15 @@ pub fn process(app: &mut App, _ctx: &Context) {
 
     for msg in messages {
         match msg {
+            Message::Log(text, level) => {
+                info!("Live-Kanal: {text}");
+                app.live.as_mut().unwrap().push_log_level(text, level);
+            }
+            Message::Notice(text, level) => {
+                info!("Live-Kanal: {text}");
+                app.assistant_chat.push_system(text.clone());
+                app.live.as_mut().unwrap().push_log_level(text, level);
+            }
             Message::Status(text, level) => {
                 // Meldungen des eigenen Chat-Prozesses (Verbinden, Zwischenstände,
                 // Fehlversuche) stehen im Werkzeugschritt und im Live-Protokoll, nicht als
@@ -1151,18 +1188,10 @@ fn is_chat(client: &str) -> bool {
     client.starts_with(CHAT_CLIENT_PREFIX)
 }
 
-/// Statuszeile, die vom eigenen Chat-Prozess stammt bzw. nur ihn betrifft: „Verbunden:/Getrennt:
-/// mslicer-chat“, „mslicer-chat: …“ (als Nicht-Besitzer) oder ungekennzeichnet, solange der Chat
-/// Besitzer ist. Ablehnungen fremder Sitzungen („will übernehmen“) zählen nicht dazu.
+/// Statuszeile, die vom eigenen Chat-Prozess stammt bzw. nur ihn betrifft: „mslicer-chat: …“
+/// (als Nicht-Besitzer) oder ungekennzeichnet, solange der Chat Besitzer ist. (Verbunden,
+/// Getrennt und Ablehnungen kommen als [`Message::Log`] bzw. [`Message::Notice`].)
 fn from_own_chat(clients: &Mutex<Clients>, text: &str) -> bool {
-    for event in [tr!("Connected:"), tr!("Disconnected:")] {
-        if let Some(name) = text.strip_prefix(event) {
-            return is_chat(name.trim_start());
-        }
-    }
-    if text.starts_with(tr!("Rejected:")) {
-        return false;
-    }
     if is_chat(text) {
         return true;
     }
@@ -1988,8 +2017,8 @@ mod tests {
     fn handle_rejects_second_client() {
         let clients = Mutex::new(Clients::default());
         let (tx, rx) = mpsc::channel();
-        let mut a = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
-        let mut b = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
+        let mut a = Conn::new(lock(&clients).connect());
+        let mut b = Conn::new(lock(&clients).connect());
         handle(r#"{"cmd":"hello","client":"A","pid":1}"#, &tx, &clients, &mut a).unwrap();
         let err = handle(r#"{"cmd":"hello","client":"B","pid":2}"#, &tx, &clients, &mut b).unwrap_err();
         assert_eq!(err.to_string(), format!("{BUSY_PREFIX}A"));
@@ -1997,21 +2026,63 @@ mod tests {
         assert!(handle(card, &tx, &clients, &mut b).is_err());
         handle(r#"{"cmd":"status","text":"hallo"}"#, &tx, &clients, &mut b).unwrap();
         // ältere Clients ohne hello heißen „unbekannt“
-        let mut c = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
+        let mut c = Conn::new(lock(&clients).connect());
         assert!(handle(r#"{"cmd":"clear"}"#, &tx, &clients, &mut c).is_err());
         // (Sprache kann ein paralleler i18n-Test umschalten)
         assert!(matches!(lock(&clients).name(c.id), Some("unknown" | "unbekannt")));
 
-        let logs: Vec<String> = rx
-            .try_iter()
-            .filter_map(|m| match m {
-                Message::Status(t, _) => Some(t),
-                _ => None,
-            })
-            .collect();
-        assert!(logs.iter().any(|t| t.ends_with(": hallo") && t.starts_with('B')), "{logs:?}");
-        // Ablehnung nur einmal je Verbindung protokolliert
+        let (mut status, mut logs, mut notices) = (Vec::new(), Vec::new(), Vec::new());
+        for m in rx.try_iter() {
+            match m {
+                Message::Status(t, _) => status.push(t),
+                Message::Log(t, _) => logs.push(t),
+                Message::Notice(t, _) => notices.push(t),
+                _ => {}
+            }
+        }
+        assert!(status.iter().any(|t| t.ends_with(": hallo") && t.starts_with('B')), "{status:?}");
+        // Ablehnung nur einmal je Verbindung protokolliert – nur im Protokoll
         assert_eq!(logs.iter().filter(|t| t.contains(" B ")).count(), 1, "{logs:?}");
+        assert!(!status.iter().any(|t| t.contains(" B ")), "{status:?}");
+        // im Chat nur der Hinweis, dass B schreiben wollte (einmal), bzw. der Client ohne hello
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].starts_with("B "), "{notices:?}");
+    }
+
+    /// T20: Verbinden, Trennen und abgelehnte hellos stehen nur im Protokoll; rein lesende
+    /// Clients erzeugen nichts im Chat, ein fremder Schreibversuch einen Hinweis (einmal).
+    #[test]
+    fn read_only_clients_stay_out_of_the_chat() {
+        let clients = Mutex::new(Clients::default());
+        let (tx, rx) = mpsc::channel();
+        let ui = thread::spawn(move || {
+            let mut chat = Vec::new();
+            for msg in rx {
+                match msg {
+                    Message::Query(_, reply) => reply.send(Ok(Reply::Json(serde_json::json!({})))).unwrap(),
+                    // was der Chat zeigen würde
+                    Message::Status(t, _) | Message::Notice(t, _) => chat.push(t),
+                    _ => {}
+                }
+            }
+            chat
+        });
+        let mut owner = Conn::new(lock(&clients).connect());
+        handle(r#"{"cmd":"hello","client":"orsa-chat"}"#, &tx, &clients, &mut owner).unwrap();
+        let mut diag = Conn::new(lock(&clients).connect());
+        assert!(handle(r#"{"cmd":"hello","client":"diag-readonly"}"#, &tx, &clients, &mut diag).is_err());
+        handle(r#"{"cmd":"list_models"}"#, &tx, &clients, &mut diag).unwrap();
+        handle(r#"{"cmd":"supports"}"#, &tx, &clients, &mut diag).unwrap();
+        let mut writer = Conn::new(lock(&clients).connect());
+        assert!(handle(r#"{"cmd":"hello","client":"other"}"#, &tx, &clients, &mut writer).is_err());
+        let clear = r#"{"cmd":"clear"}"#;
+        assert!(handle(clear, &tx, &clients, &mut writer).is_err());
+        assert!(handle(clear, &tx, &clients, &mut writer).is_err());
+        drop(tx);
+        let chat = ui.join().unwrap();
+        assert_eq!(chat.len(), 1, "{chat:?}");
+        assert!(chat[0].starts_with("other ") && chat[0].contains("orsa-chat"), "{chat:?}");
+        assert!(!chat.iter().any(|t| t.contains("diag-readonly")), "{chat:?}");
     }
 
     /// Anfragen: die UI antwortet über den Kanal, der Client bekommt `ok <json>`; lesen darf
@@ -2020,8 +2091,8 @@ mod tests {
     fn queries_and_tip_actions() {
         let clients = Mutex::new(Clients::default());
         let (tx, rx) = mpsc::channel();
-        let mut a = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
-        let mut b = Conn { id: lock(&clients).connect(), announced: false, rejected: false };
+        let mut a = Conn::new(lock(&clients).connect());
+        let mut b = Conn::new(lock(&clients).connect());
         handle(r#"{"cmd":"hello","client":"A"}"#, &tx, &clients, &mut a).unwrap();
         // „UI“: beantwortet Anfragen wie live_query::answer
         let ui = thread::spawn(move || {
