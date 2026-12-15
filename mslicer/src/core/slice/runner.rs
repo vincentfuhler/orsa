@@ -17,7 +17,6 @@ use crate::{
         popup::{Popup, PopupIcon},
     },
     render::camera::Camera,
-    util::misc::invert_color,
 };
 use common::{progress::CombinedProgress, slice::SliceMode, units::Milimeter};
 use slicer::{
@@ -34,7 +33,7 @@ impl App {
                 (
                     (
                         x.supports.mesh().as_ref().map(|x| x.0.clone()),
-                        x.supports.preview(device, invert_color(x.color)),
+                        x.supports.preview(device, crate::render::workspace::model::SUPPORT_COLOR),
                     ),
                     x.clone(),
                 )

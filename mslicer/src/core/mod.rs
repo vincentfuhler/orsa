@@ -165,7 +165,13 @@ impl eframe::App for App {
         self.set_title(ctx);
         save_before_close(self, ctx);
 
+        // ORSA: beim Belegen eines Kürzels gehört die Taste dem Kürzel, sonst getippter Text dem
+        // Chat (vor allen Kürzeln: Buchstaben ändern nie das Projekt)
+        let capturing = self.config.keybinds.is_editing();
         self.config.keybinds.update(ctx);
+        if !capturing {
+            interface::chat::redirect_typing(self, ctx);
+        }
         self.fps.update();
         self.history
             .set_max_mesh_size(self.config.ui.history_max_mesh_size);

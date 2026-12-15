@@ -29,6 +29,11 @@ use crate::{
     },
 };
 
+/// mslicer-ai: feste, neutrale Farbe der Stützen (sRGB, Grau-Grün) – unabhängig von Modellfarbe
+/// und Auswahl, auf hellem wie dunklem Hintergrund gut sichtbar und nie Rot/Orange (Rot steht
+/// für Inseln, Orange für Überhänge). Ausgewählte Stützen färbt der Shader blau.
+pub const SUPPORT_COLOR: SRgb<f32> = SRgb { r: 0.56, g: 0.64, b: 0.58 };
+
 mod bindings;
 mod pass;
 pub mod pick;
@@ -260,5 +265,22 @@ impl Deref for MultiStage {
 
     fn deref(&self) -> &Self::Target {
         &self.textures
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SUPPORT_COLOR;
+
+    /// Stützen neutral: kaum gesättigt, kein Rot-/Orangestich (Grün ≥ Rot), mittlere Helligkeit
+    /// (sichtbar auf hellem und dunklem Hintergrund).
+    #[test]
+    fn support_color_is_neutral() {
+        let rgb = [SUPPORT_COLOR.r, SUPPORT_COLOR.g, SUPPORT_COLOR.b];
+        let [r, g, b] = rgb;
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        assert!(max - min < 0.15, "zu bunt: {rgb:?}");
+        assert!(g >= r, "Rotstich: {rgb:?}");
+        assert!((0.4..=0.75).contains(&max), "Helligkeit: {rgb:?}");
     }
 }

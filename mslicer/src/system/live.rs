@@ -113,7 +113,7 @@ use super::live_query::{self, Query, Reply, TipAction};
 use crate::{
     core::{
         App,
-        history::ModelAction,
+        history::{ModelState, StateChange},
         project::model::{Model, ModelId},
     },
     task::{LoadSliced, MeshAnalysis},
@@ -270,6 +270,9 @@ pub struct CardBlock {
     /// `[Bezeichnung, Wert]` oder `[Bezeichnung, Wert, "warn" | "ok"]`.
     #[serde(default)]
     pub rows: Vec<Vec<String>>,
+    /// Block anfangs eingeklappt (z. B. Details)
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 /// Vorschlag bzw. Rückfrage des Assistenten (im Chat-Verlauf mit Antwortknöpfen).
@@ -740,6 +743,12 @@ impl Live {
         self.cards.get(tab).filter(|c| shown && !c.blocks.is_empty())
     }
 
+    /// Verwirft die Karte eines Reiters, etwa wenn ⌘Z den Stand ändert, auf den sie sich bezog.
+    /// Dann zeigt ORSA wieder die eigene Karte zum aktuellen Stand.
+    pub fn forget_card(&mut self, tab: &str) {
+        self.cards.remove(tab);
+    }
+
     /// Angaben des Assistenten zu einem Live-Objekt (`None` für eigene Modelle des Nutzers).
     pub fn model_info(&self, id: ModelId) -> Option<LiveModelInfo> {
         if self.linked == Some(id) {
@@ -1085,7 +1094,7 @@ pub fn process(app: &mut App, _ctx: &Context) {
             Message::Clear { from } => {
                 remember_current(app.live.as_mut().unwrap());
                 app.live.as_mut().unwrap().cards.clear();
-                remove_live_models(app);
+                tracked(app, &[], |app| remove_live_models(app, false));
                 let text = format!("{} {from}", tr!("Scene cleared by"));
                 app.assistant_chat.push_system(match is_chat(&from) {
                     true => tr!("Scene cleared").to_owned(),
@@ -1117,7 +1126,8 @@ pub fn process(app: &mut App, _ctx: &Context) {
                 let count = models.iter().filter(|o| o.role != LiveRole::Marker).count();
                 let scene = SceneData { title, platform, models, rotation_deg, supports, preview, support_set };
                 remember_current(app.live.as_mut().unwrap());
-                apply_scene(app, scene);
+                let ids = replaced_ids(&scene);
+                tracked(app, &ids, |app| apply_scene(app, scene));
                 let text = match preview {
                     true => format!("{} {from}", tr!("Placement preview by")),
                     false => format!("{} {from} ({})", tr!("Scene updated by"), crate::i18n::count(count, tr!("object"), tr!("objects"))),
@@ -1185,23 +1195,24 @@ pub fn restore_previous_scene(app: &mut App) {
     let current_cards = std::mem::replace(&mut live.cards, cards);
     live.memory.previous = Some((current, current_cards));
     let was_linked = live.linked;
-    match scene {
-        Some(scene) => apply_scene(app, scene),
-        None => {
-            remove_live_models(app);
+    let ids: Vec<ModelId> = was_linked.into_iter().chain(scene.as_ref().map(replaced_ids).unwrap_or_default()).collect();
+    tracked(app, &ids, |app| {
+        match scene {
+            Some(scene) => apply_scene(app, scene),
+            None => remove_live_models(app, false),
         }
-    }
-    if let Some(id) = was_linked
-        && app.live.as_ref().unwrap().linked != Some(id)
-    {
-        restore_export_placement(app, id);
-    }
+        if let Some(id) = was_linked
+            && app.live.as_ref().unwrap().linked != Some(id)
+        {
+            restore_export_placement(app, id);
+        }
+    });
     let text = tr!("Previous scene restored");
     app.assistant_chat.push_system(text);
     app.live.as_mut().unwrap().push_log(text);
 }
 
-/// Setzt ein eigenes Modell auf seine Lage beim Export zurück (mit Verlaufseintrag).
+/// Setzt ein eigenes Modell auf seine Lage beim Export zurück (Verlaufseintrag über [`tracked`]).
 fn restore_export_placement(app: &mut App, id: ModelId) {
     let live = app.live.as_mut().unwrap();
     let Some(base) = live.exports.get(&id).copied() else {
@@ -1218,7 +1229,36 @@ fn restore_export_placement(app: &mut App, id: ModelId) {
     }
     model.set_rotation(&platform, base.rotation);
     model.set_position(&platform, base.position);
-    app.history.track_model(id, ModelAction::Transform(old.0, old.1));
+}
+
+/// Originale, die eine Szene ersetzt (`replaces`).
+fn replaced_ids(scene: &SceneData) -> Vec<ModelId> {
+    scene.models.iter().filter_map(|o| o.replaces.map(ModelId::from_raw)).collect()
+}
+
+/// ORSA: Änderungen des Assistenten an eigenen Modellen (Lage, übernommene Stützen) während `f`
+/// werden EIN Verlaufsschritt je Modell – bzw. gehen im offenen Schritt „Übernehmen“ auf (siehe
+/// `History::track_state`). Beobachtet werden `ids`, das verknüpfte Modell und das mit
+/// übernommenen Stützen; Auswahl, Farben und Live-Objekte erzeugen keinen Schritt.
+fn tracked<R>(app: &mut App, ids: &[ModelId], f: impl FnOnce(&mut App) -> R) -> R {
+    let live = app.live.as_ref();
+    let mut watch: Vec<ModelId> = Vec::new();
+    let extra = [live.and_then(|l| l.adopted.map(|(id, _)| id)), live.and_then(|l| l.linked)];
+    for id in ids.iter().copied().chain(extra.into_iter().flatten()) {
+        if !watch.contains(&id) {
+            watch.push(id);
+        }
+    }
+    let before: Vec<(ModelId, ModelState)> = (watch.into_iter())
+        .filter_map(|id| Some((id, ModelState::of(app.project.models.iter().find(|m| m.id == id)?))))
+        .collect();
+    let out = f(app);
+    for (id, state) in before {
+        if app.project.models.iter().any(|m| m.id == id && ModelState::of(m) != state) {
+            app.history.track_state(id, StateChange::Assistant, state, false);
+        }
+    }
+    out
 }
 
 /// Ergebnis von [`place_linked`].
@@ -1311,7 +1351,8 @@ fn apply_scene(app: &mut App, scene: SceneData) {
     // Hülle einer offenen Lage-Vorschau: Lagewechsel (auch zurück zur Lage des Originals) passt
     // die Kamera an die neue Vorschau-Lage an
     let before_preview = app.live.as_ref().unwrap().preview.as_ref().map(|p| bounds_key(&p.bounds));
-    remove_live_models(app);
+    // Vorschau: das Original bleibt unverändert – auch seine (übernommenen) Stützen
+    remove_live_models(app, preview);
     let platform_size = app.project.slice_config.platform_size;
 
     // eigenes Modell an Stelle einer Kopie?
@@ -1341,9 +1382,9 @@ fn apply_scene(app: &mut App, scene: SceneData) {
             }
             continue;
         }
+        // Verlaufseintrag: `tracked` um `apply_scene`
         if let Some(result) = place_linked(model, base, &obj.mesh, rotation_deg, has_supports, placed, &platform_size) {
-            if let Some((pos, rot)) = result.before {
-                app.history.track_model(id, ModelAction::Transform(pos, rot));
+            if result.before.is_some() {
                 app.live.as_mut().unwrap().placed.insert(id);
             }
             linked = Some((id, result));
@@ -1450,8 +1491,9 @@ pub(crate) fn bounds_key(b: &Bounds3D) -> [i64; 6] {
 }
 
 /// Entfernt die Live-Objekte des Assistenten; ein verknüpftes eigenes Modell bleibt (in seiner
-/// Lage – zurück mit ⌘Z bzw. „Vorige Szene“).
-fn remove_live_models(app: &mut App) {
+/// Lage – zurück mit ⌘Z bzw. „Vorige Szene“). `keep_adopted`: übernommene Stützen bleiben am
+/// Original (neue Szene ist nur eine Lage-Vorschau).
+fn remove_live_models(app: &mut App, keep_adopted: bool) {
     let live = app.live.as_mut().unwrap();
     let ids = std::mem::take(&mut live.models);
     live.roles.clear();
@@ -1460,7 +1502,7 @@ fn remove_live_models(app: &mut App) {
     live.supports = None;
     live.markers.clear();
     live.preview = None;
-    let adopted = live.adopted.take();
+    let adopted = if keep_adopted { None } else { live.adopted.take() };
     app.project.models.retain(|m| !ids.contains(&m.id));
     // übernommene Stützen gehören zur Szene, solange der Nutzer sie nicht geändert hat
     if let Some((id, rev)) = adopted
@@ -1488,14 +1530,23 @@ fn parse_support_set(v: serde_json::Value) -> Option<supportgen::SupportSet> {
 /// Schickt der Assistent genau die Stützen zurück, die das Modell schon hat (z. B. eben über
 /// `supports` aus dem Menüband geholt), bleibt der Stand unverändert und gehört weiter dem
 /// Nutzer (kein `adopted`: eine spätere Szene ohne Stützen entfernt sie nicht).
-fn adopt_supports(app: &mut App, id: ModelId, mut set: supportgen::SupportSet) -> bool {
+fn adopt_supports(app: &mut App, id: ModelId, set: supportgen::SupportSet) -> bool {
     let Some(model) = app.project.model(id) else { return false };
+    if let Some(rev) = adopt_into(model, set) {
+        app.live.as_mut().unwrap().adopted = Some((id, rev));
+    }
+    true
+}
+
+/// Setzt `set` (Rahmen von `export_model`) als Stützen an `model`; `None`, wenn es genau die
+/// vorhandenen sind (unverändert), sonst `rev` des neuen Stands.
+fn adopt_into(model: &mut Model, mut set: supportgen::SupportSet) -> Option<u64> {
     let b = &model.bounds;
     let corner = Vector3::new((b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5, b.min.z);
     if let (Some(cur), Some((frame, dz))) = (model.supports.active(), model.supports.active_frame())
         && same_supports(&live_query::in_export_frame(cur, &frame, dz, model.mesh.position(), corner), &set)
     {
-        return true;
+        return None;
     }
     let frame = crate::core::project::supports::Frame {
         rotation: model.mesh.rotation().into(),
@@ -1506,8 +1557,7 @@ fn adopt_supports(app: &mut App, id: ModelId, mut set: supportgen::SupportSet) -
     let rev = set.rev;
     model.supports.replace(set, frame, &model.mesh);
     model.supports.report = None;
-    app.live.as_mut().unwrap().adopted = Some((id, rev));
-    true
+    Some(rev)
 }
 
 /// Gleiche Stützen (Rotation und `rev` zählen nicht: die Engine führt ihre eigene Drehung).
@@ -1535,10 +1585,7 @@ pub fn apply_preview(app: &mut App) -> Result<serde_json::Value, String> {
     if let Some(model) = app.project.models.iter_mut().find(|m| m.id == preview.model) {
         name = model.name.clone();
         if let Some((position, rotation)) = preview.placement {
-            let old = (model.mesh.position(), model.mesh.rotation());
-            model.set_rotation(&platform, rotation);
-            model.set_position(&platform, position);
-            app.history.track_model(preview.model, ModelAction::Transform(old.0, old.1));
+            apply_placement(model, &mut app.history, (position, rotation), &platform);
             live.placed.insert(preview.model);
         }
     } else if preview.placement.is_some() {
@@ -1564,6 +1611,21 @@ pub fn apply_preview(app: &mut App) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({"applied": true, "rotation_deg": rotation, "model": name}))
 }
 
+/// Dreht das Original in die übernommene Lage: EIN Verlaufsschritt mit Lage und Stützen vorher.
+/// Die Stützen, die der Assistent danach für die neue Lage schickt, gehen im selben Schritt auf
+/// (ein ⌘Z stellt Lage und Stützen von vor dem Übernehmen her).
+fn apply_placement(
+    model: &mut Model,
+    history: &mut crate::core::history::History,
+    (position, rotation): (Vector3<f32>, Vector3<f32>),
+    platform: &Vector3<Milimeters>,
+) {
+    let before = ModelState::of(model);
+    model.set_rotation(platform, rotation);
+    model.set_position(platform, position);
+    history.track_state(model.id, StateChange::ApplyPlacement, before, true);
+}
+
 /// „Verwerfen“: Vorschau schließen und die Szene davor wiederherstellen (Original unverändert).
 pub fn discard_preview(app: &mut App) -> Result<serde_json::Value, String> {
     let live = app.live.as_mut().ok_or_else(|| tr!("Live link is not running").to_owned())?;
@@ -1575,12 +1637,13 @@ pub fn discard_preview(app: &mut App) -> Result<serde_json::Value, String> {
     match live.memory.previous.take() {
         Some((scene, cards)) => {
             live.cards = cards;
-            match scene {
+            let ids = scene.as_ref().map(replaced_ids).unwrap_or_default();
+            tracked(app, &ids, |app| match scene {
                 Some(scene) => apply_scene(app, scene),
-                None => remove_live_models(app),
-            }
+                None => remove_live_models(app, false),
+            });
         }
-        None => remove_live_models(app),
+        None => tracked(app, &[], |app| remove_live_models(app, false)),
     }
     app.state.pending_view_all = true;
     let text = tr!("Placement preview discarded");
@@ -1642,6 +1705,87 @@ fn marker_points(mesh: &Mesh) -> Vec<Vector3<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Projekt mit einem Modell (Haken mit Insel), flach, Stützen wie vom Assistenten übernommen.
+    fn flat_with_supports() -> (crate::core::project::Project, ModelId) {
+        use crate::core::project::{Project, supports::EngineInput};
+        let mut project = Project::default();
+        project.slice_config.platform_size = Vector3::repeat(Milimeters::new(500.0));
+        let platform = project.slice_config.platform_size;
+        let tm = testmodels::island_hook();
+        let mut model = Model::from_mesh(Mesh::new(tm.vertices.clone(), tm.faces.clone()));
+        model.set_position(&platform, Vector3::new(20.0, -5.0, 3.0));
+        let input = EngineInput::new(&model.mesh, &[], None);
+        let (set, _) = supportgen::generate(&input.mesh, [0.0; 3], &Default::default(), &Default::default());
+        assert!(adopt_into(&mut model, set).is_some());
+        let id = model.id;
+        project.models.push(model);
+        (project, id)
+    }
+
+    /// T3: „Übernehmen“ einer gekippten Lage, danach schickt der Assistent Stützen für die neue
+    /// Lage – EIN ⌘Z stellt Lage und alle Stützen von vorher her, ⌘⇧Z/⌘Y wieder die neue.
+    #[test]
+    fn apply_preview_then_supports_is_one_undo_step() {
+        use crate::core::{history::History, project::supports::EngineInput};
+        let (mut project, id) = flat_with_supports();
+        let platform = project.slice_config.platform_size;
+        let mut history = History::default();
+        let model = project.model(id).unwrap();
+        let (count0, pos0, rot0) = (model.supports.count(), model.mesh.position(), model.mesh.rotation());
+        assert!(count0 > 0);
+
+        // Übernehmen: gekippt, alte Stützen passen nicht mehr (ausgeblendet)
+        let rot1 = Vector3::new(0.5, 0.2, 0.0);
+        apply_placement(model, &mut history, (pos0 + Vector3::new(0.0, 0.0, 4.0), rot1), &platform);
+        assert_eq!(model.supports.count(), 0);
+
+        // Szene des Assistenten mit Stützen für die neue Lage (wie `tracked` um `apply_scene`)
+        let before = ModelState::of(model);
+        let input = EngineInput::new(&model.mesh, &[], None);
+        let (set, _) = supportgen::generate(&input.mesh, [0.0; 3], &Default::default(), &Default::default());
+        assert!(adopt_into(model, set).is_some());
+        assert!(ModelState::of(model) != before);
+        history.track_state(id, StateChange::Assistant, before, false);
+        let (count1, pos1) = (model.supports.count(), model.mesh.position());
+        assert!(count1 > 0 && count1 != count0);
+        assert_eq!(history.history.len(), 1, "Übernehmen + Stützen = ein Schritt");
+
+        // ⌘Z: flach mit allen Stützen wie vorher, Risikokarte wird neu berechnet
+        assert!(history.undo_in(&mut project));
+        let model = project.model(id).unwrap();
+        assert_eq!(model.supports.count(), count0);
+        assert_eq!((model.mesh.position(), model.mesh.rotation()), (pos0, rot0));
+        assert!(model.supports.risks().is_none());
+        assert!(model.supports.start_risks().is_some(), "Risikokarte neu rechnen");
+        assert!(history.history.is_empty());
+
+        // Wiederholen: gekippt mit den Stützen des Assistenten
+        assert!(history.redo_in(&mut project));
+        let model = project.model(id).unwrap();
+        assert_eq!(model.supports.count(), count1);
+        assert_eq!((model.mesh.position(), model.mesh.rotation()), (pos1, rot1));
+
+        // ein späterer Schritt des Assistenten (Fenster geschlossen) ist ein eigener Schritt
+        let before = ModelState::of(model);
+        model.supports.clear();
+        history.track_state(id, StateChange::Assistant, before, false);
+        assert_eq!(history.history.len(), 2);
+    }
+
+    /// Eine Lage-Vorschau lässt übernommene Stützen am Original stehen; ein erneut gesendeter
+    /// gleicher Satz ist keine Änderung (kein Verlaufsschritt).
+    #[test]
+    fn same_supports_again_is_no_change() {
+        use crate::core::project::supports::EngineInput;
+        let (mut project, id) = flat_with_supports();
+        let model = project.model(id).unwrap();
+        let before = ModelState::of(model);
+        let input = EngineInput::new(&model.mesh, &[], None);
+        let (set, _) = supportgen::generate(&input.mesh, [0.0; 3], &Default::default(), &Default::default());
+        assert!(adopt_into(model, set).is_none());
+        assert!(ModelState::of(model) == before);
+    }
 
     #[test]
     fn owner_lock() {

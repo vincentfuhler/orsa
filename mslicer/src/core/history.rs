@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque},
     mem,
+    time::{Duration, Instant},
 };
 
 use common::{
@@ -20,16 +21,20 @@ use slicer::{
 use crate::{
     app_ref_type,
     core::{
-        App,
         config::ui::B_PER_MIB,
         project::{
-            Collection, CollectionId,
+            Collection, CollectionId, Project,
             model::{Model, ModelId},
+            supports::SupportsSnapshot,
         },
     },
 };
 
 const MAX_HISTORY: usize = 0x80; // random number i picked
+
+/// ORSA: so lange nach „Übernehmen“ einer Lage-Vorschau zählen die Stützen, die der Assistent
+/// für die neue Lage schickt, noch zum selben Verlaufsschritt (ein ⌘Z stellt beides zurück).
+pub const MERGE_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
 pub struct History {
@@ -68,6 +73,51 @@ pub enum Action {
         index: usize,
         collection: Collection,
     },
+    /// ORSA: Lage und Stützen eines Modells in einem Schritt (Lage übernehmen, Stützen
+    /// generieren/setzen/löschen, Stützen vom Assistenten). `state` ist der Stand, den
+    /// Rückgängig wiederherstellt; `merge_until`: bis dahin gehen weitere Änderungen des
+    /// Assistenten an diesem Modell im selben Schritt auf (siehe [`History::track_state`]).
+    ModelState {
+        id: ModelId,
+        change: StateChange,
+        state: Box<ModelState>,
+        merge_until: Option<Instant>,
+    },
+}
+
+/// ORSA: Anlass eines [`Action::ModelState`] (Beschriftung im Verlauf).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateChange {
+    ApplyPlacement,
+    GenerateSupports,
+    EditSupports,
+    DeleteSupports,
+    Assistant,
+}
+
+/// ORSA: Lage (Position, Drehung) und Stützen eines Modells.
+#[derive(Clone, PartialEq)]
+pub struct ModelState {
+    pub position: Vector3<f32>,
+    pub rotation: Vector3<f32>,
+    pub supports: SupportsSnapshot,
+}
+
+impl ModelState {
+    pub fn of(model: &Model) -> Self {
+        Self {
+            position: model.mesh.position(),
+            rotation: model.mesh.rotation(),
+            supports: model.supports.snapshot(),
+        }
+    }
+
+    /// Stellt den Stand am Modell her (Stützen-Stand neu: Risikokarte wird neu berechnet).
+    pub fn apply(self, model: &mut Model, platform: &Vector3<Milimeters>) {
+        model.set_rotation(platform, self.rotation);
+        model.set_position(platform, self.position);
+        model.supports.restore(self.supports, &model.mesh);
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -149,6 +199,44 @@ impl History {
         self.track(Action::Model { id, action });
     }
 
+    /// ORSA: Lage/Stützen von Modell `id` geändert, `before` = Stand vorher. Ist der letzte
+    /// Schritt ein noch offenes „Übernehmen“ desselben Modells, geht eine Änderung des
+    /// Assistenten darin auf (Stand vorher bleibt der von vor dem Übernehmen; danach ist der
+    /// Schritt geschlossen). `mergeable`: Änderungen des Assistenten dürfen sich noch
+    /// [`MERGE_WINDOW`] lang anschließen.
+    pub fn track_state(&mut self, id: ModelId, change: StateChange, before: ModelState, mergeable: bool) {
+        if change == StateChange::Assistant
+            && let Some(Action::ModelState { id: top, merge_until, .. }) = self.history.back_mut()
+            && *top == id
+            && merge_until.is_some_and(|t| Instant::now() < t)
+        {
+            *merge_until = None;
+            return;
+        }
+        let merge_until = mergeable.then(|| Instant::now() + MERGE_WINDOW);
+        self.track(Action::ModelState { id, change, state: Box::new(before), merge_until });
+    }
+
+    /// Rückgängig am Projekt (ohne übrige App); `true`, wenn ein Schritt zurückgenommen wurde.
+    pub fn undo_in(&mut self, project: &mut Project) -> bool {
+        let Some(action) = self.history.pop_back() else { return false };
+        if let Some(redo) = action.undo(project) {
+            self.constrain_size();
+            self.future.push_back(redo);
+        }
+        true
+    }
+
+    /// Wiederholen am Projekt (ohne übrige App).
+    pub fn redo_in(&mut self, project: &mut Project) -> bool {
+        let Some(action) = self.future.pop_back() else { return false };
+        if let Some(redo) = action.undo(project) {
+            self.constrain_size();
+            self.history.push_back(redo);
+        }
+        true
+    }
+
     pub fn memory_size(&self, loaded_models: &HashMap<MeshId, usize>) -> usize {
         let mut models = 0;
         for action in self.history.iter().chain(self.future.iter()) {
@@ -165,16 +253,28 @@ impl History {
 
 impl<'a> HistoryRef<'a> {
     pub fn undo(&mut self) {
-        if let Some(redo) = (self.history.pop_back()).and_then(|action| action.undo(self.app)) {
-            self.constrain_size();
-            self.future.push_back(redo);
+        let stand = matches!(self.history.back(), Some(Action::ModelState { .. }));
+        let app = &mut *self.app;
+        app.history.undo_in(&mut app.project);
+        // ORSA: Stützen-IDs der Auswahl gehören evtl. nicht mehr zum Stand, die Halt-Karte des
+        // Assistenten ebenso nicht (sonst stünde nach ⌘Z noch die alte Anzahl da)
+        if stand {
+            app.state.selected_supports.clear();
+            if let Some(live) = app.live.as_mut() {
+                live.forget_card("supports");
+            }
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(redo) = (self.future.pop_back()).and_then(|action| action.undo(self.app)) {
-            self.constrain_size();
-            self.history.push_back(redo);
+        let stand = matches!(self.future.back(), Some(Action::ModelState { .. }));
+        let app = &mut *self.app;
+        app.history.redo_in(&mut app.project);
+        if stand {
+            app.state.selected_supports.clear();
+            if let Some(live) = app.live.as_mut() {
+                live.forget_card("supports");
+            }
         }
     }
 
@@ -220,34 +320,49 @@ impl Action {
             Self::CollectionRemoved { collection, .. } => {
                 ActionDescription::new(tr!("Removed Collection")).with_extra(collection.name.clone())
             }
+            Self::ModelState { change, .. } => ActionDescription::new(match change {
+                StateChange::ApplyPlacement => tr!("Applied Placement"),
+                StateChange::GenerateSupports => tr!("Generated Supports"),
+                StateChange::EditSupports => tr!("Placed Support"),
+                StateChange::DeleteSupports => tr!("Deleted Supports"),
+                StateChange::Assistant => tr!("Changed by Assistant"),
+            }),
         }
     }
 
-    pub fn undo(self, app: &mut App) -> Option<Action> {
+    pub fn undo(self, project: &mut Project) -> Option<Action> {
+        let app = project;
         match self {
             Self::Model { id, action } => action
                 .undo(app, id)
                 .map(|action| Self::Model { id, action }),
+            Self::ModelState { id, change, state, .. } => {
+                let platform = app.slice_config.platform_size;
+                let model = app.models.iter_mut().find(|m| m.id == id)?;
+                let current = ModelState::of(model);
+                state.apply(model, &platform);
+                Some(Self::ModelState { id, change, state: Box::new(current), merge_until: None })
+            }
             Self::ModelAdded { id } => {
-                let index = app.project.models.iter().position(|x| x.id == id)?;
-                let model = Box::new(app.project.models.remove(index));
+                let index = app.models.iter().position(|x| x.id == id)?;
+                let model = Box::new(app.models.remove(index));
                 Some(Self::ModelRemoved { index, model })
             }
             Self::ModelRemoved { index, model } => {
                 let id = model.id;
-                let index = index.min(app.project.models.len());
-                app.project.models.insert(index, *model);
+                let index = index.min(app.models.len());
+                app.models.insert(index, *model);
                 Some(Self::ModelAdded { id })
             }
             Self::CollectionAdded { id } => {
-                let index = app.project.collections.iter().position(|x| x.id == id)?;
-                let collection = app.project.collections.remove(index);
+                let index = app.collections.iter().position(|x| x.id == id)?;
+                let collection = app.collections.remove(index);
                 Some(Self::CollectionRemoved { index, collection })
             }
             Self::CollectionRemoved { index, collection } => {
                 let id = collection.id;
-                let index = index.min(app.project.collections.len());
-                app.project.collections.insert(index, collection);
+                let index = index.min(app.collections.len());
+                app.collections.insert(index, collection);
                 Some(Self::CollectionAdded { id })
             }
             Self::SliceConfig(action) => action.undo(app).map(Action::SliceConfig),
@@ -273,9 +388,9 @@ impl SliceConfigAction {
         }
     }
 
-    pub fn undo(self, app: &mut App) -> Option<SliceConfigAction> {
-        let slice_config = &mut app.project.slice_config;
-        let post_processing = &mut app.project.post_processing;
+    pub fn undo(self, app: &mut Project) -> Option<SliceConfigAction> {
+        let slice_config = &mut app.slice_config;
+        let post_processing = &mut app.post_processing;
 
         Some(match self {
             Self::Mode(mode) => Self::Mode(mem::replace(&mut slice_config.mode, mode)),
@@ -341,9 +456,9 @@ impl ModelAction {
 
     /// Undoes the model action on the specified model, returning an action to
     /// revert the undo (redo) if the model was found.
-    pub fn undo(self, app: &mut App, model_id: ModelId) -> Option<ModelAction> {
-        let model = app.project.models.iter_mut().find(|x| x.id == model_id)?;
-        let platform_size = &app.project.slice_config.platform_size;
+    pub fn undo(self, app: &mut Project, model_id: ModelId) -> Option<ModelAction> {
+        let model = app.models.iter_mut().find(|x| x.id == model_id)?;
+        let platform_size = &app.slice_config.platform_size;
 
         Some(match self {
             Self::Name(name) => Self::Name(mem::replace(&mut model.name, name)),
@@ -380,11 +495,11 @@ impl ModelAction {
                 Self::VisibleFaces(mem::replace(&mut model.visible_faces, regions))
             }
             Self::Move(index, collection) => {
-                let current_index = app.project.models.iter().position(|x| x.id == model_id)?;
-                let mut model = app.project.models.remove(current_index);
+                let current_index = app.models.iter().position(|x| x.id == model_id)?;
+                let mut model = app.models.remove(current_index);
                 let old_collection = mem::replace(&mut model.collection, collection);
-                let index = index.min(app.project.models.len());
-                app.project.models.insert(index, model);
+                let index = index.min(app.models.len());
+                app.models.insert(index, model);
                 return Some(Self::Move(current_index, old_collection));
             }
         })

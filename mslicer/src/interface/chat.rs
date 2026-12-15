@@ -129,6 +129,54 @@ pub fn put_in_field(app: &mut App, text: &str) {
     app.config.ui.assistant_collapsed = false;
 }
 
+/// ORSA: Getippter Text, während kein Textfeld den Fokus hat, landet im Chat statt als
+/// Szenen-Kürzel zu wirken (eine Testerin tippte „Fasse …“ in die 3D-Ansicht – F teilte das
+/// Modell). Läuft vor allen Kürzeln des Frames: nimmt Text, Einfügen (⌘V) und die Texttasten
+/// ohne ⌘/Strg aus der Eingabe. Mit Chat-Leiste (eingeklappt: klappt auf) wird der Text ans
+/// Eingabefeld angehängt – das erste Zeichen geht nicht verloren – und das Feld fokussiert, ohne
+/// Assistent verworfen.
+pub fn redirect_typing(app: &mut App, ctx: &Context) {
+    let text = take_typed_text(ctx);
+    if text.is_empty() || !app.config.ui.assistant {
+        return;
+    }
+    let st = &mut app.state.chat;
+    if st.input.is_empty() && text.trim().is_empty() {
+        return; // Leertaste allein öffnet nichts
+    }
+    st.input.push_str(&text);
+    st.focus = true;
+    app.config.ui.assistant_collapsed = false;
+    // Schreibmarke ans Ende, sonst stünde sie an einer alten Stelle im Text
+    let id = Id::new(INPUT_ID);
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let end = egui::text::CCursor::new(st.input.chars().count());
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+    state.store(ctx, id);
+}
+
+/// Nimmt getippten Text aus der Eingabe des Frames, falls kein Textfeld den Fokus hat (sonst
+/// leer, nichts entfernt): Text- und Einfüge-Ereignisse sowie alle Texttasten ohne ⌘/Strg (auch
+/// mit ⇧/⌥) – kein Szenen-Kürzel sieht sie mehr.
+pub fn take_typed_text(ctx: &Context) -> String {
+    use crate::interface::keybinds::{has_command, is_text_key};
+    if ctx.wants_keyboard_input() {
+        return String::new();
+    }
+    let mut text = String::new();
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Text(t) | egui::Event::Paste(t) => {
+                text.push_str(t);
+                false
+            }
+            egui::Event::Key { key, modifiers, .. } => !(is_text_key(*key) && !has_command(modifiers)),
+            _ => true,
+        })
+    });
+    text
+}
+
 /// Pro Frame vor der Szene: Leiste bzw. Streifen. Assistent aus → keine Leiste, kein Prozess.
 pub fn ui(app: &mut App, ctx: &Context) {
     if !app.config.ui.assistant {
@@ -2243,6 +2291,63 @@ fn send_button(ui: &mut Ui, busy: bool, can_send: bool) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ein ganzer Satz bei fokussierter 3D-Ansicht: kein Kürzel löst aus (auch keine alten
+    /// Ein-Buchstaben-Belegungen wie D = Löschen, F = Teilen), der Text kommt vollständig an.
+    #[test]
+    fn typed_sentence_triggers_no_shortcut() {
+        use crate::interface::keybinds::{Keybind, Keybinds};
+        let sentence = "Fasse die drei Risiken zusammen, 2 Sätze! @Claude";
+        let mut raw = egui::RawInput::default();
+        for ch in sentence.chars() {
+            let upper = ch.is_uppercase();
+            let alt = ch == '@'; // deutsches Mac-Layout: ⌥L
+            if let Some(key) = egui::Key::from_name(&ch.to_uppercase().to_string()).or(match ch {
+                ' ' => Some(egui::Key::Space),
+                '@' => Some(egui::Key::L),
+                _ => None,
+            }) {
+                let modifiers = Modifiers { shift: upper || ch == '!', alt, ..Default::default() };
+                raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+            }
+            raw.events.push(egui::Event::Text(ch.to_string()));
+        }
+        // alte Belegungen ohne Modifier (vor der Migration)
+        let mut old = Keybinds::default();
+        for (bind, key) in [(Keybind::Delete, Key::D), (Keybind::Split, Key::F), (Keybind::Duplicate, Key::C),
+            (Keybind::Hide, Key::H), (Keybind::Align, Key::A), (Keybind::Rename, Key::R), (Keybind::Support, Key::Num2)]
+        {
+            *old.get_mut(bind) = KeyboardShortcut::new(Modifiers::NONE, key);
+        }
+        let ctx = Context::default();
+        let mut typed = String::new();
+        let mut fired = Vec::new();
+        let _ = ctx.run(raw, |ctx| {
+            typed = take_typed_text(ctx);
+            for kb in [&old, &Keybinds::default()] {
+                for &bind in Keybind::ALL {
+                    if kb.consume(ctx, bind) {
+                        fired.push(bind.name().to_owned());
+                    }
+                }
+            }
+        });
+        assert_eq!(typed, sentence);
+        assert!(fired.is_empty(), "ausgelöst: {fired:?}");
+
+        // ⌘D dagegen dupliziert weiterhin – und ⌘⇧D (Auswahl aufheben) nicht
+        let cmd = |shift| egui::Event::Key { key: Key::D, physical_key: None, pressed: true, repeat: false,
+            modifiers: Modifiers { shift, ..Modifiers::COMMAND } };
+        let raw = egui::RawInput { events: vec![cmd(true), cmd(false)], ..Default::default() };
+        let (mut dup, mut none) = (0, 0);
+        let _ = ctx.run(raw, |ctx| {
+            assert!(take_typed_text(ctx).is_empty());
+            let kb = Keybinds::default();
+            dup += kb.consume(ctx, Keybind::Duplicate) as u32;
+            none += kb.consume(ctx, Keybind::SelectNone) as u32;
+        });
+        assert_eq!((dup, none), (1, 1));
+    }
 
     #[test]
     fn inline_markdown() {

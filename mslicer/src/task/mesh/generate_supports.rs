@@ -14,10 +14,13 @@ use common::progress::Progress;
 use supportgen::{Actor, EditOp, RiskMap, SupportParams, SupportReport, SupportSet};
 
 use crate::{
-    core::project::{
-        Project,
-        model::{Model, ModelId},
-        supports::{EngineInput, Frame, SupportSummary, compute_risks},
+    core::{
+        history::{History, ModelState, StateChange},
+        project::{
+            Project,
+            model::{Model, ModelId},
+            supports::{EngineInput, Frame, SupportSummary, compute_risks},
+        },
     },
     task::{
         PollResult, Task, TaskApp, TaskStatus,
@@ -126,15 +129,11 @@ impl Task for GenerateSupports {
                 };
                 match outcome {
                     Ok((set, report, frame)) => {
-                        let lift = set.model_z_offset() - frame.anchor[2];
-                        model.supports.replace(set, frame, &model.mesh);
-                        model.supports.report = Some(SupportSummary::from(&report));
-                        model.supports.error = None;
-                        // Modell um Raft + Anhebung über die Platte (Stützen folgen dem Modell)
-                        if model.supports.active().is_some() {
-                            let pos = model.mesh.position();
-                            model.set_position(&platform, pos.xy().push(lift));
-                        }
+                        let change = match self.regenerated {
+                            true => StateChange::GenerateSupports,
+                            false => StateChange::EditSupports,
+                        };
+                        adopt_result(model, app.history, change, (set, &report, frame), &platform);
                         // Risikokarte im Hintergrund (Bericht der Erzeugung wiederverwenden)
                         if let Some(check) = CheckRisks::start(model, Some(report)) {
                             return PollResult::complete().with_task(check);
@@ -153,6 +152,28 @@ impl Task for GenerateSupports {
             progress: self.progress.progress(),
         })
     }
+}
+
+/// Ergebnis einer Erzeugung/Änderung am Modell übernehmen: Stützen ersetzen, Modell um Raft +
+/// Anhebung über die Platte (Stützen folgen dem Modell). EIN Verlaufsschritt mit Lage und
+/// Stützen vorher (⌘Z stellt beides wieder her).
+pub fn adopt_result(
+    model: &mut Model,
+    history: &mut History,
+    change: StateChange,
+    (set, report, frame): (SupportSet, &SupportReport, Frame),
+    platform: &nalgebra::Vector3<common::units::Milimeters>,
+) {
+    let before = ModelState::of(model);
+    let lift = set.model_z_offset() - frame.anchor[2];
+    model.supports.replace(set, frame, &model.mesh);
+    model.supports.report = Some(SupportSummary::from(report));
+    model.supports.error = None;
+    if model.supports.active().is_some() {
+        let pos = model.mesh.position();
+        model.set_position(platform, pos.xy().push(lift));
+    }
+    history.track_state(model.id, change, before, false);
 }
 
 /// Risikokarte eines Stützen-Stands im Hintergrund (nie im UI-Thread: Verifikation und
@@ -205,4 +226,50 @@ pub fn stale_risk_checks(project: &mut Project) -> Vec<Box<dyn Task>> {
         .filter_map(|m| CheckRisks::start(m, None))
         .map(|t| Box::new(t) as Box<dyn Task>)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use common::units::Milimeters;
+    use nalgebra::Vector3;
+    use slicer::geometry::mesh::Mesh;
+
+    use super::*;
+    use crate::core::{history::History, project::Project};
+
+    /// Menüband „Stützen generieren“ ist EIN Schritt: ⌘Z nimmt Stützen und Anhebung zurück,
+    /// Wiederholen stellt beides wieder her.
+    #[test]
+    fn generate_then_undo_redo() {
+        let mut project = Project::default();
+        project.slice_config.platform_size = Vector3::repeat(Milimeters::new(500.0));
+        let platform = project.slice_config.platform_size;
+        let tm = testmodels::island_hook();
+        let mut model = Model::from_mesh(Mesh::new(tm.vertices.clone(), tm.faces.clone()));
+        model.set_position(&platform, Vector3::new(10.0, 0.0, 0.0));
+        model.align_to_bed();
+        model.update_oob(&platform);
+        let (id, pos0) = (model.id, model.mesh.position());
+        let input = EngineInput::new(&model.mesh, &[], None);
+        let (set, report) = run_generate(&input, None, &SupportParams::default(), true);
+        let mut history = History::default();
+        adopt_result(&mut model, &mut history, StateChange::GenerateSupports, (set, &report, input.frame), &platform);
+        let (count, pos1) = (model.supports.count(), model.mesh.position());
+        assert!(count > 0);
+        assert!(pos1.z > pos0.z, "über Raft angehoben");
+        project.models.push(model);
+        assert_eq!(history.history.len(), 1);
+
+        assert!(history.undo_in(&mut project));
+        let model = project.model(id).unwrap();
+        assert_eq!(model.supports.count(), 0);
+        assert!(model.supports.stored().is_none());
+        assert_eq!(model.mesh.position(), pos0);
+
+        assert!(history.redo_in(&mut project));
+        let model = project.model(id).unwrap();
+        assert_eq!(model.supports.count(), count);
+        assert_eq!(model.mesh.position(), pos1);
+        assert!(model.supports.report.is_some());
+    }
 }

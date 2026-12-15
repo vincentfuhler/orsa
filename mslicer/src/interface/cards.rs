@@ -12,8 +12,9 @@ use common::units::Centimeter;
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId,
     Frame, Id, Label, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
-    Stroke, TextEdit, Theme, ThemePreference, Ui, Widget, pos2, text::{CCursorRange, LayoutJob}, vec2,
+    Galley, Stroke, TextEdit, Theme, ThemePreference, Ui, Widget, pos2, text::{CCursorRange, LayoutJob}, vec2,
 };
+use std::sync::Arc;
 use egui_phosphor::regular::{CUBE_TRANSPARENT, EYE_SLASH, TRASH_SIMPLE};
 
 use crate::{
@@ -30,7 +31,7 @@ use crate::{
         ribbon::{self, RibbonTab},
         scene_hints,
     },
-    system::live::{Card, LiveModelInfo, LiveRole},
+    system::live::{Card, CardBlock, LiveModelInfo, LiveRole},
     task::{FileDialog, ReloadModel, SplitBodies},
 };
 
@@ -364,10 +365,7 @@ fn block(ui: &mut Ui, st: &Style, head: &str, tag: &str, tag_tone: Tone, add: im
 }
 
 fn block_filled(ui: &mut Ui, st: &Style, head: &str, tag: &str, tag_tone: Tone, active: bool, add: impl FnOnce(&mut Ui)) {
-    let fill = if active { st.active_bg } else { Color32::TRANSPARENT };
-    Frame::new().fill(fill).inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 }).show(ui, |ui| {
-        ui.set_width(RIGHT_WIDTH - 24.0);
-        ui.spacing_mut().item_spacing = vec2(12.0, 5.0);
+    block_body(ui, st, active, |ui| {
         ui.horizontal(|ui| {
             ui.add(Label::new(RichText::new(head).size(12.0).strong().color(st.value)).wrap());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -376,20 +374,71 @@ fn block_filled(ui: &mut Ui, st: &Style, head: &str, tag: &str, tag_tone: Tone, 
         });
         add(ui);
     });
+}
+
+/// Rahmen eines Blocks ohne Kopf (Ränder, Zeilenabstand, Trennlinie) – auch für den Inhalt
+/// eines aufgeklappten Abschnitts ([`fold`]).
+fn block_body(ui: &mut Ui, st: &Style, active: bool, add: impl FnOnce(&mut Ui)) {
+    let fill = if active { st.active_bg } else { Color32::TRANSPARENT };
+    Frame::new().fill(fill).inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 }).show(ui, |ui| {
+        ui.set_width(RIGHT_WIDTH - 24.0);
+        ui.spacing_mut().item_spacing = vec2(12.0, 5.0);
+        add(ui);
+    });
     hline(ui, st);
 }
 
-/// Zeile „Bezeichnung … Wert“ (Wert rechtsbündig).
+/// Zeile „Bezeichnung … Wert“ (Wert rechtsbündig). Der Wert hat höchstens [`VALUE_ROWS`] Zeilen:
+/// bei Platzmangel bricht zuerst die Bezeichnung um, ein zu langer Wert wird mit „…“ gekürzt
+/// (voller Text im Tooltip). Nie zeichenweise umbrochen.
 fn row(ui: &mut Ui, st: &Style, a: &str, b: &str, tone: Tone) {
-    ui.horizontal(|ui| {
-        let a_color = if b.is_empty() { tone.color(st) } else { st.label };
-        ui.add(Label::new(RichText::new(a).size(12.0).color(a_color)).wrap());
-        if !b.is_empty() {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(Label::new(RichText::new(b).size(12.0).color(tone.color(st))).wrap());
-            });
-        }
-    });
+    if b.is_empty() {
+        ui.add(Label::new(RichText::new(a).size(12.0).color(tone.color(st))).wrap());
+        return;
+    }
+    let total = ui.available_width();
+    let (label, value) = row_layout(ui, a, b, st.label, tone.color(st), total);
+    let height = label.size().y.max(value.size().y);
+    let (rect, response) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
+    let painter = ui.painter();
+    painter.galley(rect.left_top() - label.rect.min.to_vec2(), label.clone(), st.label);
+    // rechtsbündig: rechte Kante des Werts an der rechten Kante der Zeile
+    painter.galley(pos2(rect.right() - value.rect.max.x, rect.top() - value.rect.min.y), value.clone(), tone.color(st));
+    if value.elided {
+        response.on_hover_text(b);
+    }
+}
+
+/// Höchstzahl Zeilen eines Werts in [`row`].
+const VALUE_ROWS: usize = 2;
+/// Anteil der Zeilenbreite, den ein langer Wert mindestens bekommt (der Rest bleibt der Bezeichnung).
+const VALUE_SHARE: f32 = 0.6;
+/// Abstand zwischen Bezeichnung und Wert
+const ROW_GAP: f32 = 12.0;
+
+/// Breiten (Bezeichnung, Wert) einer Zeile bei `total` Platz und den natürlichen (einzeiligen)
+/// Breiten `label` und `value`: Der Wert behält seine volle Breite, solange er höchstens
+/// [`VALUE_SHARE`] braucht oder neben die Bezeichnung passt – sonst bricht die Bezeichnung um.
+/// Ist er breiter, bekommt er [`VALUE_SHARE`] bzw. alles, was die Bezeichnung frei lässt.
+fn row_widths(total: f32, label: f32, value: f32) -> (f32, f32) {
+    let room = (total - ROW_GAP - label).max(total * VALUE_SHARE);
+    let value = value.min(room).max(1.0);
+    ((total - ROW_GAP - value).max(1.0), value)
+}
+
+/// Gesetzte Bezeichnung und Wert einer Zeile (Wert rechtsbündig, höchstens [`VALUE_ROWS`] Zeilen).
+fn row_layout(ui: &Ui, a: &str, b: &str, a_color: Color32, b_color: Color32, total: f32) -> (Arc<Galley>, Arc<Galley>) {
+    let painter = ui.painter();
+    let font = FontId::proportional(12.0);
+    let natural = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x;
+    let (label_w, value_w) = row_widths(total, natural(a), natural(b));
+    let label = painter.layout(a.to_owned(), font.clone(), a_color, label_w);
+    // +1: Rundung der gemessenen Breite darf keinen Umbruch auslösen
+    let mut job = LayoutJob::simple(b.to_owned(), font, b_color, value_w + 1.0);
+    job.wrap.max_rows = VALUE_ROWS;
+    job.wrap.overflow_character = Some('…');
+    job.halign = Align::RIGHT;
+    (label, painter.layout_job(job))
 }
 
 fn note(ui: &mut Ui, st: &Style, text: &str) {
@@ -419,22 +468,36 @@ fn assistant_card(app: &App, tab: &str) -> Option<Card> {
     app.live.as_ref()?.card(tab, app).cloned()
 }
 
-fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card) {
+/// Karte des Assistenten; `after` läuft nach jedem Block (z. B. „Lage vorschlagen“ unter den
+/// Risiken). Zugeklappte Blöcke erscheinen als einklappbarer Abschnitt ([`fold`]).
+fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card, mut after: impl FnMut(&mut Ui, &CardBlock)) {
+    let tone = |t: Option<&String>| match t.map(|s| s.as_str()) {
+        Some("warn") => Tone::Warn,
+        _ => Tone::Normal,
+    };
     for b in &card.blocks {
-        let tone = |t: Option<&String>| match t.map(|s| s.as_str()) {
-            Some("warn") => Tone::Warn,
-            Some("ok") => Tone::Normal,
-            _ => Tone::Normal,
-        };
-        block_filled(ui, st, &b.head, &b.tag, tag_tone(&b.tag), b.active, |ui| {
+        let rows = |ui: &mut Ui| {
             for r in &b.rows {
                 let a = r.first().map(String::as_str).unwrap_or("");
                 let v = r.get(1).map(String::as_str).unwrap_or("");
                 row(ui, st, a, v, tone(r.get(2)));
             }
-        });
+        };
+        if collapsed(b) {
+            fold(ui, st, &format!("mslicer_ai_card_fold_{}", b.head), &b.head, |ui| block_body(ui, st, false, rows));
+        } else {
+            block_filled(ui, st, &b.head, &b.tag, tag_tone(&b.tag), b.active, rows);
+        }
+        after(ui, b);
     }
     Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| note(ui, st, tr!("Provided by the ORSA assistant.")));
+}
+
+/// Block der Assistenten-Karte zugeklappt zeigen? Im Block-JSON `"collapsed": true` (der MCP
+/// setzt es für „Details“). Solange `CardBlock` (system/live.rs) das Feld nicht kennt, gilt der
+/// Kopf „Details“ als zugeklappt – dieselbe Konvention wie in der Halt-Karte von ORSA.
+fn collapsed(b: &CardBlock) -> bool {
+    b.collapsed || b.head == "Details"
 }
 
 /// Farbe eines Tags; Risiko-Tags der Engine: „<Stufe> · unkalibriert“ – die Stufe bestimmt sie.
@@ -446,9 +509,9 @@ fn tag_tone(tag: &str) -> Tone {
     }
 }
 
-/// Zeigt eine Karte des Assistenten den Hinweis „Große flache Unterseite“ (Text der Engine)?
-fn card_has_flat_underside(card: &Card) -> bool {
-    card.blocks.iter().flat_map(|b| &b.rows).any(|r| r.first().is_some_and(|a| a == supportgen::risk::FLAT_UNDERSIDE_DE))
+/// Zeigt ein Block des Assistenten den Hinweis „Große flache Unterseite“ (Text der Engine)?
+fn block_has_flat_underside(b: &CardBlock) -> bool {
+    b.rows.iter().any(|r| r.first().is_some_and(|a| a == supportgen::risk::FLAT_UNDERSIDE_DE))
 }
 
 /// Modell, auf das sich die Kennzahlen beziehen: das einzeln gewählte, sonst das einzige.
@@ -889,12 +952,19 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
             }
         }
     });
+    // Halt-Karte während der Lage-Vorschau: Werte gehören zur aktuellen Lage (gekennzeichnet, gedimmt)
+    let stale = tab == RibbonTab::Supports && app.live.as_ref().and_then(|l| l.preview()).is_some();
     card_with_footer(ctx, "mslicer_ai_result", pos, RIGHT_WIDTH, max_h, &st, &title, app, |ui, app| {
+        if stale {
+            current_placement_hint(ui, &st);
+            ui.multiply_opacity(STALE_OPACITY);
+        }
         if let Some(c) = &assist {
-            show_assistant_card(ui, &st, c);
-            if tab == RibbonTab::Supports && card_has_flat_underside(c) {
-                suggest_placement(app, ui, &st);
-            }
+            show_assistant_card(ui, &st, c, |ui, b| {
+                if tab == RibbonTab::Supports && block_has_flat_underside(b) {
+                    suggest_placement(app, ui, &st);
+                }
+            });
         } else {
             match tab {
                 RibbonTab::Model => mesh_result(app, ui, &st),
@@ -907,6 +977,33 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
             }
         }
     }, footer);
+}
+
+/// Deckkraft der Halt-Karte während der Lage-Vorschau (Werte der aktuellen, nicht der neuen Lage).
+const STALE_OPACITY: f32 = 0.5;
+
+/// Kopf der Halt-Karte während der Lage-Vorschau: „Aktuelle Lage“ (gelb umrandet wie der
+/// Vorschau-Abschnitt im Fuß) – die Werte darunter gelten nicht für die Vorschau.
+fn current_placement_hint(ui: &mut Ui, st: &Style) {
+    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 }).show(ui, |ui| {
+        ui.set_width(RIGHT_WIDTH - 24.0);
+        Frame::new()
+            .stroke(Stroke::new(1.0_f32, ASSIST_YELLOW))
+            .corner_radius(CornerRadius::same(2))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(RIGHT_WIDTH - 24.0 - 22.0);
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr!("Applied placement")).size(12.0).strong().color(st.value));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(tr!("not the preview")).size(11.0).color(st.weak));
+                    });
+                });
+                note(ui, st, tr!("These values belong to the current placement. The preview is checked after applying."));
+            });
+    });
+    hline(ui, st);
 }
 
 /// Fuß-Abschnitt zur offenen Lage-Vorschau: Bezeichnung, Drehung, „Übernehmen“ und „Verwerfen“
@@ -1023,16 +1120,21 @@ fn orient_result(app: &mut App, ui: &mut Ui, st: &Style) {
     }
 }
 
+/// Halt-Karte – gleiche Reihenfolge und Bezeichnungen wie die Karte des Assistenten
+/// (mslicer-mcp `cards::supports`): „Stützen“ (Anzahl, davon selbst gesetzt, längste Stütze …),
+/// „Risiken“ (Tag + Top-3), „Details“ zugeklappt (Halt-Quote, Prüfung der Schichten).
+/// Jede Kennzahl steht genau einmal.
 fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
     if app.project.models.is_empty() {
         no_model(ui, st);
         return;
     }
+    let thousands = crate::i18n::thousands;
     let local: usize = app.project.models.iter().map(|m| m.supports.count()).sum();
     let count = match assistant_supports(app) {
-        Some(n) if local == 0 => format!("{} · {}", crate::i18n::thousands(n), tr!("from the assistant")),
-        Some(n) => format!("{} + {} · {}", crate::i18n::thousands(local), crate::i18n::thousands(n), tr!("from the assistant")),
-        None => crate::i18n::thousands(local),
+        Some(n) if local == 0 => format!("{} · {}", thousands(n), tr!("from the assistant")),
+        Some(n) => format!("{} + {} · {}", thousands(local), thousands(n), tr!("from the assistant")),
+        None => thousands(local),
     };
     let cfg = &app.project.support_config;
     let mut preset = crate::interface::panels::supports::preset_name(cfg.preset).to_owned();
@@ -1041,30 +1143,37 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
     }
     let focus = focus_model(app);
     let model = focus.map(|i| &app.project.models[i]);
+    let set = model.and_then(|m| m.supports.active());
     let changed = focus.is_some_and(|i| crate::interface::panels::supports::settings_changed(&app.project, i));
-    let (islands, tone) = islands_text(app);
     block(ui, st, tr!("Supports"), "", Tone::Weak, |ui| {
         row(ui, st, tr!("Count"), &count, Tone::Normal);
+        if let Some(set) = set {
+            let own = set.locked().count();
+            if own > 0 {
+                row(ui, st, tr!("of which placed by you"), &thousands(own), Tone::Normal);
+            }
+            let longest = set.supports.iter().map(|s| s.length_mm()).fold(0.0, f32::max);
+            if !set.supports.is_empty() {
+                let tone = if longest >= LONG_SUPPORT_MM { Tone::Warn } else { Tone::Normal };
+                row(ui, st, tr!("Longest support"), &format!("{} mm", de(longest, 0)), tone);
+            }
+            let on_model = set.supports.iter().filter(|s| s.on_model).count();
+            if on_model > 0 {
+                row(ui, st, tr!("Standing on the model"), &thousands(on_model), Tone::Normal);
+            }
+        }
+        if let Some(r) = model.and_then(|m| m.supports.report.as_ref()).filter(|_| set.is_some()) {
+            let tone = if r.islands > 0 { Tone::Warn } else { Tone::Normal };
+            row(ui, st, tr!("Islands without hold"), &thousands(r.islands), tone);
+            if r.on_cosmetic > 0 {
+                row(ui, st, tr!("Contacts on visible faces"), &thousands(r.on_cosmetic), Tone::Warn);
+            }
+        }
         let sel = &app.state.selected_supports;
         if sel.count() > 0 {
-            row(ui, st, tr!("Selected"), &format!("{} ({})", crate::i18n::thousands(sel.count()), crate::i18n::count(sel.model_count(), tr!("model"), tr!("models"))), Tone::Normal);
+            row(ui, st, tr!("Selected"), &format!("{} ({})", thousands(sel.count()), crate::i18n::count(sel.model_count(), tr!("model"), tr!("models"))), Tone::Normal);
         }
         row(ui, st, tr!("Preset"), &preset, Tone::Normal);
-        if let Some(set) = model.and_then(|m| m.supports.active()) {
-            let locked = set.locked().count();
-            if locked > 0 {
-                row(ui, st, tr!("Own supports"), &crate::i18n::thousands(locked), Tone::Normal);
-            }
-        }
-        if let Some(r) = model.and_then(|m| m.supports.report.as_ref())
-            && model.is_some_and(|m| m.supports.active().is_some())
-        {
-            let tone = if r.islands > 0 { Tone::Warn } else { Tone::Normal };
-            row(ui, st, tr!("Islands without hold"), &crate::i18n::thousands(r.islands), tone);
-            if r.on_cosmetic > 0 {
-                row(ui, st, tr!("Contacts on visible faces"), &crate::i18n::thousands(r.on_cosmetic), Tone::Warn);
-            }
-        }
         if changed {
             note(ui, st, tr!("Settings changed – generate again"));
         }
@@ -1072,11 +1181,29 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
             note(ui, st, &format!("{} {e}", tr!("Support not possible:")));
         }
     });
-    if let Some(i) = focus.filter(|&i| app.project.models[i].supports.active().is_some()) {
+    let with_set = focus.filter(|&i| app.project.models[i].supports.active().is_some());
+    if let Some(i) = with_set {
         risks_block(app, ui, st, i);
     }
-    block(ui, st, tr!("Inspection"), "", Tone::Weak, |ui| row(ui, st, tr!("Islands"), islands, tone));
+    let (islands, tone) = islands_text(app);
+    let hold = with_set.and_then(|i| app.project.models[i].supports.risks()).and_then(|m| {
+        // steht die Halt-Quote schon unter den Risiken, nicht noch einmal
+        let shown = m.top(3).iter().any(|z| z.kind == supportgen::risk::RiskKind::Hold);
+        m.min_hold_pct.filter(|_| !shown).map(|q| (q, m.q_min_pct))
+    });
+    fold(ui, st, "mslicer_ai_card_fold_Details", tr!("Details"), |ui| {
+        block_body(ui, st, false, |ui| {
+            if let Some((q, target)) = hold {
+                let text = format!("{} % ({} {} %)", de(q, 2), tr!("target"), de(target, 1));
+                row(ui, st, tr!("Hold ratio (min.)"), &text, if q < target { Tone::Warn } else { Tone::Normal });
+            }
+            row(ui, st, tr!("Islands in the layers"), islands, tone);
+        });
+    });
 }
+
+/// Ab dieser Länge gilt eine Stütze als lang (wie die Karte des Assistenten: Schwelle 40 mm).
+const LONG_SUPPORT_MM: f32 = 40.0;
 
 /// Block „Risiken“ der Halt-Karte: Tag und Top-3 der Engine (dieselben Texte wie in der Karte
 /// des Assistenten), bei großer flacher Unterseite der Knopf „Lage vorschlagen“.
@@ -1113,14 +1240,17 @@ fn suggest_placement(app: &mut App, ui: &mut Ui, st: &Style) {
     let model = focus_model(app).map(|i| app.project.models[i].name.clone());
     let usable = chat::usable(app) && app.config.ui.assistant;
     let busy = app.assistant_chat.is_busy();
+    let preview = app.live.as_ref().and_then(|l| l.preview()).is_some();
     let mut clicked = false;
     Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 10 }).show(ui, |ui| {
         ui.set_width(RIGHT_WIDTH - 24.0);
         let text = RichText::new(tr!("Suggest Placement")).size(12.5).color(st.value);
         let button = Button::new(text).corner_radius(CornerRadius::same(2)).min_size(vec2(RIGHT_WIDTH - 24.0, 26.0));
-        let resp = ui.add_enabled(usable && !busy && model.is_some(), button);
+        let resp = ui.add_enabled(usable && !busy && !preview && model.is_some(), button);
         let resp = if !usable {
             resp.on_disabled_hover_text(tr!("Connect Claude in the chat bar to get a placement suggestion."))
+        } else if preview {
+            resp.on_disabled_hover_text(tr!("Apply or discard the placement first"))
         } else if busy {
             resp.on_disabled_hover_text(tr!("Claude is working …"))
         } else {
@@ -1457,6 +1587,53 @@ mod tests {
         assert_eq!(elide_middle_with(name, 6.0, w), "A….stl");
         assert_eq!(elide_middle_with(name, 0.5, w), "…");
         assert_eq!(elide_middle_with("", 0.0, w), "");
+    }
+
+    /// Breitenaufteilung: kurzer Wert bleibt einzeilig (Bezeichnung bricht um), langer Wert bekommt
+    /// höchstens [`VALUE_SHARE`] neben einer langen Bezeichnung, eine kurze Bezeichnung lässt mehr.
+    #[test]
+    fn row_widths_keep_value_readable() {
+        let total = RIGHT_WIDTH - 24.0;
+        // kurzer Wert neben langer Bezeichnung: volle Wertbreite
+        let (l, v) = row_widths(total, 250.0, 95.0);
+        assert_eq!(v, 95.0);
+        assert_eq!(l, total - ROW_GAP - 95.0);
+        // langer Wert, lange Bezeichnung: Wert bekommt seinen Anteil, nie fast nichts
+        let (l, v) = row_widths(total, 250.0, 400.0);
+        assert_eq!(v, total * VALUE_SHARE);
+        assert!(l > 0.3 * total);
+        // kurze Bezeichnung: Wert nimmt den Rest
+        let (l, v) = row_widths(total, 40.0, 400.0);
+        assert_eq!((l, v), (40.0, total - ROW_GAP - 40.0));
+        // passt alles nebeneinander: unverändert
+        assert_eq!(row_widths(total, 60.0, 50.0).1, 50.0);
+    }
+
+    /// Lange Bezeichnung + langer Wert (Befund: Wert stand Buchstabe für Buchstabe untereinander):
+    /// Wert höchstens zwei Zeilen, keine Ein-Zeichen-Zeilen; zu lang → mit „…“ gekürzt.
+    #[test]
+    fn long_row_wraps_label_not_value() {
+        let ctx = Context::default();
+        let label = supportgen::risk::FLAT_UNDERSIDE_DE;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let total = RIGHT_WIDTH - 24.0;
+                for value in ["10.360 mm² flach, 2.179 Stützen", "10.360 mm² flach", "42"] {
+                    let (l, v) = row_layout(ui, label, value, Color32::WHITE, Color32::WHITE, total);
+                    assert!(v.rows.len() <= VALUE_ROWS, "{value}: {} Zeilen", v.rows.len());
+                    assert!(v.rows.iter().all(|r| r.char_count_excluding_newline() >= 2.min(value.chars().count())), "{value}");
+                    assert!(!v.elided, "{value}: gekürzt");
+                    assert!(l.size().x + ROW_GAP + v.size().x <= total + 1.0, "{value}: zu breit");
+                    if value.len() > 20 {
+                        assert!(l.rows.len() >= 2, "{value}: Bezeichnung bricht um");
+                    }
+                }
+                let long = "sehr langer Wert, der auch in zwei Zeilen nicht in die Karte passt, weil er so lang ist";
+                let (_, v) = row_layout(ui, label, long, Color32::WHITE, Color32::WHITE, total);
+                assert_eq!(v.rows.len(), VALUE_ROWS);
+                assert!(v.elided);
+            });
+        });
     }
 
     #[test]

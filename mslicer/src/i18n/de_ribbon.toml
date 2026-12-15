@@ -503,3 +503,14 @@
 "Asks Claude in the chat for a tilted placement with fewer supports." = "Bittet Claude im Chat um eine gekippte Lage mit weniger Stützen."
 "{model} has a large flat underside – suggest a tilted placement" = "{model} hat eine große flache Unterseite – schlage eine gekippte Lage vor"
 "Supports are generated again after applying." = "Stützen werden nach dem Übernehmen neu erzeugt."
+# Halt-Karte: Stützen → Risiken → Details (gleiche Bezeichnungen wie die Karte des Assistenten)
+"of which placed by you" = "davon selbst gesetzt"
+"Longest support" = "Längste Stütze"
+"Standing on the model" = "Landen auf dem Modell"
+"Hold ratio (min.)" = "Halt-Quote (min.)"
+"target" = "Ziel"
+"Islands in the layers" = "Inseln in den Schichten"
+# Halt-Karte während der Lage-Vorschau
+"Applied placement" = "Aktuelle Lage"
+"not the preview" = "nicht die Vorschau"
+"These values belong to the current placement. The preview is checked after applying." = "Die Werte gelten für die aktuelle Lage. Die Vorschau wird nach dem Übernehmen geprüft."

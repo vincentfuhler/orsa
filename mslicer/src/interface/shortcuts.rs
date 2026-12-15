@@ -2,7 +2,7 @@ use std::mem;
 
 use asset_data::TEAPOT;
 use common::units::Milimeter;
-use egui::{Context, ViewportCommand};
+use egui::{Context, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nalgebra::Vector3;
 use slicer::geometry::mesh::Mesh;
 
@@ -62,8 +62,13 @@ pub fn handle(app: &mut App, ctx: &Context) {
     for shortcut in SHORTCUTS {
         if app.config.keybinds.consume(ctx, shortcut.keybind) {
             (shortcut.callback)(app, ctx);
-            break;
+            return;
         }
+    }
+    // ORSA: macOS-üblich wiederholt auch ⌘⇧Z (Kürzel passen genau, ⌘Z reagiert darauf nicht)
+    let redo_alt = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+    if !ctx.wants_keyboard_input() && ctx.input_mut(|i| i.consume_shortcut(&redo_alt)) {
+        redo(app, ctx);
     }
 }
 

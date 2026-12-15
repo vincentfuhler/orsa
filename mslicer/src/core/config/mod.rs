@@ -76,10 +76,16 @@ impl Config {
     /// ORSA: einmalige Korrekturen für ältere Konfigurationen; `true`, wenn sich etwas geändert
     /// hat (dann speichern). Revision 1: Design auf „System“ – ein `Light` aus der mslicer-Übernahme
     /// vor dem Fix in `system::migrate_legacy` wurde nie bewusst gewählt.
+    ///
+    /// Revision 2: Kürzel ohne ⌘/Strg auf Texttasten (z. B. „D“ = Löschen, „F“ = Teilen) auf die
+    /// neuen Standards – getippter Text gehört jetzt dem Chat und darf nie das Projekt ändern.
     pub fn upgrade(&mut self) -> bool {
         let revision = self.ui.config_revision;
         if revision < 1 {
             self.ui.theme = egui::ThemePreference::System;
+        }
+        if revision < 2 {
+            self.keybinds.migrate_text_keys();
         }
         self.ui.config_revision = self.ui.config_revision.max(ui::CONFIG_REVISION);
         self.ui.config_revision != revision
@@ -157,7 +163,33 @@ mod tests {
 
         let config = Config::load_or_default(&dir);
         assert_eq!(config.ui.theme, ThemePreference::Light);
-        assert_eq!(config.ui.config_revision, 1);
+        assert_eq!(config.ui.config_revision, CONFIG_REVISION);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gespeicherte Ein-Buchstaben-Kürzel (Löschen = D, Teilen = F …) werden einmalig auf die
+    /// neuen Standards mit ⌘ umgestellt; eigene Belegungen mit ⌘ bleiben.
+    #[test]
+    fn letter_keybinds_migrated_once() {
+        use crate::interface::keybinds::{Keybind, Keybinds};
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let dir = temp_dir("config-keys");
+        let mut old = Config::default();
+        old.ui.config_revision = 1;
+        *old.keybinds.get_mut(Keybind::Delete) = KeyboardShortcut::new(Modifiers::NONE, Key::D);
+        *old.keybinds.get_mut(Keybind::Split) = KeyboardShortcut::new(Modifiers::NONE, Key::F);
+        *old.keybinds.get_mut(Keybind::Duplicate) = KeyboardShortcut::new(Modifiers::NONE, Key::C);
+        *old.keybinds.get_mut(Keybind::Layout) = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
+        old.save(&dir).unwrap();
+
+        let config = Config::load_or_default(&dir);
+        let def = Keybinds::default();
+        for bind in [Keybind::Delete, Keybind::Split, Keybind::Duplicate] {
+            assert!(config.keybinds.get(bind) == def.get(bind), "{}", bind.name());
+        }
+        assert!(config.keybinds.get(Keybind::Layout) == KeyboardShortcut::new(Modifiers::COMMAND, Key::K));
+        assert_eq!(Config::load(&dir).unwrap().ui.config_revision, CONFIG_REVISION);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

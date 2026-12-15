@@ -20,9 +20,8 @@ use crate::{
     render::{
         Gcx, VERTEX_BUFFER_LAYOUT,
         util::ResizingBuffer,
-        workspace::model::{MultiStage, selected::Selected},
+        workspace::model::{MultiStage, SUPPORT_COLOR, selected::Selected},
     },
-    util::misc::invert_color,
 };
 
 pub struct BasePass {
@@ -425,7 +424,7 @@ impl BaseResources {
                 let uniform = Uniforms {
                     transform: view_projection * model_transform,
                     model_transform: *model_transform,
-                    model_color: invert_color(model.color).into(),
+                    model_color: SUPPORT_COLOR.into(),
                     id: base.id | 1 << 31,
                     overhang_angle: f32::from_bits(0xFFFFFFFF),
                     ..base

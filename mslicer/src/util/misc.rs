@@ -1,16 +1,4 @@
-use std::{
-    f32::consts::PI,
-    ops::{Deref, DerefMut},
-};
-
-use common::color::{LinearRgb, OkLab, SRgb};
-
-pub fn invert_color(linear: LinearRgb<f32>) -> SRgb<f32> {
-    OkLab::from_linear_srgb(linear)
-        .hue_shift(PI)
-        .to_linear_srgb()
-        .to_srgb()
-}
+use std::ops::{Deref, DerefMut};
 
 pub struct DefaultNum<const V: u64, T> {
     inner: T,

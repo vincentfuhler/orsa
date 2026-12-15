@@ -16,6 +16,7 @@ use crate::{
     core::{App, state::Tool},
     interface::{
         flyouts::{self, Flyout},
+        keybinds::Keybind,
         panels::supports::generate_support,
         popup::{Popup, PopupApp},
         shortcuts::{self, Shortcut},
@@ -212,6 +213,8 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
     use crate::interface::panels::models::{duplicate_selected, model};
     let single = single_model(app);
     let any = app.state.selected.has_models();
+    // ORSA: Kürzel aus der Konfiguration (änderbar unter Einstellungen › Tastenkürzel)
+    let key = |app: &App, k: Keybind| app.config.keybinds.text(ctx, k);
 
     group(ui, tr!("File"), |ui| {
         if large(ui, icon!("imp"), tr!("Import Model"), true, false).on_hover_text("⌘I").clicked() {
@@ -241,7 +244,7 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
             app.tasks.add(MeshRepair::new(&app.project.models[single.unwrap()]));
         }
         ui.vertical(|ui| {
-            small(ui, icon!("split"), tr!("Split Bodies"), "", single.is_some())
+            small(ui, icon!("split"), tr!("Split Bodies"), &key(app, Keybind::Split), single.is_some())
                 .on_disabled_hover_text(tr(SELECT_ONE_HINT))
                 .clicked()
                 .then(|| app.tasks.add(SplitBodies::new(&mut app.project.models[single.unwrap()])));
@@ -283,6 +286,7 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
     group(ui, tr!("Arrange"), |ui| {
         large(ui, icon!("plate"), tr!("Drop to Plate"), any, false)
+            .on_hover_text(key(app, Keybind::Align))
             .on_disabled_hover_text(tr!("Select a model first."))
             .clicked()
             .then(|| align_selected_to_bed(app));
@@ -290,7 +294,7 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
             small(ui, icon!("arrange"), tr!("Quick Layout"), "", !app.project.models.is_empty())
                 .clicked()
                 .then(|| run(app, ctx, shortcuts::LAYOUT_SHORTCUT));
-            small(ui, icon!("dup"), tr!("Duplicate"), "⌘D", any)
+            small(ui, icon!("dup"), tr!("Duplicate"), &key(app, Keybind::Duplicate), any)
                 .on_disabled_hover_text(tr!("Select a model first."))
                 .clicked()
                 .then(|| duplicate_selected(app));
@@ -317,12 +321,14 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
     let single = single_model(app);
     group(ui, tr!("Orient"), |ui| {
         let active = app.state.tool == Tool::Orient;
+        let key = app.config.keybinds.text(ui.ctx(), Keybind::Orient);
         large(ui, icon!("face"), tr!("Face to Plate"), true, active)
-            .on_hover_text(tr!("Click a face of the model to place it on the build plate."))
+            .on_hover_text(format!("{} ({key})", tr!("Click a face of the model to place it on the build plate.")))
             .clicked()
             .then(|| app.state.tool = if active { Tool::Select } else { Tool::Orient });
         ui.vertical(|ui| {
-            small(ui, icon!("plate"), tr!("Drop to Plate"), "", any)
+            let key = app.config.keybinds.text(ui.ctx(), Keybind::Align);
+            small(ui, icon!("plate"), tr!("Drop to Plate"), &key, any)
                 .clicked()
                 .then(|| align_selected_to_bed(app));
         });
@@ -393,7 +399,9 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
 
     group(ui, tr!("Manual"), |ui| {
         let active = app.state.tool == Tool::Support;
+        let key = app.config.keybinds.text(ui.ctx(), Keybind::Support);
         large(ui, icon!("place"), tr!("Place Supports"), true, active)
+            .on_hover_text(key)
             .clicked()
             .then(|| app.state.tool = if active { Tool::Select } else { Tool::Support });
         let any = app.state.selected_supports.count() > 0;

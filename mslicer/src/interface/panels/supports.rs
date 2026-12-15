@@ -174,14 +174,25 @@ pub fn settings_changed(project: &Project, model: usize) -> bool {
 }
 
 /// mslicer-ai: gewählte Stützen löschen (Menüband › Stützen › Manuell).
+/// ORSA: je Modell EIN Verlaufsschritt (⌘Z bringt die Stützen zurück).
 pub fn delete_selected(app: &mut App) {
+    use crate::core::history::{ModelState, StateChange};
     let selected = &mut app.state.selected_supports;
+    let mut before: Vec<(_, ModelState)> = Vec::new();
     for support in selected.iter() {
         if let Some(model) = app.project.model(support.model) {
+            if !before.iter().any(|(id, _)| *id == model.id) {
+                before.push((model.id, ModelState::of(model)));
+            }
             model.supports.remove(support.support);
         }
     }
     selected.clear();
+    for (id, state) in before {
+        if app.project.models.iter().any(|m| m.id == id && ModelState::of(m) != state) {
+            app.history.track_state(id, StateChange::DeleteSupports, state, false);
+        }
+    }
 }
 
 /// ORSA: „Stützen generieren“ mit der Engine (gleiches Netz und gleiche Werte wie bei Claude).

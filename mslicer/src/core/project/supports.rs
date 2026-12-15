@@ -174,10 +174,40 @@ pub struct Supports {
 }
 
 /// Was die Halt-Karte nach Generieren/Ändern zeigt.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SupportSummary {
     pub islands: usize,
     pub on_cosmetic: usize,
+}
+
+/// ORSA: gespeicherter Stand der Stützen für den Verlauf (⌘Z): Satz samt Rahmen, Kurzbericht
+/// und Fehler. Die Risikokarte gehört nicht dazu – nach dem Wiederherstellen wird sie neu
+/// berechnet ([`crate::task::stale_risk_checks`]).
+#[derive(Clone, Default)]
+pub struct SupportsSnapshot {
+    stored: Option<(Frame, SupportSet)>,
+    report: Option<SupportSummary>,
+    error: Option<String>,
+}
+
+/// Gleicher Inhalt (der Änderungszähler `rev` zählt nicht: ein erneut übernommener, gleicher
+/// Satz ist keine Änderung).
+impl PartialEq for SupportsSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        let same_set = match (&self.stored, &other.stored) {
+            (None, None) => true,
+            (Some((fa, a)), Some((fb, b))) => {
+                fa == fb
+                    && a.rotation_deg == b.rotation_deg
+                    && a.supports == b.supports
+                    && a.braces == b.braces
+                    && a.raft == b.raft
+                    && a.next_id == b.next_id
+            }
+            _ => false,
+        };
+        same_set && self.report == other.report && self.error == other.error
+    }
 }
 
 impl From<&supportgen::SupportReport> for SupportSummary {
@@ -210,6 +240,30 @@ impl Supports {
     pub fn invalidate_cache(&mut self) {
         self.mesh.take();
         self.buffers.take();
+    }
+
+    /// Stand für den Verlauf.
+    pub fn snapshot(&self) -> SupportsSnapshot {
+        SupportsSnapshot {
+            stored: self.frame.zip(self.set.clone()),
+            report: self.report.clone(),
+            error: self.error.clone(),
+        }
+    }
+
+    /// Stand aus dem Verlauf wiederherstellen (Modell mit Netz `mesh` steht schon in seiner
+    /// Lage). Neuer Stand: Risikokarte ungültig, sie wird im Hintergrund neu berechnet.
+    pub fn restore(&mut self, snapshot: SupportsSnapshot, mesh: &Mesh) {
+        let (frame, set) = snapshot.stored.unzip();
+        self.set = set;
+        self.frame = frame;
+        self.turn = None;
+        self.placement = None;
+        self.report = snapshot.report;
+        self.error = snapshot.error;
+        self.changed();
+        self.invalidate_cache();
+        self.set_transform(mesh.position(), mesh.scale(), mesh.rotation());
     }
 
     pub fn clear(&mut self) {
