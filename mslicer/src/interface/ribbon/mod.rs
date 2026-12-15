@@ -421,6 +421,7 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
                 .clicked()
                 .then(|| app.state.selected_supports.clear());
             overhang_toggle(app, ui);
+            risks_toggle(app, ui);
         });
     });
 
@@ -887,6 +888,11 @@ fn view_tab(app: &mut App, ui: &mut Ui) {
                     .then(|| app.config.render.markers = !on);
             }
         });
+        // ORSA: Risiko-Overlay und Querstreben (nur Anzeige; Slicen behält die Streben)
+        ui.vertical(|ui| {
+            risks_toggle(app, ui);
+            braces_toggle(app, ui);
+        });
     });
     group(ui, tr!("Guides"), |ui| {
         ui.vertical(|ui| {
@@ -984,6 +990,32 @@ fn overhang_toggle(app: &mut App, ui: &mut Ui) {
     let on = app.config.render.overhangs.0;
     if toggle_small(ui, icon!("overhang"), tr!("Overhangs"), on) {
         app.config.render.overhangs.0 = !on;
+    }
+}
+
+/// Risiko-Overlay ein/aus (Stützen › Manuell und Ansicht › Darstellung); Zustand im Tooltip.
+fn risks_toggle(app: &mut App, ui: &mut Ui) {
+    let on = !app.state.risks_hidden;
+    let image = Image::new(icon!("risk").for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0));
+    let button = Button::image_and_text(image, RichText::new(tr!("Risks")).size(12.5)).selected(on).frame_when_inactive(on);
+    if ui.add(button).on_hover_text(crate::interface::risk_overlay::toggle_hover(on)).clicked() {
+        app.state.risks_hidden = on;
+        if on {
+            app.state.risk_focus = None;
+        }
+    }
+}
+
+/// Querstreben in der 3D-Ansicht ein/aus (gespeichert). Zustand im Tooltip und als Markierung
+/// des Knopfs; ausgeblendet steht zusätzlich ein Hinweis in der Halt-Karte.
+fn braces_toggle(app: &mut App, ui: &mut Ui) {
+    let on = app.config.ui.show_braces;
+    let image = Image::new(icon!("brace").for_ui(ui)).fit_to_exact_size(Vec2::splat(16.0));
+    let button = Button::image_and_text(image, RichText::new(tr!("Braces")).size(12.5)).selected(on).frame_when_inactive(on);
+    let hover = if on { tr!("Braces shown – click to hide them in the view (slicing always keeps them)") } else { tr!("Braces hidden in the view – click to show them (slicing always keeps them)") };
+    if ui.add(button).on_hover_text(hover).clicked() {
+        app.config.ui.show_braces = !on;
+        app.save_config();
     }
 }
 

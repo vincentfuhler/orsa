@@ -31,6 +31,10 @@ fn project(vp: &Matrix4<f32>, rect: Rect, p: Vector3<f32>) -> Option<Pos2> {
     ))
 }
 
+/// Farbe der Markierungen (Inseln ohne Halt): helles Rot mit weißem Ring. Das Risiko-Rot des
+/// Overlays ist bewusst ein anderes (tiefes Karmin, `render::workspace::model::RISK_RED`).
+pub(crate) const ISLAND_MARKER: Color32 = Color32::from_rgb(222, 60, 60);
+
 /// Markierungen als kleine Punkte; `pointer`: Zeigerposition (Name beim Überfahren).
 pub fn markers(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>, pointer: Option<Pos2>) {
     let Some(live) = app.live.as_ref() else { return };
@@ -38,7 +42,7 @@ pub fn markers(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>, poin
         return;
     }
     let painter = painter.with_clip_rect(rect);
-    let fill = Color32::from_rgb(222, 60, 60);
+    let fill = ISLAND_MARKER;
     let ring = Stroke::new(1.5_f32, Color32::from_white_alpha(230));
     let mut hovered = None;
     for group in live.markers() {

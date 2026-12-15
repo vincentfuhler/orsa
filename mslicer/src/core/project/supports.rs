@@ -22,7 +22,10 @@ use supportgen::{FaceRanges, RiskMap, RiskThresholds, SupportReport, SupportSet}
 use tracing::info;
 use wgpu::Device;
 
-use crate::{core::state::PreviewModel, render::util::MeshBuffers};
+use crate::{
+    core::{project::risk_overlay::RiskOverlay, state::PreviewModel},
+    render::util::MeshBuffers,
+};
 
 /// Stützen-ID (= `supportgen::Support::id`, stabil über Bearbeiten und Neu-Generieren).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,6 +62,8 @@ pub struct EngineInput {
     pub mesh: meshkit::Mesh,
     pub cosmetic: Cosmetic,
     pub frame: Frame,
+    /// Je Dreieck von `mesh` sein Dreieck im ORSA-Netz (Verschweißen entfernt entartete)
+    pub face_origin: Vec<u32>,
 }
 
 impl EngineInput {
@@ -91,6 +96,12 @@ impl EngineInput {
             out.faces.push([base, base + 1, base + 2]);
         }
         let face_map = out.weld_map();
+        let mut face_origin = vec![0; out.faces.len()];
+        for (i, f) in face_map.iter().enumerate() {
+            if let Some(f) = f {
+                face_origin[*f as usize] = i as u32;
+            }
+        }
         let faces = visible_faces
             .iter()
             .flatten()
@@ -102,6 +113,17 @@ impl EngineInput {
             mesh: out,
             cosmetic: Cosmetic { cones: Vec::new(), faces },
             frame: Frame { rotation: rotation.into(), scale: scale.into(), anchor: anchor.into() },
+            face_origin,
+        }
+    }
+
+    /// Dreiecke der Zonen (`RiskZone::faces`, Indizes in `mesh`) → Dreiecke des ORSA-Netzes
+    /// (für das Overlay; die Karte bleibt sonst die der Engine).
+    pub fn model_faces(&self, map: &mut RiskMap) {
+        for z in &mut map.zones {
+            for f in &mut z.faces {
+                *f = self.face_origin.get(*f as usize).copied().unwrap_or(*f);
+            }
         }
     }
 }
@@ -185,6 +207,19 @@ pub struct Supports {
 
     mesh: Option<(Mesh, FaceRanges)>,
     buffers: Option<MeshBuffers>,
+    /// Risiko-Overlay zur aktuellen Karte und zum Stützen-Netz (nur bei Änderung neu gebaut)
+    overlay: Option<RiskOverlay>,
+}
+
+/// Zone der Risikokarte in Weltlage (siehe [`Supports::zone_world`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoneWorld {
+    /// Ort der Zone (`at_mm`) und Radius um ihn (`radius_mm`)
+    pub anchor: Vector3<f32>,
+    pub anchor_radius: f32,
+    /// Kugel um die ganze Zone (Hülle)
+    pub center: Vector3<f32>,
+    pub radius: f32,
 }
 
 /// Was die Halt-Karte nach Generieren/Ändern zeigt.
@@ -276,6 +311,7 @@ impl Supports {
     pub fn invalidate_cache(&mut self) {
         self.mesh.take();
         self.buffers.take();
+        self.overlay.take();
     }
 
     /// Stand für den Verlauf.
@@ -329,6 +365,7 @@ impl Supports {
     /// Satz geändert: Risikokarte gilt nicht mehr.
     fn changed(&mut self) {
         self.epoch += 1;
+        self.overlay = None;
         self.risks = None;
         self.risks_pending = None;
         self.risks_failed = None;
@@ -362,10 +399,66 @@ impl Supports {
             return;
         }
         self.risks_pending = None;
+        self.overlay = None;
         match risks {
             Some(r) => self.risks = Some(r),
             None => self.risks_failed = Some(epoch),
         }
+    }
+
+    /// Risiko-Overlay (gelbe und rote Bereiche an Modell und Stützen) zur aktuellen Karte;
+    /// gebaut beim ersten Abruf nach einer neuen Karte bzw. einem neuen Stützen-Netz.
+    pub fn overlay(&mut self) -> Option<&RiskOverlay> {
+        self.risks()?;
+        if self.overlay.is_none() {
+            self.mesh();
+            let ranges = self.mesh.as_ref().map(|(_, r)| r);
+            self.overlay = Some(RiskOverlay::build(self.risks.as_ref()?, ranges));
+        }
+        self.overlay.as_ref()
+    }
+
+    /// Zone `id` der aktuellen Karte in Weltlage: Anker (`at_mm`) und eine Kugel (Mitte,
+    /// Radius), die die ganze Zone umschließt – Ziel der Kamera bei „Zeigen“.
+    pub fn zone_world(&self, id: u32) -> Option<ZoneWorld> {
+        let set = self.active()?;
+        let zone = self.risks()?.zones.iter().find(|z| z.id == id)?;
+        let (frame, dz, (position, ..)) = (self.frame?, self.turn?, self.placement?);
+        let off = Vector3::z() * set.model_z_offset();
+        let world = |p: Vector3<f32>| frame.to_world(set, p + off, position, dz);
+        let at = Vector3::from(zone.at_mm);
+        let (center, radius) = match zone.box_mm {
+            Some([lo, hi]) => {
+                let (lo, hi) = (Vector3::from(lo), Vector3::from(hi));
+                ((lo + hi) * 0.5, ((hi - lo).norm() * 0.5).max(supportgen::risk::MIN_RADIUS_MM))
+            }
+            None => (at, zone.radius_mm.max(supportgen::risk::MIN_RADIUS_MM)),
+        };
+        Some(ZoneWorld { anchor: world(at), anchor_radius: zone.radius_mm.max(supportgen::risk::MIN_RADIUS_MM), center: world(center), radius })
+    }
+
+    /// Dreiecke der Querstreben im Stützen-Netz (`print_meshes` legt sie lückenlos hinter die
+    /// Stützen) – zum Ausblenden in der Anzeige; Slicen und Export behalten sie.
+    pub fn brace_faces(&self) -> Option<std::ops::Range<u32>> {
+        let (_, ranges) = self.mesh.as_ref()?;
+        let start = ranges.braces.first()?.start;
+        let end = ranges.braces.last()?.end;
+        (end > start).then_some(start..end)
+    }
+
+    /// In der Anzeige ausgeblendete Dreiecke des Stützen-Netzes: die Querstreben, wenn
+    /// `show_braces` aus ist. Das Netz selbst ([`Self::mesh`], auch fürs Slicen) bleibt gleich.
+    pub fn hidden_faces(&mut self, show_braces: bool) -> Option<std::ops::Range<u32>> {
+        if show_braces {
+            return None;
+        }
+        self.mesh();
+        self.brace_faces()
+    }
+
+    /// Hat der Satz (passend zur Lage) Querstreben?
+    pub fn has_braces(&self) -> bool {
+        self.active().is_some_and(|s| !s.braces.is_empty())
     }
 
     pub fn get(&self, id: SupportId) -> Option<SupportInfo> {

@@ -36,6 +36,9 @@ pub struct UiConfig {
     /// mslicer-ai: Karten über der 3D-Ansicht (links „Objekte“, rechts Ergebnis des Reiters)
     pub objects_card: bool,
     pub result_card: bool,
+    /// ORSA: Querstreben der Stützen in der 3D-Ansicht zeigen (nur Anzeige – Slicen und Export
+    /// enthalten sie immer); Ansicht › Darstellung › Streben
+    pub show_braces: bool,
     /// mslicer-ai: Protokoll-Fenster (Ansicht › Fenster › Bereiche)
     pub logs: bool,
     /// mslicer-ai: Chat-Leiste rechts auf den schmalen Streifen eingeklappt (⌘J)
@@ -209,6 +212,7 @@ impl Default for UiConfig {
             hover_overlay_detail: false,
             objects_card: true,
             result_card: true,
+            show_braces: true,
             logs: false,
             assistant_collapsed: false,
             chat_width_frac: 1.0 / 3.0,

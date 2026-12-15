@@ -309,3 +309,143 @@ fn risk_map_names_suction_cup_like_assistant() {
     assert_eq!(green.level, Level::Green, "{:#?}", green.zones);
     assert_eq!(green.tag(), "Keine Risiken erkannt · unkalibriert");
 }
+
+/// Risikokarte wie im Task `CheckRisks`: im Rahmen des Satzes rechnen, Dreiecke der Zonen in
+/// Dreiecke des ORSA-Netzes umrechnen, übernehmen.
+fn with_risks(mut model: Model) -> Model {
+    let input = EngineInput::new(&model.mesh, &model.visible_faces, None);
+    let (set, report) = run_generate(&input, None, &Preset::Normal.params(), true);
+    model.supports.replace(set.clone(), input.frame, Origin::Ribbon, &model.mesh);
+    let epoch = model.supports.start_risks().unwrap();
+    let (frame, _) = model.supports.active_frame().unwrap();
+    let input = EngineInput::new(&model.mesh, &model.visible_faces, Some(&frame));
+    let mut map = super::supports::compute_risks(&input, &set, Some(&report));
+    input.model_faces(&mut map);
+    model.supports.finish_risks(epoch, Some(map));
+    model
+}
+
+/// Paket 9: Der Anker einer Zone liegt in Weltlage an den Dreiecken der Zone – auch nachdem das
+/// Modell verschoben und um Z gedreht wurde. Die Dreiecke kommen über die Umrechnung
+/// Engine-Netz → ORSA-Netz (ein entartetes Dreieck vorn verschiebt alle Indizes um eins).
+#[test]
+fn risk_zone_anchor_follows_model() {
+    let mut cup = testmodels::cup();
+    let v = cup.vertices[0];
+    let base = cup.vertices.len() as u32;
+    cup.vertices.extend([v, v, v]);
+    cup.faces.insert(0, [base, base + 1, base + 2]);
+    let mut model = with_risks(orsa_model(&cup, Vector3::new(12.0, -7.0, 0.0), Vector3::new(0.0, 0.0, 0.4)));
+    let zone = model.supports.risks().unwrap().zones.iter().find(|z| z.kind == supportgen::RiskKind::SuctionCup).expect("Saugnapf").clone();
+    assert!(!zone.faces.is_empty() && !zone.faces.contains(&0), "entartetes Dreieck 0 gehört nie dazu");
+    let platform = Vector3::repeat(common::units::Milimeters::new(500.0));
+    let check = |model: &Model, what: &str| {
+        let world = model.supports.zone_world(zone.id).expect("Zone in Weltlage");
+        // Dreiecke der Zone im ORSA-Netz, mit der Lage des Modells in die Welt
+        let tf = model.mesh.transformation_matrix();
+        let (mut lo, mut hi, mut sum, mut n) = (Vector3::repeat(f32::INFINITY), Vector3::repeat(f32::NEG_INFINITY), Vector3::zeros(), 0.0);
+        for &f in &zone.faces {
+            for &i in &model.mesh.faces()[f as usize] {
+                let p = (tf * model.mesh.vertices()[i as usize].push(1.0)).xyz();
+                lo = lo.inf(&p);
+                hi = hi.sup(&p);
+                sum += p;
+                n += 1.0;
+            }
+        }
+        let mid = sum / n;
+        // Becher: Napf rotationssymmetrisch – Anker auf der Achse, in der Höhe der Mulde
+        assert!((world.anchor.xy() - mid.xy()).norm() < 0.5, "{what}: Anker {} vs. Napf {}", world.anchor, mid);
+        assert!(world.anchor.z > lo.z - 0.5 && world.anchor.z < hi.z + 0.5, "{what}: Höhe {}", world.anchor.z);
+        // die Kugel der Zone umschließt die Napf-Fläche
+        for p in [lo, hi] {
+            assert!((p - world.center).norm() <= world.radius + 0.5, "{what}: Napf außerhalb der Zone");
+        }
+    };
+    check(&model, "Start");
+    let pos = model.mesh.position();
+    model.set_position(&platform, pos + Vector3::new(-20.0, 9.0, 0.0));
+    check(&model, "verschoben");
+    let rot = model.mesh.rotation();
+    model.set_rotation(&platform, rot + Vector3::new(0.0, 0.0, 1.1));
+    assert!(model.supports.risks().is_some(), "Drehen um Z behält die Karte");
+    check(&model, "um Z gedreht");
+}
+
+/// Paket 9: „Lange Stützen“ – in Weltlage liegt der Anker am Kontakt der längsten Stütze, und
+/// das Overlay färbt genau die Dreiecke dieser Stützen im Stützen-Netz.
+#[test]
+fn risk_overlay_colors_listed_supports() {
+    let mut model = with_supports(orsa_model(&testmodels::cube(), Vector3::new(4.0, 1.0, 0.0), Vector3::zeros()), Preset::Normal);
+    let mut set = model.supports.active().unwrap().clone();
+    let (frame, _) = model.supports.active_frame().unwrap();
+    let long: Vec<u32> = set.supports.iter().step_by(9).map(|s| s.id).collect();
+    for s in set.supports.iter_mut().filter(|s| long.contains(&s.id)) {
+        s.landing[2] = s.contact[2] - 45.0;
+    }
+    model.supports.replace(set.clone(), frame, Origin::Ribbon, &model.mesh);
+    let epoch = model.supports.start_risks().unwrap();
+    let input = EngineInput::new(&model.mesh, &model.visible_faces, Some(&frame));
+    let mut map = super::supports::compute_risks(&input, &set, None);
+    input.model_faces(&mut map);
+    model.supports.finish_risks(epoch, Some(map));
+    let zone = model.supports.risks().unwrap().zones.iter().find(|z| z.kind == supportgen::RiskKind::LongSupport).expect("lange Stützen").clone();
+    let mut ids = zone.supports.clone();
+    ids.sort_unstable();
+    assert_eq!(ids, long);
+    let (_, ranges) = model.supports.mesh().clone().unwrap();
+    let overlay = model.supports.overlay().expect("Overlay").clone();
+    let z = overlay.zone(zone.id).unwrap();
+    let expected = super::risk_overlay::spans(long.iter().flat_map(|&id| ranges.of(id).unwrap()).collect());
+    assert_eq!(z.supports, expected);
+    assert!(z.model.is_empty());
+    // Anker = Kontakt der längsten Stütze, in Weltlage wie die Stütze selbst
+    let top = set.supports.iter().filter(|s| long.contains(&s.id)).max_by(|a, b| a.length_mm().total_cmp(&b.length_mm()).then(b.id.cmp(&a.id))).unwrap();
+    let info = model.supports.get(super::supports::SupportId(top.id)).unwrap();
+    let world = model.supports.zone_world(zone.id).unwrap();
+    assert!((world.anchor - info.points[0]).norm() < 1e-3, "{} vs {}", world.anchor, info.points[0]);
+    // Overlay wird nur bei neuer Karte neu gebaut
+    let again = model.supports.overlay().unwrap().clone();
+    assert_eq!(again, overlay);
+}
+
+/// Schalter „Streben“: ausgeblendet sind genau die Dreiecke der Querstreben (Anzeige-Netz);
+/// das Netz selbst – dasselbe, das ORSA slict – bleibt `print_meshes`. Ausgeblendet zeigt die
+/// Halt-Karte den Hinweis „Streben ausgeblendet“. Standard: Streben an; ältere Konfigurationen
+/// ohne den Eintrag ebenso.
+#[test]
+fn braces_toggle_changes_display_only() {
+    let mut model = with_supports(orsa_model(&testmodels::island_hook(), Vector3::zeros(), Vector3::zeros()), Preset::Normal);
+    let set = model.supports.active().unwrap().clone();
+    assert!(!set.braces.is_empty(), "Haken hat Querstreben");
+    let (raw, ranges) = supportgen::print_meshes(&set);
+    let print = model.supports.mesh().clone().unwrap().0;
+    assert!(model.supports.hidden_faces(true).is_none());
+    let hidden = model.supports.hidden_faces(false).expect("Streben ausblendbar");
+    assert_eq!(hidden.start, ranges.braces.first().unwrap().start);
+    assert_eq!(hidden.end, ranges.braces.last().unwrap().end);
+    assert!(hidden.end > hidden.start);
+    // keine Stütze und kein Raft liegt im ausgeblendeten Bereich
+    assert!(ranges.supports.iter().all(|r| r.faces.end <= hidden.start));
+    assert!(ranges.raft.as_ref().is_none_or(|r| r.start >= hidden.end));
+    // Netz (Slicen, Export) unverändert und vollständig
+    let after = model.supports.mesh().clone().unwrap().0;
+    assert_eq!(after.faces(), print.faces());
+    assert_eq!(after.faces().len(), raw.faces.len());
+    assert_eq!(after.vertices().len(), raw.vertices.len());
+
+    use crate::interface::cards::braces_hint;
+    assert!(braces_hint(false, &model.supports), "Hinweis bei ausgeblendeten Streben");
+    assert!(!braces_hint(true, &model.supports));
+    let plain = with_supports(orsa_model(&testmodels::cube(), Vector3::zeros(), Vector3::zeros()), Preset::Normal);
+    assert!(plain.supports.active().unwrap().braces.is_empty());
+    assert!(!braces_hint(false, &plain.supports), "ohne Streben nichts auszublenden");
+
+    let ui = crate::core::config::ui::UiConfig::default();
+    assert!(ui.show_braces);
+    let old: crate::core::config::ui::UiConfig = toml::from_str("theme = \"Dark\"").unwrap();
+    assert!(old.show_braces);
+    let off = crate::core::config::ui::UiConfig { show_braces: false, ..Default::default() };
+    let back: crate::core::config::ui::UiConfig = toml::from_str(&toml::to_string(&off).unwrap()).unwrap();
+    assert!(!back.show_braces, "Einstellung wird gespeichert");
+}

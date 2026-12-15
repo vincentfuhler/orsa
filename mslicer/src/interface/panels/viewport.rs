@@ -77,6 +77,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
             app.state.auto_fit = Some(AutoFit { at, rect, bounds: basis });
         }
     }
+    // ORSA: „Zeigen“ einer Risiko-Zone – Kamera gleitet hin, Zone pulsiert
+    crate::interface::risk_overlay::update(app, ctx, rect, now);
     if app.state.camera_fit.step(&mut app.camera, now) {
         ctx.request_repaint();
     }
@@ -187,6 +189,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let callback = app.get_workspace_render_callback(size);
     painter.add(Callback::new_paint_callback(rect, callback));
     crate::interface::scene_hints::markers(app, painter, rect, &vp, response.hover_pos());
+    crate::interface::risk_overlay::pulse_ring(app, painter, rect, &vp);
 
     paint_area_selection(painter, app, &rect, px);
     let gizmo = app.config.render.basis_size;
@@ -196,6 +199,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     } else {
         tool_keys_and_hint(app, ui, &rect);
     }
+    crate::interface::risk_overlay::legend(app, ctx, rect);
     crate::interface::cards::ui(app, ctx, rect, true);
     crate::interface::scene_hints::orient_preview(app, ctx, ui, rect, &vp);
 

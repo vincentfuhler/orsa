@@ -13,6 +13,12 @@ const OVERHANG_COLOR: vec3f = vec3f(0.67, 0.65, 0.38);
 const STRIPE_PX: f32 = 7.0;
 // Tönung der Vorschau (Fläche unter dem Zeiger im Wahlmodus), dezenter als die Markierung
 const PREVIEW_MIX: f32 = 0.45;
+// ORSA: Risiko-Overlay – Fläche getönt, darauf ein Punktraster im dunklen Ton (Abstand und Radius
+// in Pixeln); Stützen flächig. Puls: Aufhellen Richtung Weiß.
+const RISK_MIX: f32 = 0.7;
+const RISK_DOT_PX: f32 = 7.0;
+const RISK_DOT_R: f32 = 1.6;
+const PULSE_MIX: f32 = 0.75;
 
 struct Context {
     transform: mat4x4f,
@@ -26,7 +32,16 @@ struct Context {
     visible: vec2u,
     preview: vec2u,
     mark_color: vec3f,
-    mark_alt: vec3f
+    mark_alt: vec3f,
+    risk_yellow: vec2u,
+    risk_red: vec2u,
+    pulse: vec2u,
+    hide: vec2u,
+    pulse_level: f32,
+    overhang_mix: f32,
+    risk_dots: u32,
+    risk_yellow_color: vec3f,
+    risk_red_color: vec3f
 }
 
 struct VertexOutput {
@@ -55,6 +70,10 @@ fn frag(
    @builtin(primitive_index) index: u32,
    in: VertexOutput
 ) -> FragmentOutput {
+    // ORSA: ausgeblendete Dreiecke (Querstreben) – weder sichtbar noch wählbar
+    if index >= ctx.hide.x && index < ctx.hide.y {
+        discard;
+    }
     let normal = screen_normal(in.world_position);
     return FragmentOutput(
         render(is_front, in, index, normal),
@@ -75,10 +94,11 @@ fn render(is_front: bool, in: VertexOutput, index: u32, normal: vec3f) -> vec4f 
         case STYLE_RENDERED: {
             var color = ctx.model_color;
             if bitcast<u32>(ctx.overhang_angle) != 0xFFFFFFFF {
-                color = mix(color, OVERHANG_COLOR, 1.0 - smoothstep(0, ctx.overhang_angle, acos(-normal.z)));
+                color = mix(color, OVERHANG_COLOR, ctx.overhang_mix * (1.0 - smoothstep(0, ctx.overhang_angle, acos(-normal.z))));
             }
 
             color = mark(color, index, in.position.xy);
+            color = risk(color, index, in.position.xy);
             color = select(color, SELECTED_COLOR, in_ranges(index, ctx.selected));
             color = select(vec3f(.5), color, is_front);
             color = select(color, OOB_COLOR, outside_build_volume(in.world_position));
@@ -106,6 +126,28 @@ fn mark(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
         return mix(color, ctx.mark_color, PREVIEW_MIX);
     }
     return color;
+}
+
+// ORSA: Risiko-Overlay (Rot vor Gelb) und Puls einer gezeigten Zone.
+fn risk(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
+    var out = color;
+    let red = in_ranges(index, ctx.risk_red);
+    if red || in_ranges(index, ctx.risk_yellow) {
+        let tone = select(ctx.risk_yellow_color, ctx.risk_red_color, red);
+        if ctx.risk_dots != 0u {
+            out = mix(color, tone, RISK_MIX);
+            let cell = fract(pixel / RISK_DOT_PX) - 0.5;
+            if length(cell) * RISK_DOT_PX < RISK_DOT_R {
+                out = tone * 0.45;
+            }
+        } else {
+            out = tone;
+        }
+    }
+    if ctx.pulse_level > 0.0 && in_ranges(index, ctx.pulse) {
+        out = mix(out, vec3f(1.0), PULSE_MIX * ctx.pulse_level);
+    }
+    return out;
 }
 
 // Bereiche `span` = (start, Anzahl) in `selected`, sortiert und ohne Überlappung: binäre Suche.

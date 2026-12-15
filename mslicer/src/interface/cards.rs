@@ -512,14 +512,31 @@ fn assistant_card(app: &App, tab: &str) -> Option<Card> {
 
 /// Karte des Assistenten; `after` läuft nach jedem Block (z. B. „Lage vorschlagen“ unter den
 /// Risiken). Zugeklappte Blöcke erscheinen als einklappbarer Abschnitt ([`fold`]).
-fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card, mut after: impl FnMut(&mut Ui, &CardBlock)) {
+/// `zones`: Zonen der Risikokarte von ORSA zum selben Stand (Text, Stufe, Id) – Risiko-Zeilen mit
+/// demselben Text bekommen „Zeigen“; ein Klick landet in `clicked`.
+fn show_assistant_card(
+    ui: &mut Ui,
+    st: &Style,
+    card: &Card,
+    zones: &[(String, supportgen::risk::Level, u32)],
+    clicked: &mut Option<u32>,
+    mut after: impl FnMut(&mut Ui, &CardBlock),
+) {
     for b in &card.blocks {
         let rows = |ui: &mut Ui| {
             for r in &b.rows {
                 let a = r.first().map(String::as_str).unwrap_or("");
                 let v = r.get(1).map(String::as_str).unwrap_or("");
                 let (tone, signal) = row_tone(r);
-                row_signal(ui, st, signal, a, v, tone);
+                let zone = signal.and_then(|_| zones.iter().find(|(t, ..)| t == a));
+                match zone {
+                    Some((_, level, id)) => {
+                        if risk_row(ui, st, *level, a, v) {
+                            *clicked = Some(*id);
+                        }
+                    }
+                    None => row_signal(ui, st, signal, a, v, tone),
+                }
             }
         };
         if collapsed(b) {
@@ -1013,11 +1030,22 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
             ui.multiply_opacity(STALE_OPACITY);
         }
         if let Some(c) = &assist {
-            show_assistant_card(ui, &st, c, |ui, b| {
+            // „Zeigen“ an den Risiko-Zeilen: Zonen der eigenen Karte zum selben Stand
+            let focus = (tab == RibbonTab::Supports).then(|| focus_model(app)).flatten();
+            let zones: Vec<_> = focus
+                .and_then(|i| app.project.models[i].supports.risks())
+                .map(|m| m.zones.iter().map(|z| (z.text.clone(), z.level, z.id)).collect())
+                .unwrap_or_default();
+            let mut clicked = None;
+            show_assistant_card(ui, &st, c, &zones, &mut clicked, |ui, b| {
                 if tab == RibbonTab::Supports && block_has_flat_underside(b) {
                     suggest_placement(app, ui, &st);
                 }
             });
+            if let (Some(id), Some(i)) = (clicked, focus) {
+                let model = app.project.models[i].id;
+                crate::interface::risk_overlay::show_zone(&mut app.state, model, id);
+            }
         } else {
             match tab {
                 RibbonTab::Model => mesh_result(app, ui, &st),
@@ -1198,35 +1226,43 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
     let model = focus.map(|i| &app.project.models[i]);
     let set = model.and_then(|m| m.supports.active());
     let changed = focus.is_some_and(|i| crate::interface::panels::supports::settings_changed(&app.project, i));
+    // Zeilen nach Wichtigkeit; höchstens [`MAX_SUPPORT_ROWS`] im Block, der Rest unter „Details“
+    let mut rows: Vec<(String, String, Tone)> = vec![(tr!("Count").to_owned(), count, Tone::Normal)];
+    let sel = &app.state.selected_supports;
+    if sel.count() > 0 {
+        let text = format!("{} ({})", thousands(sel.count()), crate::i18n::count(sel.model_count(), tr!("model"), tr!("models")));
+        rows.push((tr!("Selected").to_owned(), text, Tone::Normal));
+    }
+    if let Some(set) = set.filter(|s| !s.supports.is_empty()) {
+        let longest = set.supports.iter().map(|s| s.length_mm()).fold(0.0, f32::max);
+        let tone = if longest >= LONG_SUPPORT_MM { Tone::Warn } else { Tone::Normal };
+        rows.push((tr!("Longest support").to_owned(), format!("{} mm", de(longest, 0)), tone));
+    }
+    if let Some(r) = model.and_then(|m| m.supports.report.as_ref()).filter(|_| set.is_some()) {
+        let tone = if r.islands > 0 { Tone::Warn } else { Tone::Normal };
+        rows.push((tr!("Islands without hold").to_owned(), thousands(r.islands), tone));
+        if r.on_cosmetic > 0 {
+            rows.push((tr!("Contacts on visible faces").to_owned(), thousands(r.on_cosmetic), Tone::Warn));
+        }
+    }
+    rows.push((tr!("Preset").to_owned(), preset, Tone::Normal));
+    if let Some(set) = set {
+        let own = set.locked().count();
+        if own > 0 {
+            rows.push((tr!("of which placed by you").to_owned(), thousands(own), Tone::Normal));
+        }
+        let on_model = set.supports.iter().filter(|s| s.on_model).count();
+        if on_model > 0 {
+            rows.push((tr!("Standing on the model").to_owned(), thousands(on_model), Tone::Normal));
+        }
+    }
+    let more = rows.split_off(rows.len().min(MAX_SUPPORT_ROWS));
+    let braces_hidden = model.is_some_and(|m| braces_hint(app.config.ui.show_braces, &m.supports));
+    let mut show_braces = false;
     block(ui, st, tr!("Supports"), "", Tone::Weak, |ui| {
-        row(ui, st, tr!("Count"), &count, Tone::Normal);
-        if let Some(set) = set {
-            let own = set.locked().count();
-            if own > 0 {
-                row(ui, st, tr!("of which placed by you"), &thousands(own), Tone::Normal);
-            }
-            let longest = set.supports.iter().map(|s| s.length_mm()).fold(0.0, f32::max);
-            if !set.supports.is_empty() {
-                let tone = if longest >= LONG_SUPPORT_MM { Tone::Warn } else { Tone::Normal };
-                row(ui, st, tr!("Longest support"), &format!("{} mm", de(longest, 0)), tone);
-            }
-            let on_model = set.supports.iter().filter(|s| s.on_model).count();
-            if on_model > 0 {
-                row(ui, st, tr!("Standing on the model"), &thousands(on_model), Tone::Normal);
-            }
+        for (a, b, tone) in rows {
+            row(ui, st, &a, &b, tone);
         }
-        if let Some(r) = model.and_then(|m| m.supports.report.as_ref()).filter(|_| set.is_some()) {
-            let tone = if r.islands > 0 { Tone::Warn } else { Tone::Normal };
-            row(ui, st, tr!("Islands without hold"), &thousands(r.islands), tone);
-            if r.on_cosmetic > 0 {
-                row(ui, st, tr!("Contacts on visible faces"), &thousands(r.on_cosmetic), Tone::Warn);
-            }
-        }
-        let sel = &app.state.selected_supports;
-        if sel.count() > 0 {
-            row(ui, st, tr!("Selected"), &format!("{} ({})", thousands(sel.count()), crate::i18n::count(sel.model_count(), tr!("model"), tr!("models"))), Tone::Normal);
-        }
-        row(ui, st, tr!("Preset"), &preset, Tone::Normal);
         if changed {
             note(ui, st, tr!("Settings changed – generate again"));
         } else if model.is_some_and(|m| m.supports.from_assistant()) {
@@ -1235,7 +1271,20 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         if let Some(e) = model.and_then(|m| m.supports.error.as_deref()) {
             note(ui, st, &format!("{} {e}", tr!("Support not possible:")));
         }
+        // gespeicherte Einstellung: sichtbar machen, dass Streben nur ausgeblendet sind
+        if braces_hidden {
+            let text = RichText::new(format!("{}  {}", egui_phosphor::regular::EYE_SLASH, tr!("Braces hidden"))).size(11.5).color(st.weak);
+            show_braces = ui
+                .add(Label::new(text).sense(Sense::click()))
+                .on_hover_text(tr!("Only hidden in the view – slicing keeps them. Click to show them again."))
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked();
+        }
     });
+    if show_braces {
+        app.config.ui.show_braces = true;
+        app.save_config();
+    }
     let with_set = focus.filter(|&i| app.project.models[i].supports.active().is_some());
     if let Some(i) = with_set {
         risks_block(app, ui, st, i);
@@ -1248,6 +1297,9 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
     });
     fold(ui, st, "mslicer_ai_card_fold_Details", tr!("Details"), |ui| {
         block_body(ui, st, false, |ui| {
+            for (a, b, tone) in more {
+                row(ui, st, &a, &b, tone);
+            }
             if let Some((q, target)) = hold {
                 let text = format!("{} % ({} {} %)", de(q, 2), tr!("target"), de(target, 1));
                 row(ui, st, tr!("Hold ratio (min.)"), &text, if q < target { Tone::Warn } else { Tone::Normal });
@@ -1257,11 +1309,44 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
     });
 }
 
+/// Höchstzahl Zeilen im Block „Stützen“ der Halt-Karte (UI/UX: keine Zahlenwand); der Rest
+/// steht unter „Details“.
+const MAX_SUPPORT_ROWS: usize = 5;
+
+/// Hinweis „Streben ausgeblendet“ in der Halt-Karte: Streben in der Anzeige aus und der Satz hat
+/// welche (sonst gibt es nichts auszublenden).
+pub(crate) fn braces_hint(show_braces: bool, supports: &crate::core::project::supports::Supports) -> bool {
+    !show_braces && supports.has_braces()
+}
+
 /// Ab dieser Länge gilt eine Stütze als lang (wie die Karte des Assistenten: Schwelle 40 mm).
 const LONG_SUPPORT_MM: f32 = 40.0;
 
-/// Block „Risiken“ der Halt-Karte: Tag und Top-3 der Engine (dieselben Texte wie in der Karte
-/// des Assistenten), bei großer flacher Unterseite der Knopf „Lage vorschlagen“.
+/// Breite des Knopfs „Zeigen“ hinter einer Risiko-Zeile.
+const SHOW_WIDTH: f32 = 50.0;
+
+/// Risiko-Zeile mit Ampelpunkt und Knopf „Zeigen“ dahinter; `true` bei Klick.
+fn risk_row(ui: &mut Ui, st: &Style, level: supportgen::risk::Level, a: &str, b: &str) -> bool {
+    let total = ui.available_width();
+    let mut clicked = false;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let w = total - SHOW_WIDTH - 6.0;
+        ui.allocate_ui(vec2(w, 0.0), |ui| {
+            ui.set_width(w);
+            row_signal(ui, st, Some(Signal::of_level(level)), a, b, Tone::of_level(level));
+        });
+        let text = RichText::new(crate::i18n::tr_ctx("risk zone", "Show")).size(11.0).color(st.value);
+        clicked = ui
+            .add_sized(vec2(SHOW_WIDTH, 18.0), Button::new(text).corner_radius(CornerRadius::same(2)))
+            .on_hover_text(tr!("Move the view to this spot and let it flash"))
+            .clicked();
+    });
+    clicked
+}
+
+/// Block „Risiken“ der Halt-Karte von ORSA: Tag, die Top-3 (dazu ggf. die flache Unterseite) je
+/// mit „Zeigen“, der Rest aufklappbar unter „Alle (n)“.
 fn risks_block(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
     let supports = &app.project.models[i].supports;
     let Some(map) = supports.risks() else {
@@ -1271,18 +1356,38 @@ fn risks_block(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
     };
     let tag = map.tag();
     // Auswahl und Texte der Engine wie in der Karte des Assistenten: Top-3 (Stützen- und
-    // Analyse-Risiken wie Saugnapf, Hohlraum, Harzfalle), „flache Unterseite“ immer, Rest gezählt.
-    // Jede Risiko-Zeile in der Farbe ihrer Stufe mit Ampelpunkt, der Tag in der schwersten Stufe.
-    let rows = map.summary_levels_de(3);
-    block(ui, st, tr!("Risks"), &tag, Tone::of_level(map.level), |ui| {
-        for (level, [a, b]) in &rows {
-            match level {
-                Some(level) => row_signal(ui, st, Some(Signal::of_level(*level)), a, b, Tone::of_level(*level)),
-                None => row(ui, st, a, b, Tone::Normal),
+    // Analyse-Risiken wie Saugnapf, Hohlraum, Harzfalle), „flache Unterseite“ immer, Rest
+    // aufklappbar. Jede Risiko-Zeile in der Farbe ihrer Stufe mit Ampelpunkt und „Zeigen“.
+    type Line = (u32, supportgen::risk::Level, String, String);
+    let line = |z: &supportgen::RiskZone| (z.id, z.level, z.text.clone(), z.value_text.clone());
+    let shown: Vec<Line> = map.shown(3).into_iter().map(line).collect();
+    let rest: Vec<Line> = map.zones.iter().filter(|z| !shown.iter().any(|s| s.0 == z.id)).map(line).collect();
+    let (level, total, flat) = (map.level, map.zones.len(), map.flat_underside().is_some());
+    let model = app.project.models[i].id;
+    let mut clicked = None;
+    block(ui, st, tr!("Risks"), &tag, Tone::of_level(level), |ui| {
+        for (id, level, a, b) in &shown {
+            if risk_row(ui, st, *level, a, b) {
+                clicked = Some(*id);
             }
         }
     });
-    if map.flat_underside().is_some() {
+    if !rest.is_empty() {
+        let title = format!("{} ({})", tr!("All"), crate::i18n::thousands(total));
+        fold(ui, st, "orsa_card_fold_all_risks", &title, |ui| {
+            block_body(ui, st, false, |ui| {
+                for (id, level, a, b) in &rest {
+                    if risk_row(ui, st, *level, a, b) {
+                        clicked = Some(*id);
+                    }
+                }
+            });
+        });
+    }
+    if let Some(id) = clicked {
+        crate::interface::risk_overlay::show_zone(&mut app.state, model, id);
+    }
+    if flat {
         suggest_placement(app, ui, st);
     }
 }

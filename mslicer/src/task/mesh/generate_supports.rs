@@ -124,6 +124,8 @@ impl Task for GenerateSupports {
             .into_poll_result(|outcome| {
                 if self.regenerated && outcome.is_ok() {
                     app.state.selected_supports.clear();
+                    // Risiko-Overlay ist nach dem Generieren an (UI/UX F5)
+                    app.state.risks_hidden = false;
                 }
                 let Some(model) = app.project.model(self.model) else {
                     return PollResult::complete();
@@ -208,7 +210,10 @@ impl CheckRisks {
             epoch,
             handle: TaskThread::spawn(move || {
                 let input = EngineInput::new(&mesh, &faces, Some(&frame));
-                compute_risks(&input, &set, report.as_ref())
+                let mut map = compute_risks(&input, &set, report.as_ref());
+                // Dreiecke fürs Overlay in Dreiecke des ORSA-Netzes umrechnen
+                input.model_faces(&mut map);
+                map
             }),
         })
     }

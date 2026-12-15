@@ -29,6 +29,33 @@ pub struct AutoFit {
     pub bounds: [i64; 6],
 }
 
+/// ORSA: „Zeigen“ einer Zone der Risikokarte (Halt-Karte): Kamera gleitet zur Zone, die Zone
+/// pulsiert [`RiskFocus::PULSE`] lang.
+#[derive(Clone, Copy, Debug)]
+pub struct RiskFocus {
+    pub model: ModelId,
+    /// `RiskZone::id` der aktuellen Karte
+    pub zone: u32,
+    pub at: Instant,
+    /// Kamera-Gleiten noch nicht gestartet (braucht die Größe der 3D-Ansicht)
+    pub glide: bool,
+}
+
+impl RiskFocus {
+    pub const PULSE: std::time::Duration = std::time::Duration::from_secs(2);
+
+    pub fn new(model: ModelId, zone: u32) -> Self {
+        Self { model, zone, at: Instant::now(), glide: true }
+    }
+
+    /// Helligkeit des Pulses (0–1) zum Zeitpunkt `now`; `None` nach [`Self::PULSE`].
+    pub fn pulse(&self, now: Instant) -> Option<f32> {
+        let t = now.saturating_duration_since(self.at).as_secs_f32();
+        // drei weiche Pulse in 2 s
+        (t < Self::PULSE.as_secs_f32()).then(|| 0.5 - 0.5 * (t * 1.5 * std::f32::consts::TAU).cos())
+    }
+}
+
 // todo: organize this...
 #[derive(Default)]
 pub struct UiState {
@@ -74,6 +101,10 @@ pub struct UiState {
     /// mslicer-ai: letztes „Alles anzeigen“ – kurz danach wird erneut eingepasst, falls sich die
     /// Ansicht oder die Hülle der Modelle noch ändert, solange der Nutzer die Kamera nicht bewegt.
     pub auto_fit: Option<AutoFit>,
+    /// ORSA: Risiko-Overlay ausgeblendet (Schalter „Risiken“; nach dem Generieren wieder an)
+    pub risks_hidden: bool,
+    /// ORSA: „Zeigen“ einer Risiko-Zone – Kamera fährt hin, die Zone pulsiert
+    pub risk_focus: Option<RiskFocus>,
 
     // slice preview
     pub preview_layer: usize,

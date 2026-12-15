@@ -34,6 +34,18 @@ use crate::{
 /// für Inseln, Orange für Überhänge). Ausgewählte Stützen färbt der Shader blau.
 pub const SUPPORT_COLOR: SRgb<f32> = SRgb { r: 0.56, g: 0.64, b: 0.58 };
 
+/// ORSA: Farben des Risiko-Overlays (sRGB). Im Farbton nah an den Signalfarben der Karten
+/// (`interface/signal.rs`: Gelb ≈ 43°, Rot ≈ 0°), damit Zeile und Fläche zusammengehören; in 3D
+/// aber kräftiger und mit Punktraster (Modell) bzw. flächig (Stützen) – so nicht zu verwechseln
+/// mit der Überhang-Tönung (blasses Oliv, gedämpft solange Risiken gefärbt sind), den Inseln
+/// (Punkte mit weißem Ring, helleres Rot) und den Sichtflächen (schräg schraffiert).
+/// Gelb: sattes Bernstein-Gelb.
+pub const RISK_YELLOW: SRgb<f32> = SRgb { r: 1.0, g: 0.80, b: 0.0 };
+/// Rot: tiefes Karminrot (dunkler und blaustichiger als das Insel-Rot).
+pub const RISK_RED: SRgb<f32> = SRgb { r: 0.72, g: 0.0, b: 0.12 };
+/// Deckkraft der Überhang-Tönung, solange das Risiko-Overlay etwas färbt (sonst 1).
+pub const OVERHANG_DAMPED: f32 = 0.3;
+
 mod bindings;
 mod pass;
 pub mod pick;

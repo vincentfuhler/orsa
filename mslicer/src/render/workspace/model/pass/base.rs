@@ -20,7 +20,7 @@ use crate::{
     render::{
         Gcx, VERTEX_BUFFER_LAYOUT,
         util::ResizingBuffer,
-        workspace::model::{MultiStage, SUPPORT_COLOR, selected::Selected},
+        workspace::model::{MultiStage, OVERHANG_DAMPED, RISK_RED, RISK_YELLOW, SUPPORT_COLOR, selected::Selected},
     },
 };
 
@@ -53,6 +53,40 @@ struct Uniforms {
     /// mslicer-ai: Kontrastfarbe der Markierung und zweiter Ton der Schraffur (sRGB)
     mark_color: Vector3<f32>,
     mark_alt: Vector3<f32>,
+    /// ORSA: Risiko-Overlay – Bereiche gelb und rot, pulsierende Zone (start, length)
+    risk_yellow: Vector2<u32>,
+    risk_red: Vector2<u32>,
+    pulse: Vector2<u32>,
+    /// ORSA: ausgeblendete Dreiecke [start, end) (Querstreben bei „Streben“ aus)
+    hide: Vector2<u32>,
+    /// ORSA: Stärke des Pulses (0–1), Deckkraft der Überhang-Tönung (gedämpft bei Risiken),
+    /// Punktraster der Risiko-Färbung (1 = Modell, 0 = Stützen: flächig)
+    pulse_level: f32,
+    overhang_mix: f32,
+    risk_dots: u32,
+    /// ORSA: Farben des Risiko-Overlays (sRGB, [`RISK_YELLOW`], [`RISK_RED`])
+    risk_yellow_color: Vector3<f32>,
+    risk_red_color: Vector3<f32>,
+}
+
+/// Bereiche des Risiko-Overlays für ein Modell: Modell [gelb, rot], Stützen [gelb, rot] und die
+/// pulsierende Zone (Modell, Stützen).
+#[derive(Default)]
+struct RiskRanges {
+    model: [Vec<[u32; 2]>; 2],
+    supports: [Vec<[u32; 2]>; 2],
+    zone: Option<(Vec<[u32; 2]>, Vec<[u32; 2]>)>,
+}
+
+/// Bereiche je Zeichnung im Speicherpuffer (sortiert, ohne Überlappung, `[start, end)`).
+#[derive(Default)]
+struct Ranges {
+    selected: Vec<[u32; 2]>,
+    visible: Vec<[u32; 2]>,
+    preview: Vec<[u32; 2]>,
+    risk_yellow: Vec<[u32; 2]>,
+    risk_red: Vec<[u32; 2]>,
+    pulse: Vec<[u32; 2]>,
 }
 
 impl BasePass {
@@ -312,7 +346,7 @@ impl BaseResources {
         gcx: &Gcx,
         app: &mut App,
         layout: &BindGroupLayout,
-        mut callback: impl FnMut(&mut App, &Gcx, ModelId) -> Vec<(Uniforms, [Vec<[u32; 2]>; 3])>,
+        mut callback: impl FnMut(&mut App, &Gcx, ModelId) -> Vec<(Uniforms, Ranges)>,
     ) {
         self.uniform_offsets.clear();
 
@@ -329,13 +363,18 @@ impl BaseResources {
             model.get_buffers(&gcx.device);
             model.supports.get_buffers(&gcx.device);
 
-            for (mut uniform, [selected, visible, preview]) in callback(app, gcx, model_id) {
-                uniform.selected = Vector2::new(selected_words.len(), selected.len()).cast();
-                selected_words.extend_from_slice(&selected);
-                uniform.visible = Vector2::new(selected_words.len(), visible.len()).cast();
-                selected_words.extend_from_slice(&visible);
-                uniform.preview = Vector2::new(selected_words.len(), preview.len()).cast();
-                selected_words.extend_from_slice(&preview);
+            for (mut uniform, r) in callback(app, gcx, model_id) {
+                let mut push = |v: &[[u32; 2]]| {
+                    let span = Vector2::new(selected_words.len(), v.len()).cast();
+                    selected_words.extend_from_slice(v);
+                    span
+                };
+                uniform.selected = push(&r.selected);
+                uniform.visible = push(&r.visible);
+                uniform.preview = push(&r.preview);
+                uniform.risk_yellow = push(&r.risk_yellow);
+                uniform.risk_red = push(&r.risk_red);
+                uniform.pulse = push(&r.pulse);
 
                 let offset = uniform_buffer.write(&uniform);
                 self.uniform_offsets.push(offset.unwrap() as u32);
@@ -369,6 +408,15 @@ impl BaseResources {
             .map(|x| x.to_radians())
             .unwrap_or(f32::from_bits(u32::MAX));
 
+        // ORSA: Risiko-Overlay (Schalter „Risiken“) und Puls einer gezeigten Zone
+        let now = std::time::Instant::now();
+        // (nicht im Wahlmodus „Sichtflächen“ – dort zählen nur die Markierungen)
+        let show_risks = !app.state.risks_hidden && app.state.face_pick.is_none();
+        let focus = app.state.risk_focus.and_then(|f| f.pulse(now).map(|p| (f, p)));
+        let show_braces = app.config.ui.show_braces;
+        // Überhänge gedämpft, solange das Overlay etwas färbt (Farben nicht verwechselbar)
+        let overhang_mix = if show_risks && crate::interface::risk_overlay::any_colored(app) { OVERHANG_DAMPED } else { 1.0 };
+
         self.write_uniforms(gcx, app, &pass.group_layout, |app, gcx, model_id| {
             // mslicer-ai: Lage-Vorschau des Assistenten – in der Vorschau-Lage, gelb getönt
             let preview = crate::system::live::preview_of(app, model_id).map(|p| p.transform);
@@ -394,6 +442,15 @@ impl BaseResources {
                 preview: Vector2::zeros(),
                 mark_color,
                 mark_alt,
+                risk_yellow: Vector2::zeros(),
+                risk_red: Vector2::zeros(),
+                pulse: Vector2::zeros(),
+                hide: Vector2::zeros(),
+                pulse_level: 0.0,
+                overhang_mix,
+                risk_dots: 1,
+                risk_yellow_color: RISK_YELLOW.into(),
+                risk_red_color: RISK_RED.into(),
             };
 
             // mslicer-ai: im Sichtflächen-Modus statt des Dreiecks die ganze Fläche als Vorschau
@@ -414,11 +471,33 @@ impl BaseResources {
             };
             let hover = picking.map(|p| p.hover_ranges().to_vec()).unwrap_or_default();
 
-            let mut out = vec![(base.clone(), [selected.into_inner(), visible, hover])];
+            // ORSA: Risiko-Overlay nicht in der Lage-Vorschau (Karte gehört zur alten Lage)
+            let pulse = focus.filter(|(f, _)| f.model == model.id && preview.is_none());
+            // Bereiche aus dem gecachten Overlay (gebaut nur bei neuer Karte bzw. neuem Netz)
+            let mut overlay = RiskRanges::default();
+            if show_risks && preview.is_none()
+                && let Some(o) = model.supports.overlay()
+            {
+                overlay = RiskRanges { model: o.model.clone(), supports: o.supports.clone(), zone: None };
+                overlay.zone = pulse.and_then(|(f, _)| o.zone(f.zone)).map(|z| (z.model.clone(), z.supports.clone()));
+            }
+            let pulse_level = pulse.map_or(0.0, |(_, p)| p);
+            let [yellow, red] = std::mem::take(&mut overlay.model);
+            let ranges = Ranges {
+                selected: selected.into_inner(),
+                visible,
+                preview: hover,
+                risk_yellow: yellow,
+                risk_red: red,
+                pulse: overlay.zone.as_mut().map(|z| std::mem::take(&mut z.0)).unwrap_or_default(),
+            };
+            let mut out = vec![(Uniforms { pulse_level, ..base.clone() }, ranges)];
 
             // mslicer-ai: Lage-Vorschau – die Stützen passen zur alten Lage, nicht zum gekippten
             // Vorschaumodell: ausblenden (werden nach dem Übernehmen neu erzeugt)
             if preview.is_none() && model.supports.get_buffers(&gcx.device).is_some() {
+                // Querstreben nur in der Anzeige ausblenden (Slicen nutzt dasselbe Netz ganz)
+                let hide = model.supports.hidden_faces(show_braces);
                 let (mesh, support_faces) = model.supports.mesh().as_ref().unwrap();
                 let model_transform = mesh.transformation_matrix();
                 let uniform = Uniforms {
@@ -427,6 +506,9 @@ impl BaseResources {
                     model_color: SUPPORT_COLOR.into(),
                     id: base.id | 1 << 31,
                     overhang_angle: f32::from_bits(0xFFFFFFFF),
+                    hide: hide.map_or(Vector2::zeros(), |r| Vector2::new(r.start, r.end)),
+                    pulse_level,
+                    risk_dots: 0,
                     ..base
                 };
 
@@ -437,7 +519,15 @@ impl BaseResources {
                     }
                 }
 
-                out.push((uniform, [selected.into_inner(), Vec::new(), Vec::new()]));
+                let [yellow, red] = std::mem::take(&mut overlay.supports);
+                let ranges = Ranges {
+                    selected: selected.into_inner(),
+                    risk_yellow: yellow,
+                    risk_red: red,
+                    pulse: overlay.zone.take().map(|z| z.1).unwrap_or_default(),
+                    ..Default::default()
+                };
+                out.push((uniform, ranges));
             }
 
             out
@@ -476,6 +566,15 @@ impl BaseResources {
                 preview: Vector2::zeros(),
                 mark_color: Vector3::zeros(),
                 mark_alt: Vector3::zeros(),
+                risk_yellow: Vector2::zeros(),
+                risk_red: Vector2::zeros(),
+                pulse: Vector2::zeros(),
+                hide: Vector2::zeros(),
+                pulse_level: 0.0,
+                overhang_mix: 1.0,
+                risk_dots: 0,
+                risk_yellow_color: RISK_YELLOW.into(),
+                risk_red_color: RISK_RED.into(),
             };
 
             let selected = Selected::default().into_inner();
