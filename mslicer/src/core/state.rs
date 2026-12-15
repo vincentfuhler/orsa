@@ -19,6 +19,19 @@ use crate::{
     util::misc::DefaultNum,
 };
 
+/// mslicer-ai: Stand nach einem „Alles anzeigen“ (siehe [`UiState::auto_fit`]).
+#[derive(Clone, Copy)]
+pub struct AutoFit {
+    pub at: Instant,
+    /// 3D-Ansicht beim Einpassen
+    pub rect: egui::Rect,
+    /// Hülle der eingepassten Modelle (0,01 mm)
+    pub bounds: [i64; 6],
+    /// Kamera direkt nach dem Einpassen (Ziel, Winkel, Abstand) – weicht sie ab, hat der Nutzer
+    /// sie bewegt
+    pub camera: [f32; 6],
+}
+
 // todo: organize this...
 #[derive(Default)]
 pub struct UiState {
@@ -56,6 +69,9 @@ pub struct UiState {
     /// mslicer-ai: im nächsten Frame „Alles anzeigen“ (nach Import, Projekt laden oder neuer
     /// Live-Szene mit anderem Modell); erst dann ist die Seitenverhältnis-Angabe aktuell.
     pub pending_view_all: bool,
+    /// mslicer-ai: letztes „Alles anzeigen“ – kurz danach wird erneut eingepasst, falls sich die
+    /// Ansicht oder die Hülle der Modelle noch ändert, solange die Kamera unberührt ist.
+    pub auto_fit: Option<AutoFit>,
 
     // slice preview
     pub preview_layer: usize,

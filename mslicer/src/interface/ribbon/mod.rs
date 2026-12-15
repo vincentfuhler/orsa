@@ -1023,13 +1023,9 @@ pub(crate) fn view_all(app: &mut App) {
     app.state.pending_view_all = true;
 }
 
-/// „Alles anzeigen“ für die 3D-Ansicht `viewport`: alle sichtbaren Modelle (eine Lage-Vorschau
-/// des Assistenten in ihrer Vorschau-Lage) passen mit Rand in den Teil, den keine Karte verdeckt.
-/// `false`, wenn es (noch) nicht geht – etwa im ersten Frame ohne gültige Größe.
-pub(crate) fn fit_view(app: &mut App, viewport: Rect) -> bool {
-    if !(viewport.width() >= 8.0 && viewport.height() >= 8.0) {
-        return false;
-    }
+/// Hülle aller sichtbaren Modelle für „Alles anzeigen“; eine offene Lage-Vorschau zählt in ihrer
+/// Vorschau-Lage (nicht in der Lage des Originals).
+pub(crate) fn fit_bounds(app: &App) -> Bounds3D {
     let mut bounds = Bounds3D::empty();
     for model in app.project.models.iter().filter(|x| !x.hidden) {
         match crate::system::live::preview_of(app, model.id) {
@@ -1037,6 +1033,17 @@ pub(crate) fn fit_view(app: &mut App, viewport: Rect) -> bool {
             None => bounds.extend(&model.bounds),
         }
     }
+    bounds
+}
+
+/// „Alles anzeigen“ für die 3D-Ansicht `viewport`: alle sichtbaren Modelle (eine Lage-Vorschau
+/// des Assistenten in ihrer Vorschau-Lage) passen mit Rand in den Teil, den keine Karte verdeckt.
+/// `false`, wenn es (noch) nicht geht – etwa im ersten Frame ohne gültige Größe.
+pub(crate) fn fit_view(app: &mut App, viewport: Rect) -> bool {
+    if !(viewport.width() >= 8.0 && viewport.height() >= 8.0) {
+        return false;
+    }
+    let bounds = fit_bounds(app);
     if bounds.is_empty() {
         return true;
     }

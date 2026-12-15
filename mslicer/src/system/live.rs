@@ -1268,6 +1268,9 @@ fn apply_scene(app: &mut App, scene: SceneData) {
     // Kennung des bisherigen Live-Modells (Name, Flächen, Bounds), um bei bloßem
     // Stützen-Update die Kamera nicht zu verstellen
     let before = live_model_key(app);
+    // Hülle einer offenen Lage-Vorschau: Lagewechsel (auch zurück zur Lage des Originals) passt
+    // die Kamera an die neue Vorschau-Lage an
+    let before_preview = app.live.as_ref().unwrap().preview.as_ref().map(|p| bounds_key(&p.bounds));
     remove_live_models(app);
     let platform_size = app.project.slice_config.platform_size;
 
@@ -1363,10 +1366,12 @@ fn apply_scene(app: &mut App, scene: SceneData) {
     live.markers = markers;
     live.preview = orient_preview;
     live.linked = linked.as_ref().map(|(id, _)| *id);
-    let view_all = match &linked {
-        Some((_, l)) => l.rotated,
-        None => live_model_key(app).is_some_and(|key| before.as_ref() != Some(&key)),
-    };
+    let preview_changed = live.preview.as_ref().map(|p| bounds_key(&p.bounds)) != before_preview;
+    let view_all = preview_changed
+        || match &linked {
+            Some((_, l)) => l.rotated,
+            None => live_model_key(app).is_some_and(|key| before.as_ref() != Some(&key)),
+        };
     if view_all {
         app.state.pending_view_all = true;
     }
@@ -1385,9 +1390,13 @@ fn live_model_key(app: &App) -> Option<(String, usize, [i64; 6])> {
     let pick = live.roles.iter().position(|r| *r == LiveRole::Model).unwrap_or(0);
     let id = live.linked.or_else(|| live.models.get(pick).copied())?;
     let model = app.project.models.iter().find(|m| m.id == id)?;
-    let (min, max) = (model.bounds.min, model.bounds.max);
+    Some((model.name.clone(), model.mesh.face_count(), bounds_key(&model.bounds)))
+}
+
+/// Hülle auf 0,01 mm gerundet (zum Vergleich, ob sich Lage oder Größe geändert haben).
+pub(crate) fn bounds_key(b: &Bounds3D) -> [i64; 6] {
     let q = |x: f32| (x * 100.0).round() as i64;
-    Some((model.name.clone(), model.mesh.face_count(), [q(min.x), q(min.y), q(min.z), q(max.x), q(max.y), q(max.z)]))
+    [q(b.min.x), q(b.min.y), q(b.min.z), q(b.max.x), q(b.max.y), q(b.max.z)]
 }
 
 /// Entfernt die Live-Objekte des Assistenten; ein verknüpftes eigenes Modell bleibt (in seiner
@@ -1438,6 +1447,13 @@ pub fn apply_preview(app: &mut App) -> Result<serde_json::Value, String> {
     }
     let rotation = preview.rotation_deg.unwrap_or_default();
     live.applied = Some(rotation);
+    // Karte „Lagevorschläge“: die übernommene Lage ist jetzt aktiv (sonst stünde bis zum
+    // nächsten Senden des Assistenten weiter „Vorschau“ daran)
+    if let Some(card) = live.cards.get_mut("orient") {
+        for block in card.blocks.iter_mut().filter(|b| b.active) {
+            block.tag = tr!("current").to_owned();
+        }
+    }
     let tip = live.preview_tip.take();
     let text = tr!("Placement applied");
     live.push_log_level(text, LogLevel::Ok);

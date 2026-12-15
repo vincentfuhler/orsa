@@ -124,9 +124,14 @@ fn de(x: f32, decimals: usize) -> String {
     crate::i18n::fixed(x as f64, decimals)
 }
 
-/// Drehung „138° / −33° / −76°“ (ganze Grad, echtes Minuszeichen, keine „−0°“).
+/// Drehung „138,5° / −33,0° / −76,0°“ (eine Nachkommastelle wie im Menüband, Dezimalzeichen
+/// nach Oberflächensprache, echtes Minuszeichen, keine „−0,0°“).
 pub(crate) fn deg3(r: [f32; 3]) -> String {
-    r.map(|x| format!("{:.0}°", x.round() + 0.0).replace('-', "−")).join(" / ")
+    r.map(|x| {
+        let x = (x * 10.0).round() / 10.0 + 0.0;
+        format!("{}°", de(x, 1)).replace('-', "−")
+    })
+    .join(" / ")
 }
 
 /// Pro Frame aus der Szene: Tastenkürzel für Modelle und die Karten. `viewport` ist die Szene

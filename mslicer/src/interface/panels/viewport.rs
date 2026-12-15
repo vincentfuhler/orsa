@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use egui::{
     Align2, Area, Button, Color32, Context, Frame, Id, Order, Painter, PointerButton, Pos2, Rect,
     RichText, Sense, Stroke, StrokeKind, Theme, Ui, Vec2, Widget, pos2, vec2,
@@ -11,7 +13,7 @@ use crate::{
     core::{
         App,
         project::model::Model,
-        state::{GeometryHit, Tool, WorkspaceHover},
+        state::{AutoFit, GeometryHit, Tool, WorkspaceHover},
     },
     interface::{components::grid, panels::supports::manual_support_placement},
     render::{
@@ -20,6 +22,23 @@ use crate::{
     },
     task::BuildAccelerationStructures,
 };
+
+/// Zeit nach „Alles anzeigen“, in der Änderungen der Ansicht bzw. Hülle erneut einpassen.
+const AUTO_FIT_WINDOW: Duration = Duration::from_millis(1500);
+
+/// Hülle für „Alles anzeigen“ auf 0,01 mm (Vergleich mit dem letzten Einpassen).
+fn fit_key(app: &App) -> [i64; 6] {
+    let b = crate::interface::ribbon::fit_bounds(app);
+    if b.is_empty() {
+        return [0; 6];
+    }
+    crate::system::live::bounds_key(&b)
+}
+
+fn camera_key(app: &App) -> [f32; 6] {
+    let c = &app.camera;
+    [c.target.x, c.target.y, c.target.z, c.angle.x, c.angle.y, c.distance]
+}
 
 const CANT_SUPPORT: &str =
     "Supports can't yet be placed. Click to initialize acceleration structures.";
@@ -30,8 +49,25 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
     // mslicer-ai: „Alles anzeigen“ erst mit gültiger Größe der Ansicht (im ersten Frame ist die
     // gemerkte Größe noch 0 – das ergab unendlichen Abstand und eine leere Szene)
-    if app.state.pending_view_all && crate::interface::ribbon::fit_view(app, rect) {
+    // Kurz danach erneut einpassen, wenn sich die Ansicht (Chat-Leiste, Fenster) oder die Hülle
+    // (Lage-Vorschau, Lagewechsel) noch ändert – nicht mehr, sobald der Nutzer die Kamera bewegt.
+    let basis = fit_key(app);
+    let camera = camera_key(app);
+    let refit = match app.state.auto_fit {
+        Some(fit) if fit.camera != camera || fit.at.elapsed() > AUTO_FIT_WINDOW => {
+            app.state.auto_fit = None;
+            false
+        }
+        Some(fit) => fit.rect != rect || fit.bounds != basis,
+        None => false,
+    };
+    if (app.state.pending_view_all || refit) && crate::interface::ribbon::fit_view(app, rect) {
+        let at = match (app.state.pending_view_all, app.state.auto_fit) {
+            (false, Some(fit)) => fit.at,
+            _ => Instant::now(),
+        };
         app.state.pending_view_all = false;
+        app.state.auto_fit = Some(AutoFit { at, rect, bounds: basis, camera: camera_key(app) });
     }
     if !app.camera.distance.is_finite() || !app.camera.target.iter().all(|x| x.is_finite()) {
         app.camera = Default::default();
