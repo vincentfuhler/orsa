@@ -1041,6 +1041,9 @@ pub struct AssistantChat {
     current_message: Option<String>,
     streamed_messages: HashSet<String>,
     text_open: bool,
+    /// Ein Denkblock (`thinking`/`redacted_thinking`) läuft: dessen Inhalt erscheint nie im Chat,
+    /// auch nicht, falls er als `text_delta` käme.
+    in_thinking: bool,
     turn_error: Option<ChatError>,
     /// Nachricht, die vor der Init-Nachricht geschickt wurde (für Neustart ohne `--resume`).
     pending: Option<String>,
@@ -1098,6 +1101,7 @@ impl AssistantChat {
             current_message: None,
             streamed_messages: HashSet::new(),
             text_open: false,
+            in_thinking: false,
             turn_error: None,
             pending: None,
             cancel_deadline: None,
@@ -1681,6 +1685,7 @@ impl AssistantChat {
         self.current_message = None;
         self.streamed_messages.clear();
         self.text_open = false;
+        self.in_thinking = false;
         self.turn_error = None;
         self.cancel_deadline = None;
     }
@@ -1833,9 +1838,11 @@ impl AssistantChat {
             CliEvent::MessageStart { id } => {
                 self.current_message = Some(id);
                 self.text_open = false;
+                self.in_thinking = false;
             }
             CliEvent::BlockStart(kind) => {
                 self.text_open = false;
+                self.in_thinking = kind == BlockKind::Thinking;
                 match kind {
                     BlockKind::Text => self.set_task(tr!("Writing…")),
                     BlockKind::Thinking => self.set_task(tr!("Thinking…")),
@@ -1846,6 +1853,7 @@ impl AssistantChat {
                     BlockKind::Other => {}
                 }
             }
+            CliEvent::TextDelta(_) if self.in_thinking => {}
             CliEvent::TextDelta(text) => {
                 if let Some(id) = &self.current_message {
                     self.streamed_messages.insert(id.clone());
@@ -1858,7 +1866,10 @@ impl AssistantChat {
                 }
                 self.text_open = true;
             }
-            CliEvent::BlockStop => self.text_open = false,
+            CliEvent::BlockStop => {
+                self.text_open = false;
+                self.in_thinking = false;
+            }
             CliEvent::Assistant { id, blocks, error } => {
                 self.text_open = false;
                 if let Some(code) = error {
@@ -2208,6 +2219,35 @@ mod tests {
         );
         assert_eq!(chat.status(), &ChatStatus::Idle);
         assert_eq!(chat.session_id(), Some("s1"));
+    }
+
+    /// Denkblöcke (auch verschlüsselte und deren Signatur) erscheinen nie als Text im Chat –
+    /// weder gestreamt noch aus der fertigen Nachricht.
+    #[test]
+    fn thinking_never_becomes_text() {
+        let ev = |event: &str| {
+            format!(r#"{{"type":"stream_event","event":{event},"session_id":"s1","parent_tool_use_id":null}}"#)
+        };
+        let lines = [
+            ev(r#"{"type":"message_start","message":{"id":"msg_t","content":[]}}"#),
+            ev(r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#),
+            ev(r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Supports generated; check risks."}}"#),
+            ev(r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"intern"}}"#),
+            ev(r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"abc"}}"#),
+            ev(r#"{"type":"content_block_stop","index":0}"#),
+            ev(r#"{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"xyz"}}"#),
+            ev(r#"{"type":"content_block_stop","index":1}"#),
+            ev(r#"{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}"#),
+            ev(r#"{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Fertig."}}"#),
+            ev(r#"{"type":"content_block_stop","index":2}"#),
+            r#"{"type":"assistant","message":{"id":"msg_t","content":[{"type":"thinking","thinking":"Supports generated","signature":"abc"},{"type":"redacted_thinking","data":"xyz"},{"type":"text","text":"Fertig."}]},"parent_tool_use_id":null,"session_id":"s1"}"#.to_string(),
+            r#"{"type":"assistant","message":{"id":"msg_u","content":[{"type":"thinking","thinking":"check risks","signature":"abc"},{"type":"redacted_thinking","data":"xyz"}]},"parent_tool_use_id":null,"session_id":"s1"}"#.to_string(),
+        ];
+        let mut chat = chat();
+        for line in &lines {
+            parse_line(line).into_iter().for_each(|e| chat.apply(e));
+        }
+        assert_eq!(chat.entries(), &[ChatEntry::Assistant("Fertig.".into())]);
     }
 
     #[test]

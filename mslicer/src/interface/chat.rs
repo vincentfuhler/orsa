@@ -745,8 +745,11 @@ fn live_tooltip(ui: &mut Ui, live: &Live) {
 /// Verlauf als Text (Menü › Verlauf kopieren).
 fn transcript_text(entries: &[ChatEntry]) -> String {
     let mut out = Vec::new();
-    for e in display_order(entries).into_iter().map(|i| &entries[i]) {
+    let notes = interim_notes(entries);
+    for (i, e) in display_order(entries).into_iter().map(|i| (i, &entries[i])) {
         match e {
+            // Zwischenbemerkung wie ein Schritt
+            ChatEntry::Assistant(text) if notes[i] => out.push(format!("  · {}", text.trim())),
             ChatEntry::User { text, shown, .. } => {
                 let text = shown.as_deref().unwrap_or(text);
                 out.push(format!("{}: {text}", tr!("You")))
@@ -1150,6 +1153,8 @@ struct Steps<'a> {
     /// Index des ersten Werkzeugeintrags (dort steht die Zeile)
     at: usize,
     steps: Vec<Step<'a>>,
+    /// Kurze Zwischenbemerkungen ([`interim_notes`]) mit der Zahl der Schritte davor
+    notes: Vec<(usize, &'a str)>,
     /// Dauer und Fehler des Zuges, falls beendet
     end: Option<(Duration, bool)>,
     running: bool,
@@ -1162,19 +1167,32 @@ struct Step<'a> {
     result: Option<(&'a str, bool)>,
 }
 
-fn group_steps(entries: &[ChatEntry], busy: bool) -> Vec<Steps<'_>> {
+/// `notes` = [`interim_notes`]; diese Texte stehen im Schritte-Block statt im Verlauf.
+fn group_steps<'a>(entries: &'a [ChatEntry], notes: &[bool], busy: bool) -> Vec<Steps<'a>> {
     let mut groups = Vec::new();
     let mut current: Option<Steps> = None;
+    // Bemerkung vor dem ersten Werkzeugaufruf des Zuges (die Gruppe entsteht erst mit ihm)
+    let mut pending: Vec<&str> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
         match e {
-            ChatEntry::User { .. } => groups.extend(current.take()),
+            ChatEntry::User { .. } => {
+                groups.extend(current.take());
+                pending.clear();
+            }
+            ChatEntry::Assistant(text) if notes.get(i) == Some(&true) => match current.as_mut() {
+                Some(group) => group.notes.push((group.steps.len(), text)),
+                None => pending.push(text),
+            },
             ChatEntry::ToolCall { id, name, input } => {
                 let group = current.get_or_insert_with(|| Steps {
                     at: i,
                     steps: Vec::new(),
+                    notes: Vec::new(),
                     end: None,
                     running: false,
                 });
+                let at = group.steps.len();
+                group.notes.extend(pending.drain(..).map(|t| (at, t)));
                 group.steps.push(Step {
                     id,
                     name,
@@ -1194,6 +1212,7 @@ fn group_steps(entries: &[ChatEntry], busy: bool) -> Vec<Steps<'_>> {
                 }
             }
             ChatEntry::TurnEnd { duration, is_error } => {
+                pending.clear();
                 if let Some(mut group) = current.take() {
                     group.end = Some((*duration, *is_error));
                     groups.push(group);
@@ -1207,6 +1226,72 @@ fn group_steps(entries: &[ChatEntry], busy: bool) -> Vec<Steps<'_>> {
         groups.push(group);
     }
     groups
+}
+
+/// Höchstlänge einer Zwischenbemerkung, die in den Schritte-Block wandert (Zeichen)
+const NOTE_MAX_CHARS: usize = 160;
+
+/// Kurze Zwischenbemerkungen zwischen Werkzeugschritten (je Eintrag in `entries`): Claudes
+/// Text, auf den im selben Zug noch ein Werkzeugaufruf folgt, steht klein im aufklappbaren
+/// Schritte-Block statt als eigener Absatz. Sichtbar bleiben immer
+/// - der letzte Text des Zuges (auch wenn danach noch ein Werkzeug läuft; im laufenden Zug
+///   wandert ein Text erst in den Schritte-Block, wenn neuer Text kommt – kein Flackern),
+/// - längere Texte (über [`NOTE_MAX_CHARS`], mehrzeilig, Liste, Tabelle, Überschrift) und Fragen,
+/// - die Begründung direkt vor einer Rückfrage (`ask_choice`) oder Lage-Vorschau: folgt auf den
+///   nächsten Werkzeugaufruf eine Karte mit Antwortknöpfen ([`ChatEntry::Tip`]).
+fn interim_notes(entries: &[ChatEntry]) -> Vec<bool> {
+    let mut notes = vec![false; entries.len()];
+    let mut start = 0;
+    for end in 0..=entries.len() {
+        let boundary = entries
+            .get(end)
+            .is_none_or(|e| matches!(e, ChatEntry::User { .. } | ChatEntry::TurnEnd { .. }));
+        if boundary {
+            mark_notes(&entries[start..end], &mut notes[start..end]);
+            start = end + 1;
+        }
+    }
+    notes
+}
+
+/// [`interim_notes`] für einen Zug.
+fn mark_notes(turn: &[ChatEntry], notes: &mut [bool]) {
+    let last_text = turn
+        .iter()
+        .rposition(|e| matches!(e, ChatEntry::Assistant(_)));
+    for (j, e) in turn.iter().enumerate() {
+        let ChatEntry::Assistant(text) = e else {
+            continue;
+        };
+        if Some(j) == last_text || !is_short_note(text) {
+            continue;
+        }
+        let mut calls = (j + 1..turn.len()).filter(|&k| matches!(turn[k], ChatEntry::ToolCall { .. }));
+        let Some(next) = calls.next() else {
+            continue;
+        };
+        if matches!(&turn[next], ChatEntry::ToolCall { name, .. } if short_tool_name(name) == "ask_choice") {
+            continue;
+        }
+        let until = calls.next().unwrap_or(turn.len());
+        if turn[j + 1..until].iter().any(|e| matches!(e, ChatEntry::Tip { .. })) {
+            continue;
+        }
+        notes[j] = true;
+    }
+}
+
+/// Kurz genug für eine Zwischenbemerkung: eine Zeile bis [`NOTE_MAX_CHARS`] Zeichen, keine
+/// Liste, Tabelle oder Überschrift und keine Frage.
+fn is_short_note(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text.chars().count() <= NOTE_MAX_CHARS
+        && !text.contains('\n')
+        && !text.ends_with('?')
+        && heading(text).is_none()
+        && list_item(text).is_none()
+        && !text.starts_with('|')
 }
 
 /// Anzeigereihenfolge des Verlaufs (Indizes in `entries`). Innerhalb eines Zuges (eigene
@@ -1302,7 +1387,8 @@ fn transcript(
 ) {
     let entries = chat.entries();
     let busy = chat.is_busy();
-    let groups = group_steps(entries, busy);
+    let notes = interim_notes(entries);
+    let groups = group_steps(entries, &notes, busy);
     let last_error = entries
         .iter()
         .rposition(|e| matches!(e, ChatEntry::Error(_)));
@@ -1334,6 +1420,8 @@ fn transcript(
                         last_context = context.or(last_context);
                         user_bubble(ui, text, shown.as_deref(), *via_button, show_context);
                     }
+                    // Zwischenbemerkung: steht im Schritte-Block
+                    ChatEntry::Assistant(_) if notes[i] => {}
                     ChatEntry::Assistant(text) => markdown(ui, text, acts),
                     ChatEntry::ToolCall { .. } | ChatEntry::ToolResult { .. } => {
                         if let Some(group) = groups.next_if(|g| g.at == i) {
@@ -1698,7 +1786,13 @@ fn steps_row(ui: &mut Ui, group: &Steps) {
     }
     ui.indent(id.with("list"), |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
+        let note = |ui: &mut Ui, k: usize| {
+            for (_, text) in group.notes.iter().filter(|(at, _)| *at == k) {
+                ui.add(Label::new(RichText::new(text.trim()).size(11.5).italics().color(weak)).wrap());
+            }
+        };
         for (k, step) in group.steps.iter().enumerate() {
+            note(ui, k);
             let row = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 match step.result {
@@ -1731,6 +1825,7 @@ fn steps_row(ui: &mut Ui, group: &Steps) {
                 row.response.on_hover_text(tip.join("\n\n"));
             }
         }
+        note(ui, n);
     });
 }
 
@@ -2954,7 +3049,7 @@ mod tests {
             },
             call("4", "mcp__orsa__slice"),
         ];
-        let groups = group_steps(&entries, true);
+        let groups = group_steps(&entries, &interim_notes(&entries), true);
         assert_eq!(groups.len(), 2);
         assert_eq!((groups[0].at, groups[0].steps.len()), (2, 3));
         assert_eq!(groups[0].end, Some((Duration::from_secs(12), false)));
@@ -3043,6 +3138,72 @@ mod tests {
         assert_eq!(display_order(&entries), [0, 1, 2, 4, 7, 6, 5, 3, 8, 10, 9]);
         let text = transcript_text(&entries);
         assert!(text.find("Begründung").unwrap() < text.find("Wie weiter?").unwrap());
+    }
+
+    /// T18: Kurze Zwischenbemerkungen vor weiteren Werkzeugaufrufen wandern in den Schritte-Block;
+    /// die Antwort, Begründungen vor Rückfragen und längere Texte bleiben sichtbar.
+    #[test]
+    fn interim_notes_move_into_the_steps() {
+        let user = || ChatEntry::User { text: "a".into(), via_button: false, shown: None };
+        let call = |id: &str, name: &str| ChatEntry::ToolCall { id: id.into(), name: name.into(), input: String::new() };
+        let result = |id: &str| ChatEntry::ToolResult { id: id.into(), content: String::new(), is_error: false };
+        let end = || ChatEntry::TurnEnd { duration: Duration::from_secs(1), is_error: false };
+        let text = |t: &str| ChatEntry::Assistant(t.into());
+        let note = "Supports generated; check risks instead of parsing the large report.";
+        let long = "Lage A ist übernommen. Die Stützen stehen, zwei gelbe Punkte an der Unterseite \
+                    sind noch offen. Die Höhe bleibt bei 42 mm, die Druckzeit steigt dadurch leicht \
+                    auf etwa zwei Stunden.";
+        assert!(long.chars().count() > NOTE_MAX_CHARS);
+
+        // Text → Werkzeug → Text: erster in den Schritten, letzter sichtbar
+        let entries = vec![user(), text(note), call("1", "mcp__orsa__generate_supports"), result("1"), text("Fertig."), end()];
+        assert_eq!(interim_notes(&entries), [false, true, false, false, false, false]);
+        let groups = group_steps(&entries, &interim_notes(&entries), false);
+        assert_eq!(groups[0].notes, [(0, note)]);
+        let copied = transcript_text(&entries);
+        assert!(copied.contains(&format!("  · {note}")) && copied.contains("Claude: Fertig."), "{copied}");
+
+        // Antwort → render → Ende: die Antwort bleibt sichtbar (auch während render noch läuft)
+        let entries = vec![user(), text("Lage A übernommen."), call("1", "mcp__orsa__render"), result("1"), end()];
+        assert!(!interim_notes(&entries).contains(&true));
+        assert!(!interim_notes(&entries[..3]).contains(&true), "laufender Zug");
+
+        // Lange Begründung → Werkzeug → kurze Notiz: Begründung sichtbar
+        let entries = vec![user(), text(long), call("1", "mcp__orsa__render"), result("1"), text("Ok."), end()];
+        assert!(!interim_notes(&entries).contains(&true));
+        // … auch als Liste
+        let entries = vec![user(), text("- Stützen gesetzt\n- Risiken prüfen"), call("1", "x"), text("Ok."), end()];
+        assert!(!interim_notes(&entries).contains(&true));
+
+        // Text → ask_choice bzw. → Werkzeug mit Lage-Vorschau-Karte: Begründung bleibt sichtbar
+        let preview = vec![Some(TipAction::ApplyPreview), Some(TipAction::DiscardPreview)];
+        let entries = vec![
+            user(),                                            // 0
+            text("Lage B ist flacher."),                       // 1 vor Rückfrage
+            call("1", "mcp__orsa__ask_choice"),                // 2
+            tip("Welche Lage?", vec![None, None], None, None), // 3
+            result("1"),                                       // 4
+            text("Ich zeige die Vorschau."),                   // 5 vor Vorschau-Karte
+            call("2", "mcp__orsa__preview_orientation"),       // 6
+            tip("Vorschau", preview, None, None),              // 7
+            result("2"),                                       // 8
+            text("Kurz notiert."),                             // 9 → Schritte
+            call("3", "mcp__orsa__render"),                    // 10
+            result("3"),                                       // 11
+            text("Fertig."),                                   // 12
+            end(),                                             // 13
+        ];
+        let notes = interim_notes(&entries);
+        assert_eq!((0..entries.len()).filter(|&i| notes[i]).collect::<Vec<_>>(), [9]);
+        assert_eq!(group_steps(&entries, &notes, false)[0].notes, [(2, "Kurz notiert.")]);
+        // die Frage steht weiter unter ihrer Begründung (T15)
+        let order = display_order(&entries);
+        let pos = |i: usize| order.iter().position(|&k| k == i).unwrap();
+        assert!(pos(1) < pos(3) && pos(5) < pos(7));
+
+        // Notizen werden je Zug bewertet: der letzte Text eines Zuges bleibt immer sichtbar
+        let entries = vec![user(), text(note), end(), user(), call("1", "x"), text("y"), end()];
+        assert!(!interim_notes(&entries).contains(&true));
     }
 
     /// Die eigene Blase (und der kopierte Verlauf) zeigt bei einer Antwort nur die gewählte Option.
