@@ -40,7 +40,9 @@
 //! (`name` optional) und `pick_visible_faces` (`question`, `name` optional: Chat-Block
 //! „Sichtflächen wählen“; das Ergebnis kommt mit „Fertig“ als Chat-Nachricht) – Einzelheiten in
 //! [`super::live_query`]. Lesen darf jeder Client, `select_resin` und `pick_visible_faces` nur der
-//! Besitzer.
+//! Besitzer. `supports` (`id` oder `name` optional) liefert die Stützen eines Modells (auch die im
+//! Menüband erzeugten oder bearbeiteten) als `SupportSet` im Rahmen von `export_model` samt
+//! Kennung des Stands (`hash`, `rev`) – so kennt Claude sie beim nächsten Werkzeugaufruf.
 //!
 //! Ein Szenen-Modell mit `"replaces": <id aus export_model>` ist das Original des Nutzers: Die App
 //! legt keine Kopie an, sondern dreht das Original relativ zu seiner Lage beim Export
@@ -181,6 +183,16 @@ enum Command {
     /// Anfragen ([`live_query`]): Antwort `ok <json>`
     ListModels,
     ExportModel {
+        #[serde(default)]
+        name: Option<String>,
+        /// ORSA: Modell-ID (Vorrang vor `name`)
+        #[serde(default)]
+        id: Option<u32>,
+    },
+    /// ORSA: Stützen eines Modells im Rahmen von `export_model` (lesend, siehe [`live_query`])
+    Supports {
+        #[serde(default)]
+        id: Option<u32>,
         #[serde(default)]
         name: Option<String>,
     },
@@ -768,6 +780,11 @@ impl Live {
         self.placed.remove(&id);
     }
 
+    /// Lage von Modell `id` beim letzten `export_model` (Bezug der Drehung des Assistenten).
+    pub fn export_placement(&self, id: ModelId) -> Option<Placement> {
+        self.exports.get(&id).copied()
+    }
+
     /// Eintrag ins Protokoll (z. B. Harz vom Assistenten gewählt).
     pub fn note(&mut self, text: impl Into<String>) {
         self.push_log(text);
@@ -869,6 +886,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
             Command::Status { .. }
             | Command::ListModels
             | Command::ExportModel { .. }
+            | Command::Supports { .. }
             | Command::ListResins
             | Command::VisibleFaces { .. } => None,
             _ => Some(c.check_write(conn.id)),
@@ -898,7 +916,8 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
     );
     let query = match cmd {
         Command::ListModels => Some(Query::ListModels),
-        Command::ExportModel { ref name } => Some(Query::ExportModel { name: name.clone() }),
+        Command::ExportModel { ref name, id } => Some(Query::ExportModel { name: name.clone(), id }),
+        Command::Supports { id, ref name } => Some(Query::Supports { id, name: name.clone() }),
         Command::ListResins => Some(Query::ListResins),
         Command::SelectResin { ref name } => Some(Query::SelectResin { name: name.clone() }),
         Command::PickVisibleFaces { ref question, ref name } => Some(Query::PickVisibleFaces {
@@ -917,6 +936,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         Command::Hello { .. }
         | Command::ListModels
         | Command::ExportModel { .. }
+        | Command::Supports { .. }
         | Command::ListResins
         | Command::SelectResin { .. }
         | Command::PickVisibleFaces { .. }
@@ -1464,10 +1484,19 @@ fn parse_support_set(v: serde_json::Value) -> Option<supportgen::SupportSet> {
 /// Übernimmt die Stützen des Assistenten als `SupportSet` am Original `id` (das schon in der
 /// Lage der Szene steht). Der Analyse-Rahmen der Engine ist die Hülle des gedrehten Modells
 /// (XY-Mitte, Unterkante) – in ORSA dieselbe Hülle in Weltlage, Drehung 0.
+///
+/// Schickt der Assistent genau die Stützen zurück, die das Modell schon hat (z. B. eben über
+/// `supports` aus dem Menüband geholt), bleibt der Stand unverändert und gehört weiter dem
+/// Nutzer (kein `adopted`: eine spätere Szene ohne Stützen entfernt sie nicht).
 fn adopt_supports(app: &mut App, id: ModelId, mut set: supportgen::SupportSet) -> bool {
     let Some(model) = app.project.model(id) else { return false };
     let b = &model.bounds;
     let corner = Vector3::new((b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5, b.min.z);
+    if let (Some(cur), Some((frame, dz))) = (model.supports.active(), model.supports.active_frame())
+        && same_supports(&live_query::in_export_frame(cur, &frame, dz, model.mesh.position(), corner), &set)
+    {
+        return true;
+    }
     let frame = crate::core::project::supports::Frame {
         rotation: model.mesh.rotation().into(),
         scale: model.mesh.scale().into(),
@@ -1479,6 +1508,11 @@ fn adopt_supports(app: &mut App, id: ModelId, mut set: supportgen::SupportSet) -
     model.supports.report = None;
     app.live.as_mut().unwrap().adopted = Some((id, rev));
     true
+}
+
+/// Gleiche Stützen (Rotation und `rev` zählen nicht: die Engine führt ihre eigene Drehung).
+fn same_supports(a: &supportgen::SupportSet, b: &supportgen::SupportSet) -> bool {
+    a.supports == b.supports && a.braces == b.braces && a.raft == b.raft && a.next_id == b.next_id
 }
 
 /// Offene Lage-Vorschau für Modell `id` (zum Zeichnen und für „Alles anzeigen“).
@@ -1719,7 +1753,11 @@ mod tests {
                                 seen.push("list_models".to_owned());
                                 Ok(Reply::Json(serde_json::json!({"models": [{"name": "Hook"}]})))
                             }
-                            Query::ExportModel { name } => {
+                            Query::Supports { id, name } => {
+                                seen.push(format!("supports {id:?} {name:?}"));
+                                Ok(Reply::Json(serde_json::json!({"model_id": 7, "hash": "none", "support_set": null})))
+                            }
+                            Query::ExportModel { name, .. } => {
                                 seen.push(format!("export {name:?}"));
                                 Err("Mehrere Modelle geöffnet: „A“, „B“".to_owned())
                             }
@@ -1778,6 +1816,9 @@ mod tests {
         let applied = handle(r#"{"cmd":"apply_preview"}"#, &tx, &clients, &mut a).unwrap().unwrap();
         assert!(applied.contains("\"applied\":true"), "{applied}");
         assert!(handle(r#"{"cmd":"discard_preview"}"#, &tx, &clients, &mut a).is_err());
+        // Stützen lesen darf jeder (auch ohne Schreibrecht)
+        let sup = handle(r#"{"cmd":"supports","id":7}"#, &tx, &clients, &mut b).unwrap().unwrap();
+        assert!(sup.contains("\"model_id\":7"), "{sup}");
         drop(tx);
         let seen = ui.join().unwrap();
         assert_eq!(seen[0], "list_models");
@@ -1790,6 +1831,7 @@ mod tests {
         assert_eq!(seen[4], r#"pick Some("Welche Seiten sollen schön werden?") None"#);
         assert_eq!(seen[5], r#"faces Some("Hook")"#);
         assert_eq!(seen[6], "apply_preview");
+        assert_eq!(seen[7], "supports Some(7) None");
     }
 
     fn cube_mesh(size: f32) -> Mesh {

@@ -18,7 +18,7 @@ use common::color::SRgb;
 use nalgebra::{Matrix4, Rotation3, Vector3};
 use serde::{Deserialize, Serialize};
 use slicer::geometry::mesh::Mesh;
-use supportgen::{FaceRanges, SupportSet};
+use supportgen::{FaceRanges, RiskMap, RiskThresholds, SupportReport, SupportSet};
 use tracing::info;
 use wgpu::Device;
 
@@ -160,6 +160,14 @@ pub struct Supports {
     pub report: Option<SupportSummary>,
     /// Fehler der letzten Änderung (z. B. Stütze an dieser Stelle nicht möglich)
     pub error: Option<String>,
+    /// Stand des Satzes: steigt bei jeder Änderung (Risikokarte gehört zu genau einem Stand)
+    epoch: u64,
+    /// Risikokarte zum Stand `epoch` (nicht gespeichert; nach dem Laden neu berechnet)
+    risks: Option<RiskMap>,
+    /// Stand, für den gerade im Hintergrund gerechnet wird
+    risks_pending: Option<u64>,
+    /// Stand, für den die Berechnung fehlschlug (kein neuer Versuch)
+    risks_failed: Option<u64>,
 
     mesh: Option<(Mesh, FaceRanges)>,
     buffers: Option<MeshBuffers>,
@@ -210,6 +218,7 @@ impl Supports {
         self.turn = None;
         self.report = None;
         self.error = None;
+        self.changed();
         self.invalidate_cache();
     }
 
@@ -218,8 +227,51 @@ impl Supports {
         self.set = Some(set);
         self.frame = Some(frame);
         self.placement = None;
+        self.changed();
         self.invalidate_cache();
         self.set_transform(mesh.position(), mesh.scale(), mesh.rotation());
+    }
+
+    /// Satz geändert: Risikokarte gilt nicht mehr.
+    fn changed(&mut self) {
+        self.epoch += 1;
+        self.risks = None;
+        self.risks_pending = None;
+        self.risks_failed = None;
+    }
+
+    /// Risikokarte der Stützen, die zur aktuellen Lage passen (`None`: noch nicht berechnet).
+    pub fn risks(&self) -> Option<&RiskMap> {
+        self.risks.as_ref().filter(|_| self.active().is_some())
+    }
+
+    /// Wird die Risikokarte gerade berechnet?
+    pub fn risks_pending(&self) -> bool {
+        self.risks_pending == Some(self.epoch) && self.active().is_some()
+    }
+
+    /// Stand für eine neue Berechnung der Risikokarte, falls nötig (passende Stützen, keine
+    /// Karte, keine laufende Berechnung); merkt ihn als laufend vor.
+    pub fn start_risks(&mut self) -> Option<u64> {
+        let busy = [self.risks_pending, self.risks_failed].contains(&Some(self.epoch));
+        if self.active().is_none() || self.risks.is_some() || busy {
+            return None;
+        }
+        self.risks_pending = Some(self.epoch);
+        Some(self.epoch)
+    }
+
+    /// Ergebnis der Berechnung für Stand `epoch` (verworfen, wenn sich der Satz seither
+    /// geändert hat; `None`: fehlgeschlagen, nicht erneut versuchen).
+    pub fn finish_risks(&mut self, epoch: u64, risks: Option<RiskMap>) {
+        if epoch != self.epoch {
+            return;
+        }
+        self.risks_pending = None;
+        match risks {
+            Some(r) => self.risks = Some(r),
+            None => self.risks_failed = Some(epoch),
+        }
     }
 
     pub fn get(&self, id: SupportId) -> Option<SupportInfo> {
@@ -244,6 +296,7 @@ impl Supports {
         {
             set.rev += 1;
             self.report = None;
+            self.changed();
             self.invalidate_cache();
         }
     }
@@ -329,6 +382,21 @@ impl Supports {
 
         None
     }
+}
+
+/// Risikokarte der Engine für `set` am Modell (`input` im Rahmen des Satzes). Ohne `report`
+/// (übernommene oder geladene Stützen, Entfernen) wird erst verifiziert. Rechenintensiv:
+/// nur im Hintergrund aufrufen.
+pub fn compute_risks(input: &EngineInput, set: &SupportSet, report: Option<&SupportReport>) -> RiskMap {
+    let own;
+    let report = match report {
+        Some(r) => r,
+        None => {
+            own = supportgen::report(&input.mesh.oriented(set.rotation_deg).0, set, 0);
+            &own
+        }
+    };
+    supportgen::risks(&input.mesh, set, report, &RiskThresholds::default())
 }
 
 /// Projektdatei: ein Eintrag je Modell mit Stützen (Index in `Project::models`).

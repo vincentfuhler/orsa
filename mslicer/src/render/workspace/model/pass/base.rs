@@ -232,7 +232,9 @@ impl BasePass {
             render_pass.set_index_buffer(buffers.index_buffer.slice(..), IndexFormat::Uint32);
             render_pass.draw_indexed(0..(model.mesh.face_count() as u32 * 3), 0, 0..1);
 
-            if let Some((buffers, count)) = model.supports.try_get_buffers() {
+            // mslicer-ai: in der Lage-Vorschau keine Stützen der alten Lage (wie in `prepare`)
+            let previewed = crate::system::live::preview_of(app, model.id).is_some();
+            if let Some((buffers, count)) = model.supports.try_get_buffers().filter(|_| !previewed) {
                 render_pass.set_bind_group(0, bind_group, &[resources.uniform_offsets[i]]);
                 i += 1;
 
@@ -415,7 +417,9 @@ impl BaseResources {
 
             let mut out = vec![(base.clone(), [selected.into_inner(), visible, hover])];
 
-            if model.supports.get_buffers(&gcx.device).is_some() {
+            // mslicer-ai: Lage-Vorschau – die Stützen passen zur alten Lage, nicht zum gekippten
+            // Vorschaumodell: ausblenden (werden nach dem Übernehmen neu erzeugt)
+            if preview.is_none() && model.supports.get_buffers(&gcx.device).is_some() {
                 let (mesh, support_faces) = model.supports.mesh().as_ref().unwrap();
                 let model_transform = mesh.transformation_matrix();
                 let uniform = Uniforms {

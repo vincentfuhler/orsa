@@ -132,6 +132,9 @@ impl<'a> TaskManagerRef<'a> {
 
             this.tasks.extend(result.new_tasks);
         }
+
+        // ORSA: Risikokarte für neue Stützen-Stände ohne Karte (im Hintergrund)
+        this.tasks.extend(stale_risk_checks(app.project));
     }
 }
 

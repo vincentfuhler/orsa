@@ -495,3 +495,11 @@
 "Largest tip Ø" = "Größte Spitze Ø"
 "Tips may grow up to this size where the hold check asks for more. (maximum tip diameter)" = "Bis zu dieser Größe dürfen Spitzen wachsen, wo die Halt-Prüfung mehr verlangt. (größter Spitzendurchmesser)"
 "Contacts on visible faces" = "Kontakte auf Sichtflächen"
+# Halt-Karte: Risiken (Engine) und Hinweis „große flache Unterseite“
+"Risks" = "Risiken"
+"not calculated" = "nicht berechnet"
+"Suggest Placement" = "Lage vorschlagen"
+"Connect Claude in the chat bar to get a placement suggestion." = "Für einen Lagevorschlag Claude in der Chat-Leiste verbinden."
+"Asks Claude in the chat for a tilted placement with fewer supports." = "Bittet Claude im Chat um eine gekippte Lage mit weniger Stützen."
+"{model} has a large flat underside – suggest a tilted placement" = "{model} hat eine große flache Unterseite – schlage eine gekippte Lage vor"
+"Supports are generated again after applying." = "Stützen werden nach dem Übernehmen neu erzeugt."

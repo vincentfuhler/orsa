@@ -1624,13 +1624,17 @@ enum Seg {
     Path(String),
 }
 
-/// Antworttext mit einfachem Markdown: Überschriften (fett), Listen, Codeblöcke, **fett**,
-/// `Code`, Links und Dateipfade (Klick zeigt die Datei im Finder).
+/// Antworttext mit einfachem Markdown: Überschriften (fett), Listen, Tabellen, Codeblöcke,
+/// **fett**, `Code`, Links und Dateipfade (Klick zeigt die Datei im Finder).
 fn markdown(ui: &mut Ui, text: &str, acts: &mut Vec<Act>) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         let mut code: Option<String> = None;
-        for line in text.lines() {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut next = 0;
+        while next < lines.len() {
+            let (index, line) = (next, lines[next]);
+            next += 1;
             let trimmed = line.trim_start();
             if trimmed.starts_with("```") {
                 match code.take() {
@@ -1643,6 +1647,15 @@ fn markdown(ui: &mut Ui, text: &str, acts: &mut Vec<Act>) {
                 block.push_str(line);
                 block.push('\n');
                 continue;
+            }
+            // Tabelle: zusammenhängende Zeilen „| … |“ mit Trennzeile unter dem Kopf
+            if trimmed.starts_with('|') {
+                let end = (index..lines.len()).find(|&k| !lines[k].trim_start().starts_with('|')).unwrap_or(lines.len());
+                if let Some(t) = parse_table(&lines[index..end]) {
+                    table(ui, &t, acts);
+                    next = end;
+                    continue;
+                }
             }
             if trimmed.is_empty() {
                 ui.add_space(4.0);
@@ -1662,6 +1675,87 @@ fn markdown(ui: &mut Ui, text: &str, acts: &mut Vec<Act>) {
         if let Some(block) = code.filter(|b| !b.is_empty()) {
             code_block(ui, &block);
         }
+    });
+}
+
+/// Markdown-Tabelle: Kopfzeile und Zeilen (alle auf die Spaltenzahl des Kopfs gebracht).
+#[derive(Debug, PartialEq)]
+struct Table {
+    head: Vec<String>,
+    rows: Vec<Vec<String>>,
+}
+
+/// Zellen einer Zeile „| a | b |“ (äußere Striche optional am Ende; `\|` und `|` in
+/// `Code` trennen nicht).
+fn table_cells(line: &str) -> Option<Vec<String>> {
+    let inner = line.trim().strip_prefix('|')?;
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let (mut code, mut chars) = (false, inner.chars().peekable());
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => cell.push(chars.next().unwrap()),
+            '`' => {
+                code = !code;
+                cell.push(c);
+            }
+            '|' if !code => cells.push(std::mem::take(&mut cell).trim().to_owned()),
+            _ => cell.push(c),
+        }
+    }
+    // Rest nach dem letzten Strich: nur eine Zelle, wenn dort noch Text steht
+    if !cell.trim().is_empty() {
+        cells.push(cell.trim().to_owned());
+    }
+    Some(cells)
+}
+
+/// Trennzeile unter dem Kopf: `|---|:--:|--:|`.
+fn is_separator(cells: &[String]) -> bool {
+    !cells.is_empty()
+        && cells.iter().all(|c| {
+            let c = c.trim_matches(':');
+            !c.is_empty() && c.chars().all(|x| x == '-')
+        })
+}
+
+/// Tabelle aus zusammenhängenden Zeilen (Kopf, Trennzeile, Zeilen); ohne Trennzeile keine.
+fn parse_table(lines: &[&str]) -> Option<Table> {
+    let head = table_cells(lines.first()?)?;
+    if head.is_empty() || !is_separator(&table_cells(lines.get(1)?)?) {
+        return None;
+    }
+    let n = head.len();
+    let rows = (lines[2..].iter())
+        .filter_map(|l| table_cells(l))
+        .filter(|r| !is_separator(r))
+        .map(|mut r| {
+            r.resize(n, String::new());
+            r
+        })
+        .collect();
+    Some(Table { head, rows })
+}
+
+/// Tabelle als Raster: Kopf fett, Zellen mit Inline-Formatierung wie im übrigen Chat; zu breite
+/// Tabellen lassen sich waagrecht verschieben.
+fn table(ui: &mut Ui, t: &Table, acts: &mut Vec<Act>) {
+    let id = ui.next_auto_id();
+    ScrollArea::horizontal().id_salt(id.with("scroll")).show(ui, |ui| {
+        egui::Grid::new(id.with("grid"))
+            .striped(true)
+            .spacing(vec2(14.0, 4.0))
+            .show(ui, |ui| {
+                for (k, row) in std::iter::once(&t.head).chain(&t.rows).enumerate() {
+                    for cell in row {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            segments(ui, cell, k == 0, false, acts);
+                        });
+                    }
+                    ui.end_row();
+                }
+            });
     });
 }
 
@@ -1695,45 +1789,52 @@ fn code_block(ui: &mut Ui, code: &str) {
 }
 
 fn inline(ui: &mut Ui, text: &str, strong: bool, acts: &mut Vec<Act>) {
-    let link = ui.visuals().hyperlink_color;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        for seg in parse_inline(text) {
-            match seg {
-                Seg::Text(text, bold) => {
-                    let mut rt = RichText::new(text).size(13.0);
-                    if bold || strong {
-                        rt = rt.strong();
-                    }
-                    ui.add(Label::new(rt).wrap());
+        segments(ui, text, strong, true, acts);
+    });
+}
+
+/// Inline-Teile (fett, Code, Links, Pfade) in die aktuelle Zeile; `wrap`: Text umbrechen
+/// (Fließtext) bzw. nicht (Tabellenzellen).
+fn segments(ui: &mut Ui, text: &str, strong: bool, wrap: bool, acts: &mut Vec<Act>) {
+    let link = ui.visuals().hyperlink_color;
+    let text_label = |rt: RichText| if wrap { Label::new(rt).wrap() } else { Label::new(rt).extend() };
+    for seg in parse_inline(text) {
+        match seg {
+            Seg::Text(text, bold) => {
+                let mut rt = RichText::new(text).size(13.0);
+                if bold || strong {
+                    rt = rt.strong();
                 }
-                Seg::Code(code) => {
-                    ui.add(Label::new(RichText::new(code).code().size(12.0)).wrap());
-                }
-                Seg::Link(label, url) => {
-                    ui.hyperlink_to(RichText::new(label).size(13.0), url);
-                }
-                Seg::Path(path) => {
-                    let name = path
-                        .rsplit('/')
-                        .find(|x| !x.is_empty())
-                        .unwrap_or(&path)
-                        .to_owned();
-                    let label = Label::new(RichText::new(name).size(13.0).color(link))
-                        .sense(Sense::click());
-                    let resp = (ui.add(label))
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(format!(
-                            "{path}\n{}",
-                            tr!("Click to show it in the Finder.")
-                        ));
-                    if resp.clicked() {
-                        acts.push(Act::Reveal(path));
-                    }
+                ui.add(text_label(rt));
+            }
+            Seg::Code(code) => {
+                ui.add(text_label(RichText::new(code).code().size(12.0)));
+            }
+            Seg::Link(label, url) => {
+                ui.hyperlink_to(RichText::new(label).size(13.0), url);
+            }
+            Seg::Path(path) => {
+                let name = path
+                    .rsplit('/')
+                    .find(|x| !x.is_empty())
+                    .unwrap_or(&path)
+                    .to_owned();
+                let label = Label::new(RichText::new(name).size(13.0).color(link))
+                    .sense(Sense::click());
+                let resp = (ui.add(label))
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!(
+                        "{path}\n{}",
+                        tr!("Click to show it in the Finder.")
+                    ));
+                if resp.clicked() {
+                    acts.push(Act::Reveal(path));
                 }
             }
         }
-    });
+    }
 }
 
 /// Absoluter Pfad mit mindestens zwei Teilen („/tmp/x.stl“, „~/a/b“), kein „/login“.
@@ -2182,6 +2283,33 @@ mod tests {
         assert_eq!(list_item("- Punkt"), Some(("•".into(), "Punkt")));
         assert_eq!(list_item("12. Schritt"), Some(("12.".into(), "Schritt")));
         assert_eq!(list_item("3D-Ansicht"), None);
+    }
+
+    /// Markdown-Tabellen: Kopf, Trennzeile entfällt, Zellen auf Spaltenzahl gebracht, `|` in
+    /// Code trennt nicht; ohne Trennzeile keine Tabelle.
+    #[test]
+    fn markdown_tables() {
+        let lines = [
+            "| Lage | Stützen | Höhe |",
+            "|:--|--:|:-:|",
+            "| **A** | 2.179 | 12 mm |",
+            "| B | `a|b` |",
+            "|---|---|---|",
+        ];
+        let t = parse_table(&lines).unwrap();
+        assert_eq!(t.head, ["Lage", "Stützen", "Höhe"]);
+        assert_eq!(
+            t.rows,
+            vec![vec!["**A**".to_owned(), "2.179".into(), "12 mm".into()], vec!["B".into(), "`a|b`".into(), String::new()]]
+        );
+        assert_eq!(parse_inline(&t.rows[0][0]), vec![Seg::Text("A".into(), true)]);
+        // ohne äußeren Strich am Ende, mit maskiertem Strich
+        assert_eq!(table_cells("| a | b \\| c").unwrap(), ["a", "b | c"]);
+        // keine Trennzeile → keine Tabelle (Zeilen bleiben Text)
+        assert_eq!(parse_table(&["| a | b |", "| c | d |"]), None);
+        assert_eq!(parse_table(&["| a | b |"]), None);
+        assert!(is_separator(&["---".into(), ":-:".into()]));
+        assert!(!is_separator(&["--x".into()]));
     }
 
     #[test]

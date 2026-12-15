@@ -206,3 +206,56 @@ fn supports_follow_model() {
     model.set_rotation(&platform, rot + Vector3::new(0.0, 0.0, 0.7));
     assert_eq!(model.supports.count(), n, "zurückgedreht: wieder da");
 }
+
+/// Halt-Karte „Risiken“ (S2): Nach dem Generieren über das Menüband liegt eine Risikokarte am
+/// Modell – berechnet wie im Task (`replace`, dann `CheckRisks` im Hintergrund mit dem Bericht
+/// der Erzeugung). Ohne Karte stößt `stale_risk_checks` die Prüfung an (übernommene oder
+/// geladene Stützen); jede Änderung macht die Karte ungültig.
+#[test]
+fn risk_map_after_ribbon_generate() {
+    use super::supports::compute_risks;
+    use crate::task::stale_risk_checks;
+
+    // flache Platte 40 × 30 mm: Hinweis „große flache Unterseite“
+    let plate = meshkit::primitives::cuboid(meshkit::V3::zeros(), meshkit::V3::new(40.0, 30.0, 3.0));
+    let mut model = orsa_model(&plate, Vector3::new(5.0, -3.0, 0.0), Vector3::new(0.0, 0.0, 0.3));
+    let input = EngineInput::new(&model.mesh, &model.visible_faces, None);
+    let (set, report) = run_generate(&input, None, &Preset::Normal.params(), true);
+    let lift = set.model_z_offset() - input.frame.anchor[2];
+    model.supports.replace(set, input.frame, &model.mesh);
+    let pos = model.mesh.position();
+    model.set_position(&Vector3::repeat(common::units::Milimeters::new(500.0)), pos.xy().push(lift));
+    assert!(model.supports.risks().is_none() && !model.supports.risks_pending());
+
+    // Task-Pfad: Stand vormerken, im Rahmen des Satzes rechnen, Ergebnis übernehmen
+    let epoch = model.supports.start_risks().expect("Prüfung nötig");
+    assert!(model.supports.risks_pending());
+    assert!(model.supports.start_risks().is_none(), "läuft schon");
+    let (frame, _) = model.supports.active_frame().unwrap();
+    let set = model.supports.active().unwrap().clone();
+    let input = EngineInput::new(&model.mesh, &model.visible_faces, Some(&frame));
+    model.supports.finish_risks(epoch, Some(compute_risks(&input, &set, Some(&report))));
+    let risks = model.supports.risks().expect("Risikokarte nach dem Generieren").clone();
+    assert_eq!(risks.rev, set.rev);
+    assert_eq!(risks.tag(), "Prüfen · unkalibriert");
+    let flat = risks.flat_underside().expect("große flache Unterseite");
+    assert_eq!(risks.summary_de(3)[0][0], supportgen::risk::FLAT_UNDERSIDE_DE);
+    assert!(flat.value > 1100.0, "{}", flat.value);
+    assert!(!model.supports.risks_pending() && model.supports.start_risks().is_none());
+
+    // ohne Bericht (übernommen/geladen): erst verifizieren – gleiches Ergebnis
+    let again = compute_risks(&input, &set, None);
+    let kinds = |m: &supportgen::RiskMap| m.zones.iter().map(|z| (z.kind, z.level)).collect::<Vec<_>>();
+    assert_eq!(kinds(&again), kinds(&risks));
+
+    // veraltetes Ergebnis nach einer Änderung wird verworfen; neue Prüfung wird angestoßen
+    let first = set.supports[0].id;
+    model.supports.remove(super::supports::SupportId(first));
+    assert!(model.supports.risks().is_none());
+    model.supports.finish_risks(epoch, Some(again));
+    assert!(model.supports.risks().is_none(), "Karte eines alten Stands");
+    let mut project = Project { models: vec![model], ..Default::default() };
+    assert_eq!(stale_risk_checks(&mut project).len(), 1);
+    assert!(project.models[0].supports.risks_pending());
+    assert!(stale_risk_checks(&mut project).is_empty(), "keine doppelte Prüfung");
+}

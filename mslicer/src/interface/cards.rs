@@ -426,13 +426,7 @@ fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card) {
             Some("ok") => Tone::Normal,
             _ => Tone::Normal,
         };
-        // Risiko-Tags der Engine: „<Stufe> · unkalibriert“ – die Stufe bestimmt die Farbe.
-        let tag_tone = match b.tag.split(" · ").next().unwrap_or("") {
-            "offen" | "unkalibriert" | "Prüfen" | "Kritisch" => Tone::Warn,
-            "bestanden" | "geschlossen" | "Keine Risiken erkannt" => Tone::Ok,
-            _ => Tone::Weak,
-        };
-        block_filled(ui, st, &b.head, &b.tag, tag_tone, b.active, |ui| {
+        block_filled(ui, st, &b.head, &b.tag, tag_tone(&b.tag), b.active, |ui| {
             for r in &b.rows {
                 let a = r.first().map(String::as_str).unwrap_or("");
                 let v = r.get(1).map(String::as_str).unwrap_or("");
@@ -441,6 +435,20 @@ fn show_assistant_card(ui: &mut Ui, st: &Style, card: &Card) {
         });
     }
     Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| note(ui, st, tr!("Provided by the ORSA assistant.")));
+}
+
+/// Farbe eines Tags; Risiko-Tags der Engine: „<Stufe> · unkalibriert“ – die Stufe bestimmt sie.
+fn tag_tone(tag: &str) -> Tone {
+    match tag.split(" · ").next().unwrap_or("") {
+        "offen" | "unkalibriert" | "Prüfen" | "Kritisch" => Tone::Warn,
+        "bestanden" | "geschlossen" | "Keine Risiken erkannt" => Tone::Ok,
+        _ => Tone::Weak,
+    }
+}
+
+/// Zeigt eine Karte des Assistenten den Hinweis „Große flache Unterseite“ (Text der Engine)?
+fn card_has_flat_underside(card: &Card) -> bool {
+    card.blocks.iter().flat_map(|b| &b.rows).any(|r| r.first().is_some_and(|a| a == supportgen::risk::FLAT_UNDERSIDE_DE))
 }
 
 /// Modell, auf das sich die Kennzahlen beziehen: das einzeln gewählte, sonst das einzige.
@@ -543,7 +551,7 @@ fn collection_row(app: &mut App, ui: &mut Ui, st: &Style, c: usize, count: usize
     let arrow = if coll.collapsed { egui_phosphor::regular::CARET_RIGHT } else { egui_phosphor::regular::CARET_DOWN };
     let p = ui.painter();
     p.text(rect.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, format!("{arrow} {}", coll.name), egui::FontId::proportional(12.5), st.value);
-    p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, count.to_string(), egui::FontId::proportional(12.0), st.weak);
+    p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, crate::i18n::thousands(count), egui::FontId::proportional(12.0), st.weak);
     if resp.clicked() {
         coll.collapsed ^= true;
     }
@@ -642,8 +650,8 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
     let size = m.bounds.size();
     let assist = assistant_model(app, i);
     let supports = match assist.and_then(|x| x.supports) {
-        Some(n) => format!("{n} · {}", tr!("from the assistant")),
-        None => m.supports.count().to_string(),
+        Some(n) => format!("{} · {}", crate::i18n::thousands(n), tr!("from the assistant")),
+        None => crate::i18n::thousands(m.supports.count()),
     };
     let rows: Vec<(&str, String)> = match tab {
         RibbonTab::Model => {
@@ -667,7 +675,7 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
                     let sides = crate::core::visible_faces::sides(&m.mesh, &m.visible_faces);
                     let mut labels: Vec<&str> = sides.iter().map(|s| s.label()).collect();
                     labels.dedup();
-                    format!("{n} ({})", labels.join(", "))
+                    format!("{} ({})", crate::i18n::thousands(n), labels.join(", "))
                 }
             };
             vec![
@@ -682,7 +690,7 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
         ],
         RibbonTab::Slice => vec![(tr!("Supports"), supports), (tr!("Total Height"), format!("{} mm", de(m.bounds.max.z, 1)))],
         RibbonTab::Print => match sliced::summary(app) {
-            Some(s) if !s.vector => vec![(tr!("Layers"), s.layers.to_string()), (tr!("Print Time"), s.print_time)],
+            Some(s) if !s.vector => vec![(tr!("Layers"), crate::i18n::thousands(s.layers)), (tr!("Print Time"), s.print_time)],
             _ => vec![(tr!("Slice Result"), tr!("not sliced yet").to_owned())],
         },
         RibbonTab::Tools | RibbonTab::View => vec![(tr!("Supports"), supports)],
@@ -884,6 +892,9 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
     card_with_footer(ctx, "mslicer_ai_result", pos, RIGHT_WIDTH, max_h, &st, &title, app, |ui, app| {
         if let Some(c) = &assist {
             show_assistant_card(ui, &st, c);
+            if tab == RibbonTab::Supports && card_has_flat_underside(c) {
+                suggest_placement(app, ui, &st);
+            }
         } else {
             match tab {
                 RibbonTab::Model => mesh_result(app, ui, &st),
@@ -901,7 +912,8 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
 /// Fuß-Abschnitt zur offenen Lage-Vorschau: Bezeichnung, Drehung, „Übernehmen“ und „Verwerfen“
 /// (in der Karte statt als Leiste über der Szene – so überdeckt er nie eine Karte).
 fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
-    let Some(rotation) = app.live.as_ref().and_then(|l| l.preview()).map(|p| p.rotation_deg) else { return };
+    let Some((rotation, model)) = app.live.as_ref().and_then(|l| l.preview()).map(|p| (p.rotation_deg, p.model)) else { return };
+    let with_supports = app.project.models.iter().any(|m| m.id == model && m.supports.active().is_some());
     let mut clicked = None;
     Frame::new().inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 0 }).show(ui, |ui| {
         ui.set_width(RIGHT_WIDTH - 24.0);
@@ -921,6 +933,10 @@ fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
                 });
                 if let Some(r) = rotation {
                     ui.label(RichText::new(deg3(r)).size(12.0).color(st.weak));
+                }
+                // Stützen der alten Lage sind in der Vorschau ausgeblendet (render/…/base.rs)
+                if with_supports {
+                    ui.add(Label::new(RichText::new(tr!("Supports are generated again after applying.")).size(11.5).color(st.weak)).wrap());
                 }
                 ui.horizontal(|ui| clicked = scene_hints::preview_buttons(ui, Some(ui.available_width())));
             });
@@ -1014,9 +1030,9 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
     }
     let local: usize = app.project.models.iter().map(|m| m.supports.count()).sum();
     let count = match assistant_supports(app) {
-        Some(n) if local == 0 => format!("{n} · {}", tr!("from the assistant")),
-        Some(n) => format!("{local} + {n} · {}", tr!("from the assistant")),
-        None => local.to_string(),
+        Some(n) if local == 0 => format!("{} · {}", crate::i18n::thousands(n), tr!("from the assistant")),
+        Some(n) => format!("{} + {} · {}", crate::i18n::thousands(local), crate::i18n::thousands(n), tr!("from the assistant")),
+        None => crate::i18n::thousands(local),
     };
     let cfg = &app.project.support_config;
     let mut preset = crate::interface::panels::supports::preset_name(cfg.preset).to_owned();
@@ -1031,22 +1047,22 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         row(ui, st, tr!("Count"), &count, Tone::Normal);
         let sel = &app.state.selected_supports;
         if sel.count() > 0 {
-            row(ui, st, tr!("Selected"), &format!("{} ({})", sel.count(), crate::i18n::count(sel.model_count(), tr!("model"), tr!("models"))), Tone::Normal);
+            row(ui, st, tr!("Selected"), &format!("{} ({})", crate::i18n::thousands(sel.count()), crate::i18n::count(sel.model_count(), tr!("model"), tr!("models"))), Tone::Normal);
         }
         row(ui, st, tr!("Preset"), &preset, Tone::Normal);
         if let Some(set) = model.and_then(|m| m.supports.active()) {
             let locked = set.locked().count();
             if locked > 0 {
-                row(ui, st, tr!("Own supports"), &locked.to_string(), Tone::Normal);
+                row(ui, st, tr!("Own supports"), &crate::i18n::thousands(locked), Tone::Normal);
             }
         }
         if let Some(r) = model.and_then(|m| m.supports.report.as_ref())
             && model.is_some_and(|m| m.supports.active().is_some())
         {
             let tone = if r.islands > 0 { Tone::Warn } else { Tone::Normal };
-            row(ui, st, tr!("Islands without hold"), &r.islands.to_string(), tone);
+            row(ui, st, tr!("Islands without hold"), &crate::i18n::thousands(r.islands), tone);
             if r.on_cosmetic > 0 {
-                row(ui, st, tr!("Contacts on visible faces"), &r.on_cosmetic.to_string(), Tone::Warn);
+                row(ui, st, tr!("Contacts on visible faces"), &crate::i18n::thousands(r.on_cosmetic), Tone::Warn);
             }
         }
         if changed {
@@ -1056,7 +1072,67 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
             note(ui, st, &format!("{} {e}", tr!("Support not possible:")));
         }
     });
+    if let Some(i) = focus.filter(|&i| app.project.models[i].supports.active().is_some()) {
+        risks_block(app, ui, st, i);
+    }
     block(ui, st, tr!("Inspection"), "", Tone::Weak, |ui| row(ui, st, tr!("Islands"), islands, tone));
+}
+
+/// Block „Risiken“ der Halt-Karte: Tag und Top-3 der Engine (dieselben Texte wie in der Karte
+/// des Assistenten), bei großer flacher Unterseite der Knopf „Lage vorschlagen“.
+fn risks_block(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
+    let supports = &app.project.models[i].supports;
+    let Some(map) = supports.risks() else {
+        let tag = if supports.risks_pending() { tr!("checking …") } else { tr!("not calculated") };
+        block(ui, st, tr!("Risks"), tag, Tone::Weak, |_| {});
+        return;
+    };
+    let tag = map.tag();
+    let shown = map.top(3).len();
+    let rows = map.summary_de(3);
+    // Hinweis „flache Unterseite“ immer zeigen, auch wenn er nicht unter den ersten drei ist
+    let flat = map.flat_underside().map(|z| z.plain_de().map(str::to_owned));
+    let flat_extra = flat.as_ref().filter(|f| !rows.contains(f)).cloned();
+    block(ui, st, tr!("Risks"), &tag, tag_tone(&tag), |ui| {
+        for (k, [a, b]) in rows.iter().enumerate() {
+            row(ui, st, a, b, if k < shown { Tone::Warn } else { Tone::Normal });
+        }
+        if let Some([a, b]) = &flat_extra {
+            row(ui, st, a, b, Tone::Warn);
+        }
+    });
+    if flat.is_some() {
+        suggest_placement(app, ui, st);
+    }
+}
+
+/// Knopf „Lage vorschlagen“: bittet Claude im verbundenen Chat um eine gekippte Lage. Ohne
+/// verbundenen Chat bzw. während Claude arbeitet gesperrt (mit Hinweis).
+fn suggest_placement(app: &mut App, ui: &mut Ui, st: &Style) {
+    use crate::interface::chat;
+    let model = focus_model(app).map(|i| app.project.models[i].name.clone());
+    let usable = chat::usable(app) && app.config.ui.assistant;
+    let busy = app.assistant_chat.is_busy();
+    let mut clicked = false;
+    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 10 }).show(ui, |ui| {
+        ui.set_width(RIGHT_WIDTH - 24.0);
+        let text = RichText::new(tr!("Suggest Placement")).size(12.5).color(st.value);
+        let button = Button::new(text).corner_radius(CornerRadius::same(2)).min_size(vec2(RIGHT_WIDTH - 24.0, 26.0));
+        let resp = ui.add_enabled(usable && !busy && model.is_some(), button);
+        let resp = if !usable {
+            resp.on_disabled_hover_text(tr!("Connect Claude in the chat bar to get a placement suggestion."))
+        } else if busy {
+            resp.on_disabled_hover_text(tr!("Claude is working …"))
+        } else {
+            resp.on_hover_text(tr!("Asks Claude in the chat for a tilted placement with fewer supports."))
+        };
+        clicked = resp.clicked();
+    });
+    if clicked && let Some(model) = model {
+        let text = tr!("{model} has a large flat underside – suggest a tilted placement").replace("{model}", &model);
+        let ctx = ui.ctx().clone();
+        chat::send(app, &ctx, &text, true);
+    }
 }
 
 /// `compact` (Schichtansicht): oben nur Druckzeit, Harz, Schichten und Fehler, der Rest
@@ -1095,7 +1171,7 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
             let volume = s.volume_ml;
             let sliced = &app.config.sliced;
             ui.scope(|ui| row(ui, st, tr!("Duration"), &duration_text(s), Tone::Normal)).response.on_hover_text(&s.speed);
-            row(ui, st, tr!("Layers"), &s.layers.to_string(), Tone::Normal);
+            row(ui, st, tr!("Layers"), &crate::i18n::thousands(s.layers), Tone::Normal);
             row(ui, st, tr!("Print Time"), &s.print_time, Tone::Normal);
             row(ui, st, tr!("Resin Usage"), &format!("{} ml · {} g", de(volume, 1), de(volume * sliced.resin_density, 1)), Tone::Normal);
             row(ui, st, tr!("Cost"), &format!("{} {}", de(volume * sliced.resin_cost / 1000.0, 2), sliced.currency.symbol()), Tone::Normal);
@@ -1125,7 +1201,7 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
             row(ui, st, tr!("Print Time"), &s.print_time, Tone::Normal);
             row(ui, st, tr!("Resin"), &resin_name, resin_tone);
             row(ui, st, tr!("Resin Usage"), &format!("{} ml · {} g", de(volume, 1), de(volume * sliced.resin_density, 1)), Tone::Normal);
-            row(ui, st, tr!("Layers"), &s.layers.to_string(), Tone::Normal);
+            row(ui, st, tr!("Layers"), &crate::i18n::thousands(s.layers), Tone::Normal);
             let (text, tone) = if s.defect_layers == 0 { (tr!("none").to_owned(), Tone::Normal) } else { (crate::i18n::count(s.defect_layers, tr!("layer"), tr!("layers")), Tone::Warn) };
             row(ui, st, tr!("Slicing Errors"), &text, tone);
         }

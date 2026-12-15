@@ -4,17 +4,25 @@
 //! mit demselben Netz (Weltlage wie `export_model`), daher gleiche Einstellungen → gleiche
 //! Stützen. Gerechnet wird im Hintergrund; danach steht das Modell um Raft + Anhebung über der
 //! Platte.
+//!
+//! Danach prüft [`CheckRisks`] den Satz im Hintergrund (`supportgen::risks`, Halt-Karte „Risiken“).
+//! Dasselbe geschieht für jeden anderen neuen Stand ohne Risikokarte (übernommene Stützen des
+//! Assistenten, geladenes Projekt, entfernte Stütze): [`stale_risk_checks`] nach jedem Poll.
 
 use clone_macro::clone;
 use common::progress::Progress;
-use supportgen::{Actor, EditOp, SupportParams, SupportReport, SupportSet};
+use supportgen::{Actor, EditOp, RiskMap, SupportParams, SupportReport, SupportSet};
 
 use crate::{
     core::project::{
+        Project,
         model::{Model, ModelId},
-        supports::{EngineInput, Frame, SupportSummary},
+        supports::{EngineInput, Frame, SupportSummary, compute_risks},
     },
-    task::{PollResult, Task, TaskApp, TaskStatus, thread::TaskThread},
+    task::{
+        PollResult, Task, TaskApp, TaskStatus,
+        thread::{TaskResult, TaskThread},
+    },
 };
 
 type Outcome = Result<(SupportSet, SupportReport, Frame), String>;
@@ -127,6 +135,10 @@ impl Task for GenerateSupports {
                             let pos = model.mesh.position();
                             model.set_position(&platform, pos.xy().push(lift));
                         }
+                        // Risikokarte im Hintergrund (Bericht der Erzeugung wiederverwenden)
+                        if let Some(check) = CheckRisks::start(model, Some(report)) {
+                            return PollResult::complete().with_task(check);
+                        }
                     }
                     Err(e) => model.supports.error = Some(e),
                 }
@@ -141,4 +153,56 @@ impl Task for GenerateSupports {
             progress: self.progress.progress(),
         })
     }
+}
+
+/// Risikokarte eines Stützen-Stands im Hintergrund (nie im UI-Thread: Verifikation und
+/// Kennzahlen dauern bei großen Teilen Sekunden). Ohne Fortschrittsanzeige – die Halt-Karte
+/// zeigt „Risiken werden geprüft …“.
+pub struct CheckRisks {
+    model: ModelId,
+    epoch: u64,
+    handle: TaskThread<RiskMap>,
+}
+
+impl CheckRisks {
+    /// Startet die Prüfung für `model`, falls sein aktueller Stand noch keine Risikokarte hat
+    /// und keine läuft. `report`: Bericht der eben gerechneten Erzeugung/Änderung (sonst wird
+    /// neu verifiziert).
+    pub fn start(model: &mut Model, report: Option<SupportReport>) -> Option<Self> {
+        // zuerst die billige Prüfung (läuft jeden Frame); `start_risks` verlangt passende Stützen
+        let epoch = model.supports.start_risks()?;
+        let set = model.supports.active()?.clone();
+        let (frame, _) = model.supports.active_frame()?;
+        let (mesh, faces) = (model.mesh.clone(), model.visible_faces.clone());
+        Some(Self {
+            model: model.id,
+            epoch,
+            handle: TaskThread::spawn(move || {
+                let input = EngineInput::new(&mesh, &faces, Some(&frame));
+                compute_risks(&input, &set, report.as_ref())
+            }),
+        })
+    }
+}
+
+impl Task for CheckRisks {
+    fn poll(&mut self, app: &mut TaskApp) -> PollResult {
+        let risks = match self.handle.poll_ignore_err() {
+            TaskResult::Pending => return PollResult::pending(),
+            TaskResult::Completed(map) => Some(map),
+            TaskResult::Failed | TaskResult::Empty => None,
+        };
+        if let Some(model) = app.project.model(self.model) {
+            model.supports.finish_risks(self.epoch, risks);
+        }
+        PollResult::complete()
+    }
+}
+
+/// Prüfungen für alle Stände ohne Risikokarte (übernommene, geladene, geänderte Stützen).
+pub fn stale_risk_checks(project: &mut Project) -> Vec<Box<dyn Task>> {
+    (project.models.iter_mut())
+        .filter_map(|m| CheckRisks::start(m, None))
+        .map(|t| Box::new(t) as Box<dyn Task>)
+        .collect()
 }

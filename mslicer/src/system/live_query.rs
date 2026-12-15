@@ -10,6 +10,9 @@
 //!        "file":"/x/hook.stl","size_mm":[20,10,30]}]}
 //! {"cmd":"export_model","name":"Hook"}      (name optional)
 //! → ok {"path":"/tmp/orsa-export/Hook.stl","name":"Hook","triangles":1200}
+//! {"cmd":"supports","id":7}                 (id bzw. name optional, sonst wie export_model)
+//! → ok {"model_id":7,"name":"Hook","triangles":1200,"rotation_deg":[0,0,0],"rev":3,"hash":"…",
+//!        "count":44,"inactive":false,"frame":{…},"support_set":{"geometry":1,"set":{…}}}
 //! {"cmd":"list_resins"}
 //! → ok {"selected":"elegoo-grau","modified":false,"resins":[{"id":"elegoo-grau","name":"Elegoo Grau",…}]}
 //! {"cmd":"select_resin","name":"Elegoo Grau"}
@@ -20,7 +23,16 @@
 //! Stützen und Marker des Assistenten erscheinen nicht. `export_model` wählt: das benannte
 //! Modell, sonst das einzige ausgewählte, sonst das einzige eigene Modell (sonst das Live-Modell);
 //! bei mehreren ohne Auswahl `err` mit den Namen. Exportiert wird das Netz mit der aktuellen
-//! Lage, Drehung und Skalierung (inkl. Einheit) als binäre STL.
+//! Lage, Drehung und Skalierung (inkl. Einheit) als binäre STL; mit `id` genau dieses Modell.
+//!
+//! `supports`: die zur aktuellen Lage passenden Stützen (Menüband, eigene Änderungen oder vom
+//! Assistenten übernommen) als `SupportSet` im Analyse-Rahmen der Lage, die `export_model` jetzt
+//! schreiben würde (Netz in Weltlage, Drehung [0, 0, 0], XY-Mitte der Hülle = 0, Unterkante
+//! z = 0) – eine seit dem Erzeugen erfolgte Drehung um Z oder Verschiebung ist eingerechnet
+//! ([`in_export_frame`]). Ohne passende Stützen `support_set: null` (`inactive`: es gibt welche,
+//! sie passen aber nicht zur Lage). `hash` kennzeichnet den Stand (ändert sich mit jeder
+//! Änderung, nicht beim bloßen Verschieben), `rotation_deg` ist die Drehung seit dem letzten
+//! `export_model` dieses Modells (R = Rz·Ry·Rx; `null`: nie exportiert oder Skalierung geändert).
 
 use std::{
     fs::File,
@@ -31,7 +43,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use egui::Context;
-use nalgebra::Vector3;
+use nalgebra::{Rotation3, Vector3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slicer::geometry::mesh::Mesh;
@@ -39,7 +51,7 @@ use slicer::geometry::mesh::Mesh;
 use super::live::{LiveRole, Placement};
 use crate::core::{
     App,
-    project::model::ModelId,
+    project::{model::ModelId, supports::Frame},
     resins::{self, Resin},
     visible_faces,
 };
@@ -47,7 +59,9 @@ use crate::core::{
 /// Anfrage des Listener-Threads an die UI.
 pub enum Query {
     ListModels,
-    ExportModel { name: Option<String> },
+    ExportModel { name: Option<String>, id: Option<u32> },
+    /// Stützen eines Modells im Rahmen von `export_model`
+    Supports { id: Option<u32>, name: Option<String> },
     ListResins,
     SelectResin { name: String },
     /// Chat-Block „Sichtflächen wählen“ zeigen (Antwort sofort; das Ergebnis kommt mit „Fertig“
@@ -183,12 +197,12 @@ pub fn pick(models: &[ModelEntry], name: Option<&str>) -> Result<usize, String> 
     }
 }
 
-fn export(app: &mut App, name: Option<&str>) -> Result<Reply, String> {
-    let all = models(app);
-    let entry = &all[pick(&all, name)?];
-    let model = app.project.models.iter().find(|m| m.id == entry.id).ok_or("Modell nicht mehr vorhanden")?;
+fn export(app: &mut App, name: Option<&str>, id: Option<u32>) -> Result<Reply, String> {
+    let (name, index) = model_by(app, id, name)?;
+    let model = &app.project.models[index];
+    let entry_id = model.id;
     let reply = Reply::Export {
-        name: entry.name.clone(),
+        name,
         mesh: model.mesh.clone(),
         id: model.id.raw(),
         regions: model.visible_faces.clone(),
@@ -196,9 +210,104 @@ fn export(app: &mut App, name: Option<&str>) -> Result<Reply, String> {
     // Lage beim Export merken: Szenen mit `replaces` drehen/verschieben dieses Modell relativ dazu
     let placement = Placement::of(&model.mesh);
     if let Some(live) = app.live.as_mut() {
-        live.remember_export(entry.id, placement);
+        live.remember_export(entry_id, placement);
     }
     Ok(reply)
+}
+
+/// Modell per ID (Vorrang) oder wie `export_model` gewählt: Name und Index in `app.project.models`.
+fn model_by(app: &App, id: Option<u32>, name: Option<&str>) -> Result<(String, usize), String> {
+    match id {
+        Some(raw) => {
+            let index = (app.project.models.iter().position(|m| m.id.raw() == raw))
+                .ok_or_else(|| format!("Modell {raw} ist in ORSA nicht mehr geöffnet"))?;
+            Ok((app.project.models[index].name.clone(), index))
+        }
+        None => find_model(app, name),
+    }
+}
+
+/// Stützen `set` (Rahmen `frame`, seither um `dz` um Z gedreht, Modellposition `position`) im
+/// Analyse-Rahmen der aktuellen Weltlage: Ursprung `corner` = XY-Mitte und Unterkante der Hülle
+/// des Modells (wie `export_model` + Drehung 0 bei Claude). Drehung des Satzes wird [0, 0, 0].
+/// Ohne Drehung um Z und ohne messbaren Versatz bleiben die Zahlen unverändert (Abgleich ohne
+/// Rundungsdrift).
+pub fn in_export_frame(
+    set: &supportgen::SupportSet,
+    frame: &Frame,
+    dz: f32,
+    position: Vector3<f32>,
+    corner: Vector3<f32>,
+) -> supportgen::SupportSet {
+    let mut out = set.clone();
+    out.rotation_deg = [0.0; 3];
+    let rz = Rotation3::from_euler_angles(0.0, 0.0, dz);
+    // Welt = position + Rz·(anchor + a) ⇒ a' = Rz·a + (position + Rz·anchor − corner); Höhe
+    // bleibt (Drehung um Z und Verschieben ändern die Unterkante relativ zum Modell nicht)
+    let mut shift = position + rz * Vector3::from(frame.anchor) - corner;
+    shift.z = 0.0;
+    if dz.abs() <= 1e-6 && shift.norm() <= 1e-3 {
+        return out;
+    }
+    let tf = |p: [f32; 3]| -> [f32; 3] { (rz * Vector3::from(p) + shift).into() };
+    for s in &mut out.supports {
+        s.contact = tf(s.contact);
+        s.landing = tf(s.landing);
+        s.normal = s.normal.map(|n| (rz * Vector3::from(n)).into());
+    }
+    out
+}
+
+/// Kennung eines Stützen-Stands (FNV-1a über das JSON): gleich, solange niemand ändert.
+pub fn support_hash(set: Option<&supportgen::SupportSet>) -> String {
+    let Some(set) = set else { return "none".into() };
+    let bytes = serde_json::to_vec(set).unwrap_or_default();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Drehung seit dem Export `base` (R = Rz·Ry·Rx, Grad), `None` bei geänderter Skalierung.
+pub fn turn_since(base: &Placement, rotation: Vector3<f32>, scale: Vector3<f32>) -> Option<[f32; 3]> {
+    if (scale - base.scale).abs().max() > 1e-5 * base.scale.abs().max().max(1.0) {
+        return None;
+    }
+    let r0 = Rotation3::from_euler_angles(base.rotation.x, base.rotation.y, base.rotation.z);
+    let r1 = Rotation3::from_euler_angles(rotation.x, rotation.y, rotation.z);
+    let (x, y, z) = (r1 * r0.inverse()).euler_angles();
+    let deg = |a: f32| {
+        let d = a.to_degrees();
+        if d.abs() < 1e-4 { 0.0 } else { d }
+    };
+    Some([deg(x), deg(y), deg(z)])
+}
+
+/// `supports`: Stützen eines Modells für den Assistenten (siehe Moduldoku).
+fn supports(app: &App, id: Option<u32>, name: Option<&str>) -> Result<Value, String> {
+    let (name, index) = model_by(app, id, name)?;
+    let model = &app.project.models[index];
+    let b = &model.bounds;
+    let corner = Vector3::new((b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5, b.min.z);
+    let current = model.supports.active().zip(model.supports.active_frame());
+    let set = current.map(|(set, (frame, dz))| in_export_frame(set, &frame, dz, model.mesh.position(), corner));
+    let rotation = (app.live.as_ref())
+        .and_then(|l| l.export_placement(model.id))
+        .and_then(|base| turn_since(&base, model.mesh.rotation(), model.mesh.scale()));
+    Ok(json!({
+        "model_id": model.id.raw(),
+        "name": name,
+        "triangles": model.mesh.face_count(),
+        "rotation_deg": rotation,
+        "rev": current.map(|(s, _)| s.rev),
+        "hash": support_hash(current.map(|(s, _)| s)),
+        "count": set.as_ref().map_or(0, |s| s.supports.len()),
+        "inactive": current.is_none() && model.supports.stored().is_some(),
+        "frame": model.supports.stored().map(|(f, _)| *f),
+        "support_set": set.map(|s| json!({"geometry": supportgen::GEOMETRY_VERSION, "set": s})),
+    }))
 }
 
 /// Gewähltes Modell (wie `export_model`) samt Index in `app.project.models`.
@@ -388,7 +497,8 @@ pub fn select_resin(app: &mut App, query: &str) -> Result<(String, Resin), Strin
 pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
     match query {
         Query::ListModels => Ok(Reply::Json(json!({"models": models(app)}))),
-        Query::ExportModel { name } => export(app, name.as_deref()),
+        Query::ExportModel { name, id } => export(app, name.as_deref(), id),
+        Query::Supports { id, name } => supports(app, id, name.as_deref()).map(Reply::Json),
         Query::ListResins => Ok(Reply::Json(list_resins(app))),
         Query::PickVisibleFaces { question, name } => {
             ask_visible_faces(app, question.as_deref(), name.as_deref()).map(Reply::Json)
@@ -550,6 +660,97 @@ mod tests {
         let err = find_resin(&all, "elegoo").unwrap_err();
         assert!(err.contains("„Elegoo Weiß“"), "{err}");
         assert!(find_resin(&all, "").is_err());
+    }
+
+    /// `supports`: Stützen im Rahmen von `export_model`. Unverändert ohne Drehung/Versatz;
+    /// nach Drehen um Z und Verschieben dieselben Weltpunkte; der Rahmen ist der, den Claude aus
+    /// der exportierten STL berechnet; zurück übernommen (`adopt_supports`) wieder dieselben
+    /// Weltpunkte.
+    #[test]
+    fn supports_in_export_frame() {
+        use crate::core::project::{model::Model, supports::EngineInput};
+        let platform = Vector3::repeat(common::units::Milimeters::new(500.0));
+        let tm = testmodels::island_hook();
+        let mut model = Model::from_mesh(Mesh::new(tm.vertices.clone(), tm.faces.clone()));
+        model.set_position(&platform, Vector3::new(30.0, -10.0, 5.0));
+        let input = EngineInput::new(&model.mesh, &[], None);
+        let (set, _) = supportgen::generate(&input.mesh, [0.0; 3], &Default::default(), &Default::default());
+        assert!(!set.supports.is_empty());
+        model.supports.replace(set.clone(), input.frame, &model.mesh);
+        let corner = |m: &Model| Vector3::new(m.bounds.center().x, m.bounds.center().y, m.bounds.min.z);
+        let world = |m: &Model| -> Vec<Vector3<f32>> {
+            let (frame, dz) = m.supports.active_frame().unwrap();
+            let set = m.supports.active().unwrap();
+            let off = Vector3::z() * set.model_z_offset();
+            set.supports.iter().map(|s| frame.to_world(set, Vector3::from(s.contact) + off, m.mesh.position(), dz)).collect()
+        };
+        let (frame, dz) = model.supports.active_frame().unwrap();
+        let out = in_export_frame(&set, &frame, dz, model.mesh.position(), corner(&model));
+        assert_eq!(out.supports, set.supports, "ohne Änderung keine Rundungsdrift");
+        assert_eq!(support_hash(Some(&set)), support_hash(Some(&set.clone())));
+        assert_ne!(support_hash(Some(&set)), support_hash(None));
+
+        // Nutzer dreht um Z und verschiebt: Stützen folgen
+        model.set_rotation(&platform, Vector3::new(0.0, 0.0, 35f32.to_radians()));
+        model.set_position(&platform, model.mesh.position() + Vector3::new(-12.0, 7.0, 0.0));
+        let before = world(&model);
+        let (frame, dz) = model.supports.active_frame().unwrap();
+        assert!((dz - 35f32.to_radians()).abs() < 1e-5);
+        let c = corner(&model);
+        let out = in_export_frame(model.supports.active().unwrap(), &frame, dz, model.mesh.position(), c);
+        assert_eq!(out.rotation_deg, [0.0; 3]);
+        for (s, w) in out.supports.iter().zip(&before) {
+            assert!((c + Vector3::from(s.contact) - w).norm() < 1e-3, "{:?} {w:?}", s.contact);
+        }
+        // Raft-Landungen bleiben exakt auf Raft-Höhe
+        for (a, b) in out.supports.iter().zip(&set.supports) {
+            assert_eq!(a.landing[2], b.landing[2]);
+        }
+
+        // Rahmen = was Claude aus der exportierten STL rechnet (XY-Mitte, Unterkante)
+        let dir = std::env::temp_dir().join(format!("orsa-supports-frame-{}", std::process::id()));
+        let path = dir.join("hook.stl");
+        write_stl(&path, &model.mesh).unwrap();
+        let (exported, _) = meshkit::stl::read_with_face_map(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let (_, offset) = exported.oriented([0.0; 3]);
+        assert!((-offset - c).norm() < 1e-3, "{offset:?} {c:?}");
+        let (a, _) = supportgen::generate(&exported, [0.0; 3], &Default::default(), &Default::default());
+        assert!(!a.supports.is_empty());
+
+        // zurück übernommen wie `adopt_supports`: Rahmen der aktuellen Lage, gleiche Weltpunkte
+        let mut back = Model::from_mesh(model.mesh.clone());
+        back.update_oob(&platform);
+        let adopted = Frame {
+            rotation: back.mesh.rotation().into(),
+            scale: back.mesh.scale().into(),
+            anchor: (c - back.mesh.position()).into(),
+        };
+        back.supports.replace(out.clone(), adopted, &back.mesh);
+        for (w0, w1) in before.iter().zip(world(&back)) {
+            assert!((w0 - w1).norm() < 1e-3, "{w0:?} {w1:?}");
+        }
+        // erneut abgefragt: identisch, keine Verschiebung
+        let (frame, dz) = back.supports.active_frame().unwrap();
+        let again = in_export_frame(back.supports.active().unwrap(), &frame, dz, back.mesh.position(), corner(&back));
+        assert_eq!(again.supports, out.supports);
+    }
+
+    #[test]
+    fn turn_since_export() {
+        let base = Placement {
+            position: Vector3::zeros(),
+            rotation: Vector3::new(0.3, 0.0, 0.2),
+            scale: Vector3::repeat(1.0),
+        };
+        assert_eq!(turn_since(&base, base.rotation, base.scale), Some([0.0; 3]));
+        // so dreht `place_linked`: R = turn · R0
+        let turn = Rotation3::from_euler_angles(90f32.to_radians(), 0.0, 0.0);
+        let r0 = Rotation3::from_euler_angles(0.3, 0.0, 0.2);
+        let (x, y, z) = (turn * r0).euler_angles();
+        let t = turn_since(&base, Vector3::new(x, y, z), base.scale).unwrap();
+        assert!((t[0] - 90.0).abs() < 1e-3 && t[1].abs() < 1e-3 && t[2].abs() < 1e-3, "{t:?}");
+        assert_eq!(turn_since(&base, base.rotation, Vector3::repeat(2.0)), None);
     }
 
     #[test]
