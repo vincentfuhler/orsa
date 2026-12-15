@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ORSA Variante A: Resin-Drucker mit amberfarbener UV-Haube. Raster 1024, Squircle 824. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a8de0"/>
+      <stop offset="1" stop-color="#005aa6"/>
+    </linearGradient>
+    <linearGradient id="hood" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffc933"/>
+      <stop offset="1" stop-color="#d99a00"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f6f8"/>
+      <stop offset="1" stop-color="#c9d0d6"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="185" fill="none" stroke="#fff" stroke-opacity="0.12" stroke-width="3"/>
+
+  <!-- Schatten -->
+  <ellipse cx="512" cy="822" rx="300" ry="26" fill="#002a55" opacity="0.35"/>
+
+  <!-- UV-Haube -->
+  <rect x="282" y="196" width="460" height="452" rx="44" fill="url(#hood)"/>
+  <!-- Innenleben (dunkel durch die Haube) -->
+  <g fill="#7a4e00">
+    <!-- Z-Achse -->
+    <rect x="632" y="236" width="40" height="404"/>
+    <!-- Arm + Bauplattform -->
+    <rect x="512" y="300" width="150" height="34"/>
+    <rect x="372" y="334" width="236" height="30" rx="6"/>
+    <!-- Objekt, kopfueber, mit Schichten -->
+    <rect x="400" y="374" width="180" height="44"/>
+    <rect x="414" y="428" width="152" height="44"/>
+    <rect x="432" y="482" width="116" height="40"/>
+    <!-- Harzwanne -->
+    <rect x="336" y="590" width="280" height="50" rx="6"/>
+  </g>
+  <!-- Glanz auf Haube -->
+  <path d="M318 600 V250 Q318 232 336 232 H420" fill="none" stroke="#fff" stroke-opacity="0.45" stroke-width="22" stroke-linecap="round"/>
+
+  <!-- Funke (Assistent) -->
+  <path d="M842 160 Q848 208 896 214 Q848 220 842 268 Q836 220 788 214 Q836 208 842 160 Z" fill="#ffffff"/>
+
+  <!-- Gehaeuse / Sockel -->
+  <rect x="250" y="640" width="524" height="170" rx="40" fill="url(#body)"/>
+  <!-- Display -->
+  <rect x="318" y="690" width="140" height="72" rx="14" fill="#2a3138"/>
+  <rect x="334" y="704" width="56" height="44" rx="6" fill="#3fa2ee"/>
+  <!-- Knopf/LED -->
+  <circle cx="694" cy="726" r="22" fill="#e7af00"/>
+</svg>

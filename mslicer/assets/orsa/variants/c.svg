@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ORSA Variante C: Schichtweise gedruckter Wuerfel auf Stuetzen, Funke = Assistent. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a434c"/>
+      <stop offset="1" stop-color="#1f2429"/>
+    </linearGradient>
+    <clipPath id="L"><path d="M300 400 L500 515 L500 735 L300 620 Z"/></clipPath>
+    <clipPath id="R"><path d="M500 515 L700 400 L700 620 L500 735 Z"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="185" fill="none" stroke="#fff" stroke-opacity="0.08" stroke-width="3"/>
+
+  <!-- Bauplatte -->
+  <path d="M500 900 L180 715 L500 530 L820 715 Z" fill="none"/>
+  <rect x="250" y="812" width="500" height="34" rx="10" fill="#aeb7bf"/>
+
+  <!-- Stuetzen -->
+  <g stroke="#cfd6dc" stroke-width="16" stroke-linecap="round">
+    <line x1="330" y1="650" x2="330" y2="812"/>
+    <line x1="415" y1="700" x2="415" y2="812"/>
+    <line x1="500" y1="748" x2="500" y2="812"/>
+    <line x1="585" y1="700" x2="585" y2="812"/>
+    <line x1="670" y1="650" x2="670" y2="812"/>
+  </g>
+
+  <!-- Wuerfel -->
+  <path d="M500 285 L700 400 L500 515 L300 400 Z" fill="#5db4f5"/>
+  <path d="M300 400 L500 515 L500 735 L300 620 Z" fill="#0a7bd6"/>
+  <path d="M500 515 L700 400 L700 620 L500 735 Z" fill="#005aa6"/>
+  <!-- Schichtfugen -->
+  <g stroke="#1b2228" stroke-opacity="0.55" stroke-width="12">
+    <g clip-path="url(#L)">
+      <line x1="300" y1="455" x2="500" y2="570"/>
+      <line x1="300" y1="510" x2="500" y2="625"/>
+      <line x1="300" y1="565" x2="500" y2="680"/>
+    </g>
+    <g clip-path="url(#R)">
+      <line x1="500" y1="570" x2="700" y2="455"/>
+      <line x1="500" y1="625" x2="700" y2="510"/>
+      <line x1="500" y1="680" x2="700" y2="565"/>
+    </g>
+  </g>
+
+  <!-- Funke -->
+  <path d="M770 168 Q781 252 864 264 Q781 276 770 360 Q759 276 676 264 Q759 252 770 168 Z" fill="#e7af00"/>
+</svg>

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ORSA Variante B: Kopfueber haengendes Objekt an der Bauplattform, UV-Licht aus der Harzwanne. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a434c"/>
+      <stop offset="1" stop-color="#1f2429"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#ffd24a" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#e7af00" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffd24a" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#e7af00" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f1f4f6"/>
+      <stop offset="1" stop-color="#aeb7bf"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="185" fill="none" stroke="#fff" stroke-opacity="0.08" stroke-width="3"/>
+
+  <!-- UV-Strahlen von unten -->
+  <path d="M330 690 L694 690 L612 520 L412 520 Z" fill="url(#beam)"/>
+  <ellipse cx="512" cy="712" rx="250" ry="60" fill="url(#glow)"/>
+
+  <!-- Z-Achse (Saeule rechts) + Arm + umgedrehte Bauplattform -->
+  <rect x="770" y="190" width="48" height="600" rx="10" fill="#7d8892"/>
+  <rect x="500" y="206" width="300" height="40" rx="8" fill="url(#plate)"/>
+  <rect x="490" y="206" width="44" height="50" fill="url(#plate)"/>
+  <rect x="290" y="246" width="444" height="48" rx="12" fill="url(#plate)"/>
+
+  <!-- Objekt kopfueber, Schichten -->
+  <g>
+    <rect x="340" y="294" width="344" height="52" fill="#3fa2ee"/>
+    <rect x="360" y="356" width="304" height="52" fill="#1d86d8"/>
+    <rect x="384" y="418" width="256" height="52" fill="#3fa2ee"/>
+    <rect x="412" y="480" width="200" height="50" fill="#1d86d8"/>
+  </g>
+
+  <!-- Harzwanne -->
+  <rect x="230" y="760" width="600" height="40" rx="12" fill="#7d8892"/>
+  <path d="M286 640 H738 L712 760 H312 Z" fill="#c9d0d6"/>
+  <path d="M306 640 H718 L700 690 H324 Z" fill="#e7af00"/>
+  <rect x="286" y="628" width="452" height="22" rx="8" fill="#eef1f3"/>
+</svg>
