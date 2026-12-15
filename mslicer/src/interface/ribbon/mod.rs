@@ -391,7 +391,14 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
     group(ui, tr!("Automatic"), |ui| {
         let resp = large(ui, icon!("gen"), tr!("Generate Supports"), single.is_some(), changed)
             .on_disabled_hover_text(tr(SELECT_ONE_HINT));
-        let resp = if changed { resp.on_hover_text(tr!("Settings changed – generate again to apply them.")) } else { resp };
+        let assisted = single.is_some_and(|i| app.project.models[i].supports.from_assistant());
+        let resp = if changed {
+            resp.on_hover_text(tr!("Settings changed – generate again to apply them."))
+        } else if assisted {
+            resp.on_hover_text(tr!("The assistant adjusted these supports. Generating again discards that."))
+        } else {
+            resp
+        };
         if resp.clicked() {
             generate_support(app, single.unwrap());
         }

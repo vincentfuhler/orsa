@@ -14,4 +14,4 @@ pub use self::{
 };
 
 #[cfg(test)]
-pub use self::generate_supports::run_generate;
+pub use self::generate_supports::{adopt_result, run_generate};

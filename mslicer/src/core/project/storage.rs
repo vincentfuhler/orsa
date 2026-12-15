@@ -306,7 +306,7 @@ impl Project {
                 let bytes = des.read_bytes(len).into_owned();
                 for entry in crate::core::project::supports::decode(&bytes) {
                     if let Some(model) = models.get_mut(entry.model as usize) {
-                        model.supports.replace(entry.set, entry.frame, &model.mesh);
+                        model.supports.replace(entry.set, entry.frame, entry.origin, &model.mesh);
                     }
                 }
                 continue;

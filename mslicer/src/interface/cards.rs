@@ -1176,6 +1176,8 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         row(ui, st, tr!("Preset"), &preset, Tone::Normal);
         if changed {
             note(ui, st, tr!("Settings changed – generate again"));
+        } else if model.is_some_and(|m| m.supports.from_assistant()) {
+            note(ui, st, tr!("Adjusted by the assistant"));
         }
         if let Some(e) = model.and_then(|m| m.supports.error.as_deref()) {
             note(ui, st, &format!("{} {e}", tr!("Support not possible:")));

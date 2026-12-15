@@ -676,7 +676,7 @@ mod tests {
         let input = EngineInput::new(&model.mesh, &[], None);
         let (set, _) = supportgen::generate(&input.mesh, [0.0; 3], &Default::default(), &Default::default());
         assert!(!set.supports.is_empty());
-        model.supports.replace(set.clone(), input.frame, &model.mesh);
+        model.supports.replace(set.clone(), input.frame, crate::core::project::supports::Origin::Ribbon, &model.mesh);
         let corner = |m: &Model| Vector3::new(m.bounds.center().x, m.bounds.center().y, m.bounds.min.z);
         let world = |m: &Model| -> Vec<Vector3<f32>> {
             let (frame, dz) = m.supports.active_frame().unwrap();
@@ -726,7 +726,7 @@ mod tests {
             scale: back.mesh.scale().into(),
             anchor: (c - back.mesh.position()).into(),
         };
-        back.supports.replace(out.clone(), adopted, &back.mesh);
+        back.supports.replace(out.clone(), adopted, crate::core::project::supports::Origin::Assistant, &back.mesh);
         for (w0, w1) in before.iter().zip(world(&back)) {
             assert!((w0 - w1).norm() < 1e-3, "{w0:?} {w1:?}");
         }

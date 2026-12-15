@@ -20,7 +20,7 @@ use slicer::{
 };
 use supportgen::{Preset, SupportSet};
 
-use super::supports::EngineInput;
+use super::supports::{EngineInput, Origin};
 use crate::{
     core::project::{Project, SupportConfig, model::Model},
     task::run_generate,
@@ -81,7 +81,7 @@ fn with_supports(mut model: Model, preset: Preset) -> Model {
     let input = EngineInput::new(&model.mesh, &model.visible_faces, None);
     let (set, _) = run_generate(&input, None, &preset.params(), true);
     let lift = set.model_z_offset() - input.frame.anchor[2];
-    model.supports.replace(set, input.frame, &model.mesh);
+    model.supports.replace(set, input.frame, Origin::Ribbon, &model.mesh);
     let pos = model.mesh.position();
     model.set_position(&Vector3::repeat(common::units::Milimeters::new(500.0)), pos.xy().push(lift));
     model
@@ -222,7 +222,7 @@ fn risk_map_after_ribbon_generate() {
     let input = EngineInput::new(&model.mesh, &model.visible_faces, None);
     let (set, report) = run_generate(&input, None, &Preset::Normal.params(), true);
     let lift = set.model_z_offset() - input.frame.anchor[2];
-    model.supports.replace(set, input.frame, &model.mesh);
+    model.supports.replace(set, input.frame, Origin::Ribbon, &model.mesh);
     let pos = model.mesh.position();
     model.set_position(&Vector3::repeat(common::units::Milimeters::new(500.0)), pos.xy().push(lift));
     assert!(model.supports.risks().is_none() && !model.supports.risks_pending());

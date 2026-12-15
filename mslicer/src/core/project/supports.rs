@@ -147,11 +147,25 @@ impl Frame {
     }
 }
 
+/// ORSA: Herkunft des aktuellen Stützen-Satzes. Bestimmt, ob ORSA zum Neu-Generieren einlädt:
+/// Stützen, die der Assistent angepasst hat, sollen nicht stillschweigend überschrieben werden.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// Menüband „Stützen generieren“ (bzw. selbst gesetzt; ältere Projektdateien)
+    #[default]
+    Ribbon,
+    /// vom Assistenten übernommen (Live-Kanal)
+    Assistant,
+}
+
 /// Stützen eines Modells.
 #[derive(Default)]
 pub struct Supports {
     set: Option<SupportSet>,
     frame: Option<Frame>,
+    /// Herkunft des Satzes; manuelles Setzen/Löschen ändert sie nicht
+    origin: Origin,
     /// Drehung um Z seit dem Erzeugen; `None`: passt nicht zur Lage des Modells (ausgeblendet)
     turn: Option<f32>,
     /// Lage des Modells (Position, Drehung, Skalierung), zu der `turn` berechnet wurde
@@ -186,15 +200,20 @@ pub struct SupportSummary {
 #[derive(Clone, Default)]
 pub struct SupportsSnapshot {
     stored: Option<(Frame, SupportSet)>,
+    origin: Origin,
     report: Option<SupportSummary>,
     error: Option<String>,
 }
 
-/// Gleicher Inhalt (der Änderungszähler `rev` zählt nicht: ein erneut übernommener, gleicher
-/// Satz ist keine Änderung).
-impl PartialEq for SupportsSnapshot {
-    fn eq(&self, other: &Self) -> bool {
-        let same_set = match (&self.stored, &other.stored) {
+impl SupportsSnapshot {
+    /// Anzahl Stützen des gespeicherten Satzes (auch wenn er gerade nicht zur Lage passt).
+    pub fn count(&self) -> usize {
+        self.stored.as_ref().map_or(0, |(_, s)| s.supports.len())
+    }
+
+    /// Gleicher Satz (ohne Bericht, Fehler und Herkunft).
+    pub fn same_set(&self, other: &Self) -> bool {
+        match (&self.stored, &other.stored) {
             (None, None) => true,
             (Some((fa, a)), Some((fb, b))) => {
                 fa == fb
@@ -205,8 +224,15 @@ impl PartialEq for SupportsSnapshot {
                     && a.next_id == b.next_id
             }
             _ => false,
-        };
-        same_set && self.report == other.report && self.error == other.error
+        }
+    }
+}
+
+/// Gleicher Inhalt (der Änderungszähler `rev` zählt nicht: ein erneut übernommener, gleicher
+/// Satz ist keine Änderung).
+impl PartialEq for SupportsSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_set(other) && self.origin == other.origin && self.report == other.report && self.error == other.error
     }
 }
 
@@ -232,6 +258,16 @@ impl Supports {
         self.frame.zip(self.turn).filter(|_| self.set.is_some())
     }
 
+    /// Herkunft des Satzes (Menüband oder Assistent).
+    pub fn origin(&self) -> Origin {
+        self.origin
+    }
+
+    /// Stammen die vorhandenen, zur Lage passenden Stützen vom Assistenten?
+    pub fn from_assistant(&self) -> bool {
+        self.origin == Origin::Assistant && self.active().is_some()
+    }
+
     /// Gespeicherter Stand (auch wenn er gerade nicht passt) – für die Projektdatei.
     pub fn stored(&self) -> Option<(&Frame, &SupportSet)> {
         self.frame.as_ref().zip(self.set.as_ref())
@@ -246,6 +282,7 @@ impl Supports {
     pub fn snapshot(&self) -> SupportsSnapshot {
         SupportsSnapshot {
             stored: self.frame.zip(self.set.clone()),
+            origin: self.origin,
             report: self.report.clone(),
             error: self.error.clone(),
         }
@@ -257,6 +294,7 @@ impl Supports {
         let (frame, set) = snapshot.stored.unzip();
         self.set = set;
         self.frame = frame;
+        self.origin = snapshot.origin;
         self.turn = None;
         self.placement = None;
         self.report = snapshot.report;
@@ -269,6 +307,7 @@ impl Supports {
     pub fn clear(&mut self) {
         self.set = None;
         self.frame = None;
+        self.origin = Origin::Ribbon;
         self.turn = None;
         self.report = None;
         self.error = None;
@@ -276,10 +315,11 @@ impl Supports {
         self.invalidate_cache();
     }
 
-    /// Neuer Stand für das Modell mit Netz `mesh` (Lage wird sofort geprüft).
-    pub fn replace(&mut self, set: SupportSet, frame: Frame, mesh: &Mesh) {
+    /// Neuer Stand für das Modell mit Netz `mesh` (Lage wird sofort geprüft), Herkunft `origin`.
+    pub fn replace(&mut self, set: SupportSet, frame: Frame, origin: Origin, mesh: &Mesh) {
         self.set = Some(set);
         self.frame = Some(frame);
+        self.origin = origin;
         self.placement = None;
         self.changed();
         self.invalidate_cache();
@@ -459,6 +499,9 @@ pub struct StoredSupports {
     pub model: u32,
     pub frame: Frame,
     pub set: SupportSet,
+    /// fehlt in älteren Dateien: Menüband
+    #[serde(default)]
+    pub origin: Origin,
 }
 
 /// Abschnitt „Stützen“ der Projektdatei (JSON, versioniert über `SupportSet::version`).
@@ -466,7 +509,7 @@ pub fn encode(models: &[crate::core::project::model::Model]) -> Option<Vec<u8>> 
     let entries: Vec<StoredSupports> = (models.iter().enumerate())
         .filter_map(|(i, m)| {
             let (frame, set) = m.supports.stored()?;
-            Some(StoredSupports { model: i as u32, frame: *frame, set: set.clone() })
+            Some(StoredSupports { model: i as u32, frame: *frame, set: set.clone(), origin: m.supports.origin() })
         })
         .collect();
     (!entries.is_empty()).then(|| serde_json::to_vec(&serde_json::json!({ "version": 1, "models": entries })).unwrap_or_default())
@@ -504,5 +547,20 @@ mod tests {
         let a = f.to_analysis(world, pos, 0.5);
         let back = f.to_world(&set, a + Vector3::z() * set.model_z_offset(), pos, 0.5);
         assert!((back - world).norm() < 1e-4);
+    }
+
+    /// Projektdatei-Abschnitt älterer Versionen ohne `origin`: Herkunft Menüband.
+    #[test]
+    fn stored_origin_defaults_to_ribbon() {
+        let frame = Frame { rotation: [0.0; 3], scale: [1.0; 3], anchor: [0.0; 3] };
+        let set = SupportSet::new([0.0; 3], Default::default());
+        let mut entry = serde_json::to_value(StoredSupports { model: 0, frame, set, origin: Origin::Assistant }).unwrap();
+        let assistant = serde_json::json!({ "version": 1, "models": [entry.clone()] });
+        assert_eq!(decode(&serde_json::to_vec(&assistant).unwrap())[0].origin, Origin::Assistant);
+        entry.as_object_mut().unwrap().remove("origin");
+        let old = serde_json::json!({ "version": 1, "models": [entry] });
+        let back = decode(&serde_json::to_vec(&old).unwrap());
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].origin, Origin::Ribbon);
     }
 }

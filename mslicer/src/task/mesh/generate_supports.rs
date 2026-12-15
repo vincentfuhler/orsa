@@ -19,7 +19,7 @@ use crate::{
         project::{
             Project,
             model::{Model, ModelId},
-            supports::{EngineInput, Frame, SupportSummary, compute_risks},
+            supports::{EngineInput, Frame, Origin, SupportSummary, compute_risks},
         },
     },
     task::{
@@ -166,7 +166,14 @@ pub fn adopt_result(
 ) {
     let before = ModelState::of(model);
     let lift = set.model_z_offset() - frame.anchor[2];
-    model.supports.replace(set, frame, &model.mesh);
+    // Herkunft: Generieren gehört dem Menüband; Setzen ändert sie nicht (außer es gab keinen
+    // passenden Satz – dann entsteht ein neuer, eigener)
+    let origin = match change {
+        StateChange::GenerateSupports => Origin::Ribbon,
+        _ if model.supports.active().is_some() => model.supports.origin(),
+        _ => Origin::Ribbon,
+    };
+    model.supports.replace(set, frame, origin, &model.mesh);
     model.supports.report = Some(SupportSummary::from(report));
     model.supports.error = None;
     if model.supports.active().is_some() {

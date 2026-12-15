@@ -92,7 +92,45 @@ pub enum StateChange {
     GenerateSupports,
     EditSupports,
     DeleteSupports,
-    Assistant,
+    /// Änderung des Assistenten; die Art kommt aus Vorher/Nachher ([`AssistantChange::between`])
+    Assistant(AssistantChange),
+}
+
+/// ORSA: Art einer Änderung des Assistenten (konkreter Text im Verlauf).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssistantChange {
+    /// Lage (Drehung oder nur Position) geändert
+    Placement,
+    /// Stützen neu (vorher keine)
+    SupportsCreated,
+    /// Stützen geändert
+    SupportsChanged,
+    /// Stützen entfernt
+    SupportsRemoved,
+    /// sonst (nicht erkennbar)
+    Other,
+}
+
+impl AssistantChange {
+    /// Art der Änderung von `before` nach `after`: Drehung → Lage; sonst zählen die Stützen
+    /// (neu/entfernt/geändert); nur verschoben → Lage.
+    pub fn between(before: &ModelState, after: &ModelState) -> Self {
+        let supports = !before.supports.same_set(&after.supports);
+        let (a, b) = (before.supports.count(), after.supports.count());
+        if before.rotation != after.rotation {
+            Self::Placement
+        } else if supports && a == 0 && b > 0 {
+            Self::SupportsCreated
+        } else if supports && b == 0 && a > 0 {
+            Self::SupportsRemoved
+        } else if supports {
+            Self::SupportsChanged
+        } else if before.position != after.position {
+            Self::Placement
+        } else {
+            Self::Other
+        }
+    }
 }
 
 /// ORSA: Lage (Position, Drehung) und Stützen eines Modells.
@@ -205,7 +243,7 @@ impl History {
     /// Schritt geschlossen). `mergeable`: Änderungen des Assistenten dürfen sich noch
     /// [`MERGE_WINDOW`] lang anschließen.
     pub fn track_state(&mut self, id: ModelId, change: StateChange, before: ModelState, mergeable: bool) {
-        if change == StateChange::Assistant
+        if matches!(change, StateChange::Assistant(_))
             && let Some(Action::ModelState { id: top, merge_until, .. }) = self.history.back_mut()
             && *top == id
             && merge_until.is_some_and(|t| Instant::now() < t)
@@ -325,7 +363,13 @@ impl Action {
                 StateChange::GenerateSupports => tr!("Generated Supports"),
                 StateChange::EditSupports => tr!("Placed Support"),
                 StateChange::DeleteSupports => tr!("Deleted Supports"),
-                StateChange::Assistant => tr!("Changed by Assistant"),
+                StateChange::Assistant(kind) => match kind {
+                    AssistantChange::Placement => tr!("Applied Placement (Assistant)"),
+                    AssistantChange::SupportsCreated => tr!("Created Supports (Assistant)"),
+                    AssistantChange::SupportsChanged => tr!("Changed Supports (Assistant)"),
+                    AssistantChange::SupportsRemoved => tr!("Removed Supports (Assistant)"),
+                    AssistantChange::Other => tr!("Changed by Assistant"),
+                },
             }),
         }
     }

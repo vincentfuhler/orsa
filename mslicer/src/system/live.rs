@@ -113,7 +113,7 @@ use super::live_query::{self, Query, Reply, TipAction};
 use crate::{
     core::{
         App,
-        history::{ModelState, StateChange},
+        history::{AssistantChange, ModelState, StateChange},
         project::model::{Model, ModelId},
     },
     task::{LoadSliced, MeshAnalysis},
@@ -1254,8 +1254,10 @@ fn tracked<R>(app: &mut App, ids: &[ModelId], f: impl FnOnce(&mut App) -> R) -> 
         .collect();
     let out = f(app);
     for (id, state) in before {
-        if app.project.models.iter().any(|m| m.id == id && ModelState::of(m) != state) {
-            app.history.track_state(id, StateChange::Assistant, state, false);
+        let Some(after) = app.project.models.iter().find(|m| m.id == id).map(ModelState::of) else { continue };
+        if after != state {
+            let kind = AssistantChange::between(&state, &after);
+            app.history.track_state(id, StateChange::Assistant(kind), state, false);
         }
     }
     out
@@ -1555,7 +1557,7 @@ fn adopt_into(model: &mut Model, mut set: supportgen::SupportSet) -> Option<u64>
     };
     set.rotation_deg = [0.0; 3];
     let rev = set.rev;
-    model.supports.replace(set, frame, &model.mesh);
+    model.supports.replace(set, frame, crate::core::project::supports::Origin::Assistant, &model.mesh);
     model.supports.report = None;
     Some(rev)
 }
@@ -1746,7 +1748,7 @@ mod tests {
         let (set, _) = supportgen::generate(&input.mesh, [0.0; 3], &Default::default(), &Default::default());
         assert!(adopt_into(model, set).is_some());
         assert!(ModelState::of(model) != before);
-        history.track_state(id, StateChange::Assistant, before, false);
+        history.track_state(id, StateChange::Assistant(AssistantChange::between(&before, &ModelState::of(model))), before, false);
         let (count1, pos1) = (model.supports.count(), model.mesh.position());
         assert!(count1 > 0 && count1 != count0);
         assert_eq!(history.history.len(), 1, "Übernehmen + Stützen = ein Schritt");
@@ -1769,7 +1771,7 @@ mod tests {
         // ein späterer Schritt des Assistenten (Fenster geschlossen) ist ein eigener Schritt
         let before = ModelState::of(model);
         model.supports.clear();
-        history.track_state(id, StateChange::Assistant, before, false);
+        history.track_state(id, StateChange::Assistant(AssistantChange::between(&before, &ModelState::of(model))), before, false);
         assert_eq!(history.history.len(), 2);
     }
 
@@ -1785,6 +1787,133 @@ mod tests {
         let (set, _) = supportgen::generate(&input.mesh, [0.0; 3], &Default::default(), &Default::default());
         assert!(adopt_into(model, set).is_none());
         assert!(ModelState::of(model) == before);
+    }
+
+    /// T10: Herkunft der Stützen. Vom Assistenten übernommen → „Assistent“: kein Hinweis
+    /// „neu generieren“, Generieren fragt nach; Undo/Redo, manuelles Setzen und Projektdatei
+    /// behalten die Herkunft; Menüband-Generieren macht sie wieder zu „Menüband“ (⌘Z holt die
+    /// Stützen des Assistenten zurück). Verlaufstexte nennen die Art der Änderung.
+    #[test]
+    fn assistant_origin_of_supports() {
+        use common::{progress::Progress, serde::{DynamicSerializer, SliceDeserializer}};
+        use supportgen::{EditOp, Preset, SupportParams};
+        use crate::{
+            core::{history::History, project::{Project, supports::{EngineInput, Origin}}},
+            interface::panels::supports::{GenerateAsk, generate_ask, settings_changed},
+            task::{adopt_result, run_generate},
+        };
+        let mut project = Project::default();
+        project.slice_config.platform_size = Vector3::repeat(Milimeters::new(500.0));
+        let platform = project.slice_config.platform_size;
+        let tm = testmodels::island_hook();
+        let mut model = Model::from_mesh(Mesh::new(tm.vertices.clone(), tm.faces.clone()));
+        model.set_position(&platform, Vector3::new(10.0, 0.0, 0.0));
+        model.align_to_bed();
+        model.update_oob(&platform);
+        let id = model.id;
+        project.models.push(model);
+        let mut history = History::default();
+
+        // Menüband: Stützen generieren → Herkunft Menüband, Hinweis bei geänderten Einstellungen
+        let params = project.support_config.params.clone();
+        let model = project.model(id).unwrap();
+        let input = EngineInput::new(&model.mesh, &[], None);
+        let (set, report) = run_generate(&input, None, &params, true);
+        adopt_result(model, &mut history, StateChange::GenerateSupports, (set, &report, input.frame), &platform);
+        assert_eq!(model.supports.origin(), Origin::Ribbon);
+        assert!(!settings_changed(&project, 0));
+        project.support_config.select(Preset::Heavy);
+        assert!(settings_changed(&project, 0), "Menüband-Stützen: Hinweis „neu generieren“");
+        assert_eq!(generate_ask(&project, 0), GenerateAsk::No);
+
+        // Assistent: 10 Stützen verdickt (wie über den Live-Kanal, `tracked`)
+        let model = project.model(id).unwrap();
+        let (frame, dz) = model.supports.active_frame().unwrap();
+        let b = &model.bounds;
+        let corner = Vector3::new((b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5, b.min.z);
+        let mut set = live_query::in_export_frame(model.supports.active().unwrap(), &frame, dz, model.mesh.position(), corner);
+        for s in set.supports.iter_mut().take(10) {
+            s.shaft_diameter_mm *= 1.5;
+        }
+        let count = set.supports.len();
+        let before = ModelState::of(model);
+        assert!(adopt_into(model, set).is_some());
+        let after = ModelState::of(model);
+        let kind = AssistantChange::between(&before, &after);
+        assert_eq!(kind, AssistantChange::SupportsChanged);
+        history.track_state(id, StateChange::Assistant(kind), before, false);
+        assert_eq!(history.history.back().unwrap().description().name, crate::i18n::tr("Changed Supports (Assistant)"));
+        let model = project.model(id).unwrap();
+        assert_eq!(model.supports.origin(), Origin::Assistant);
+        assert_eq!(model.supports.count(), count);
+        assert!(!settings_changed(&project, 0), "Assistent: kein „neu generieren“");
+        assert_eq!(generate_ask(&project, 0), GenerateAsk::Assistant(None));
+
+        // Undo: Menüband-Stand samt Herkunft; Redo: wieder Assistent
+        assert!(history.undo_in(&mut project));
+        assert_eq!(project.models[0].supports.origin(), Origin::Ribbon);
+        assert!(settings_changed(&project, 0));
+        assert!(history.redo_in(&mut project));
+        assert_eq!(project.models[0].supports.origin(), Origin::Assistant);
+        assert!(!settings_changed(&project, 0));
+
+        // manuell eine Stütze setzen: Herkunft bleibt
+        let model = project.model(id).unwrap();
+        let (frame, _) = model.supports.active_frame().unwrap();
+        let input = EngineInput::new(&model.mesh, &[], Some(&frame));
+        let mut set = model.supports.active().unwrap().clone();
+        let s0 = set.supports[0].contact;
+        let ops = [EditOp::Add { x: s0[0] + 0.3, y: s0[1] + 0.3, z: None, tip_diameter_mm: None, shaft_diameter_mm: None }];
+        if let Ok(report) = supportgen::apply_edits(&input.mesh, &mut set, &ops, &input.cosmetic, supportgen::Actor::User) {
+            adopt_result(model, &mut history, StateChange::EditSupports, (set, &report, input.frame), &platform);
+        } else {
+            set.supports.pop();
+            let report = supportgen::report(&input.mesh.oriented(set.rotation_deg).0, &set, 0);
+            adopt_result(model, &mut history, StateChange::EditSupports, (set, &report, input.frame), &platform);
+        }
+        assert_eq!(model.supports.origin(), Origin::Assistant);
+
+        // Projektdatei behält die Herkunft
+        let mut ser = DynamicSerializer::new();
+        project.serialize(&mut ser, Progress::new());
+        let bytes = ser.into_inner();
+        let back = Project::deserialize(&mut SliceDeserializer::new(&bytes), Progress::new()).unwrap();
+        assert_eq!(back.models[0].supports.origin(), Origin::Assistant);
+        assert!(!settings_changed(&back, 0));
+
+        // Menüband generiert neu (nach Rückfrage): Herkunft Menüband, ⌘Z holt den Satz des
+        // Assistenten zurück
+        let model = project.model(id).unwrap();
+        let assisted = model.supports.snapshot();
+        let input = EngineInput::new(&model.mesh, &[], None);
+        let (set, report) = run_generate(&input, None, &SupportParams::default(), true);
+        adopt_result(model, &mut history, StateChange::GenerateSupports, (set, &report, input.frame), &platform);
+        assert_eq!(model.supports.origin(), Origin::Ribbon);
+        assert!(history.undo_in(&mut project));
+        let model = project.model(id).unwrap();
+        assert_eq!(model.supports.origin(), Origin::Assistant);
+        assert!(model.supports.snapshot().same_set(&assisted));
+    }
+
+    /// Verlaufstexte für Änderungen des Assistenten aus Vorher/Nachher.
+    #[test]
+    fn assistant_change_kinds() {
+        let (mut project, id) = flat_with_supports();
+        let platform = project.slice_config.platform_size;
+        let model = project.model(id).unwrap();
+        let with = ModelState::of(model);
+        model.supports.clear();
+        let without = ModelState::of(model);
+        assert_eq!(AssistantChange::between(&without, &with), AssistantChange::SupportsCreated);
+        assert_eq!(AssistantChange::between(&with, &without), AssistantChange::SupportsRemoved);
+        assert_eq!(AssistantChange::between(&with, &with), AssistantChange::Other);
+        model.set_rotation(&platform, Vector3::new(0.4, 0.0, 0.0));
+        let turned = ModelState::of(model);
+        assert_eq!(AssistantChange::between(&without, &turned), AssistantChange::Placement);
+        let names: Vec<_> = [AssistantChange::SupportsCreated, AssistantChange::Placement]
+            .map(|k| crate::core::history::Action::ModelState { id, change: StateChange::Assistant(k), state: Box::new(with.clone()), merge_until: None }.description().name)
+            .into();
+        assert_eq!(names, [crate::i18n::tr("Created Supports (Assistant)"), crate::i18n::tr("Applied Placement (Assistant)")]);
     }
 
     #[test]

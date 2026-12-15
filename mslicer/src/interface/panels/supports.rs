@@ -165,9 +165,14 @@ pub fn preset_name(preset: supportgen::Preset) -> &'static str {
     }
 }
 
-/// Einstellungen weichen von den vorhandenen Stützen des Modells ab („neu generieren“).
+/// Einstellungen weichen von den vorhandenen Stützen des Modells ab („neu generieren“). Stützen,
+/// die der Assistent angepasst hat, laden nicht zum Neu-Generieren ein (es würde die Anpassungen
+/// verwerfen) – dort zeigt die Halt-Karte „Vom Assistenten angepasst“.
 pub fn settings_changed(project: &Project, model: usize) -> bool {
     let model = &project.models[model];
+    if model.supports.from_assistant() {
+        return false;
+    }
     (model.supports.active()).is_some_and(|set| {
         !crate::core::project::same_params(&set.params, &project.support_config.params)
     })
@@ -195,29 +200,72 @@ pub fn delete_selected(app: &mut App) {
     }
 }
 
+/// Was „Stützen generieren“ vorher fragt.
+#[derive(Debug, PartialEq)]
+pub enum GenerateAsk {
+    /// gleich erzeugen (gesperrte bleiben)
+    No,
+    /// mehr als [`ASK_LOCKED_ABOVE`] gesperrte: behalten oder alle neu?
+    Locked(usize),
+    /// vom Assistenten angepasst: Neu-Generieren verwirft das (mit Anzahl gesperrter, falls
+    /// zusätzlich zu fragen)
+    Assistant(Option<usize>),
+}
+
+/// Rückfrage vor „Stützen generieren“ für Modell `model`.
+pub fn generate_ask(project: &Project, model: usize) -> GenerateAsk {
+    let supports = &project.models[model].supports;
+    let locked = supports.active().map_or(0, |s| s.locked().count());
+    let locked = (locked > ASK_LOCKED_ABOVE).then_some(locked);
+    match (supports.from_assistant(), locked) {
+        (true, locked) => GenerateAsk::Assistant(locked),
+        (false, Some(n)) => GenerateAsk::Locked(n),
+        (false, None) => GenerateAsk::No,
+    }
+}
+
 /// ORSA: „Stützen generieren“ mit der Engine (gleiches Netz und gleiche Werte wie bei Claude).
-/// Mehr als [`ASK_LOCKED_ABOVE`] gesperrte Stützen: erst fragen, ob sie bleiben.
+/// Mehr als [`ASK_LOCKED_ABOVE`] gesperrte Stützen: erst fragen, ob sie bleiben. Stützen vom
+/// Assistenten: erst fragen, ob seine Anpassungen verworfen werden sollen (⌘Z holt sie zurück).
 pub fn generate_support(app: &mut App, model: usize) {
     let id = app.project.models[model].id;
-    let locked = app.project.models[model].supports.active().map_or(0, |s| s.locked().count());
-    if locked <= ASK_LOCKED_ABOVE {
-        start_generate(&mut app.project, &mut app.tasks, id, true);
-        return;
+    let (assistant, locked) = match generate_ask(&app.project, model) {
+        GenerateAsk::No => {
+            start_generate(&mut app.project, &mut app.tasks, id, true);
+            return;
+        }
+        GenerateAsk::Locked(n) => (false, Some(n)),
+        GenerateAsk::Assistant(n) => (true, n),
+    };
+    let mut lines = Vec::new();
+    if assistant {
+        lines.push(tr!("The assistant adjusted these supports. Generating again discards that.").to_owned());
     }
-    let question = format!("{} {}", locked, tr!("own supports – keep them?"));
+    if let Some(n) = locked {
+        lines.push(format!("{} {}", n, tr!("own supports – keep them?")));
+    }
     Popup::new(tr!("Generate Supports"), move |app, ui| {
         ui.add_space(6.0);
-        ui.label(&question);
+        for line in &lines {
+            ui.label(line);
+        }
         ui.add_space(8.0);
         let (mut keep, mut renew, mut cancel) = (false, false, false);
-        crate::interface::components::button_row(
-            ui,
-            [
-                (tr!("Cancel"), &mut || cancel = true),
-                (tr!("Generate All New"), &mut || renew = true),
-                (tr!("Keep"), &mut || keep = true),
-            ],
-        );
+        if locked.is_some() {
+            crate::interface::components::button_row(
+                ui,
+                [
+                    (tr!("Cancel"), &mut || cancel = true),
+                    (tr!("Generate All New"), &mut || renew = true),
+                    (tr!("Keep"), &mut || keep = true),
+                ],
+            );
+        } else {
+            crate::interface::components::button_row(
+                ui,
+                [(tr!("Cancel"), &mut || cancel = true), (tr!("Generate Again"), &mut || keep = true)],
+            );
+        }
         if keep || renew {
             start_generate(app.project, app.tasks, id, keep);
         }

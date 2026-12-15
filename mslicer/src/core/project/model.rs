@@ -144,8 +144,7 @@ impl Model {
     }
 
     pub fn randomize_color(&mut self) -> &mut Self {
-        let shift = rand::random::<f32>() * TAU;
-        self.color = START_COLOR.hue_shift(shift).to_linear_srgb();
+        self.color = random_color(rand::random::<f32>);
         self
     }
 
@@ -358,3 +357,59 @@ impl PartialEq for Model {
 }
 
 id_type!(ModelId, u32);
+
+/// ORSA: Zufällige Modellfarbe ohne Rot und Orange – das sind Signalfarben (Überhänge, Fehler).
+/// `random` liefert Werte in [0, 1).
+pub fn random_color(mut random: impl FnMut() -> f32) -> LinearRgb<f32> {
+    for _ in 0..32 {
+        let color = START_COLOR.hue_shift(random() * TAU).to_linear_srgb();
+        if !is_signal_hue(&color) {
+            return color;
+        }
+    }
+    // Gegenpol des Startrots (Blaugrün)
+    START_COLOR.hue_shift(TAU / 2.0).to_linear_srgb()
+}
+
+/// Farbton (HSV, Grad) im Bereich Rot/Orange: 0–50° und 330–360°.
+fn is_signal_hue(color: &LinearRgb<f32>) -> bool {
+    let c = color.to_srgb();
+    let (r, g, b) = (c.r.clamp(0.0, 1.0), c.g.clamp(0.0, 1.0), c.b.clamp(0.0, 1.0));
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    if d <= 1e-6 {
+        return false; // Grau
+    }
+    let h = if max == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    !(50.0..330.0).contains(&h)
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::*;
+
+    /// Keine Zufallsfarbe im Bereich Rot/Orange; die übrigen Farbtöne kommen vor.
+    #[test]
+    fn random_color_avoids_red_and_orange() {
+        let mut hits = 0;
+        for k in 0..720 {
+            let x = k as f32 / 720.0;
+            let mut first = true;
+            // erster Zug = x; abgelehnt → weiter mit festen Werten
+            let mut seq = || if std::mem::take(&mut first) { x } else { 0.5 };
+            let color = random_color(&mut seq);
+            assert!(!is_signal_hue(&color), "Zug {x}: {color:?}");
+            hits += (color != START_COLOR.hue_shift(0.5 * TAU).to_linear_srgb()) as usize;
+        }
+        assert!(hits > 360, "zu viele Ablehnungen: {hits}");
+        // das alte Orange (Startfarbe leicht verschoben) ist ausgeschlossen
+        assert!(is_signal_hue(&START_COLOR.to_linear_srgb()));
+        assert!(is_signal_hue(&START_COLOR.hue_shift(0.6).to_linear_srgb()));
+    }
+}

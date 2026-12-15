@@ -1399,6 +1399,7 @@ fn user_bubble(ui: &mut Ui, text: &str, via_button: bool, show_context: bool) {
                     if let Some(context) = context.filter(|_| show_context) {
                         ui.add(Label::new(RichText::new(context).size(10.5).color(weak)).wrap());
                     }
+                    let body = displayable(ui, body, &FontId::proportional(13.0));
                     ui.add(Label::new(RichText::new(body).size(13.0)).wrap());
                 });
             });
@@ -1670,6 +1671,147 @@ enum Seg {
     Code(String),
     Link(String, String),
     Path(String),
+    /// Ampel-/Statuszeichen (Emoji), selbst gezeichnet
+    Mark(Mark),
+}
+
+/// Ampel- und Statuszeichen, die Claude gern schreibt (🟢 🟡 🔴 ✅ ❌ ⚠️ …). Die Schrift kann sie
+/// nicht – ORSA zeichnet sie als farbigen Punkt bzw. Zeichen in den Signalfarben.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Dot(Signal),
+    /// ⚪ ⬜: leerer Kreis
+    Ring,
+    Check,
+    Cross,
+    Warning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Signal {
+    Green,
+    Yellow,
+    Orange,
+    Red,
+    Blue,
+    Neutral,
+}
+
+/// Breite eines gezeichneten Statuszeichens in der Zeile (Punkt + Luft)
+const MARK_WIDTH: f32 = 15.0;
+
+/// Statuszeichen am Anfang von `s` → (Zeichen, Länge in Bytes samt Varianten-Wähler U+FE0F).
+fn mark_at(s: &str) -> Option<(Mark, usize)> {
+    let c = s.chars().next()?;
+    let mark = match c {
+        '\u{1F7E2}' | '\u{1F7E9}' => Mark::Dot(Signal::Green),
+        '\u{1F7E1}' | '\u{1F7E8}' => Mark::Dot(Signal::Yellow),
+        '\u{1F7E0}' | '\u{1F7E7}' => Mark::Dot(Signal::Orange),
+        '\u{1F534}' | '\u{1F7E5}' => Mark::Dot(Signal::Red),
+        '\u{1F535}' | '\u{1F7E6}' => Mark::Dot(Signal::Blue),
+        '\u{26AB}' | '\u{2B1B}' | '\u{1F7E3}' | '\u{1F7E4}' => Mark::Dot(Signal::Neutral),
+        '\u{26AA}' | '\u{2B1C}' => Mark::Ring,
+        '\u{2705}' | '\u{2714}' | '\u{2713}' | '\u{2611}' | '\u{1F44D}' => Mark::Check,
+        '\u{274C}' | '\u{274E}' | '\u{2716}' | '\u{2717}' | '\u{2718}' | '\u{26D4}' | '\u{1F6AB}' | '\u{1F44E}' => Mark::Cross,
+        '\u{26A0}' | '\u{2757}' | '\u{2755}' | '\u{203C}' => Mark::Warning,
+        _ => return None,
+    };
+    let mut len = c.len_utf8();
+    for next in s[len..].chars() {
+        if !is_emoji_modifier(next) {
+            break;
+        }
+        len += next.len_utf8();
+    }
+    Some((mark, len))
+}
+
+/// Unsichtbare Emoji-Zusätze: Varianten-Wähler, Verbinder (ZWJ), Hauttöne, Tastenkappe.
+fn is_emoji_modifier(c: char) -> bool {
+    matches!(c, '\u{FE0E}' | '\u{FE0F}' | '\u{200D}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}')
+}
+
+/// Entfernt Zeichen, die die Schrift nicht darstellen kann (`has`), statt sie als □ zu zeigen;
+/// Emoji-Zusätze ebenso. Ein so entstandener doppelter Leerraum wird zu einem.
+fn drop_missing(text: &str, mut has: impl FnMut(char) -> bool) -> std::borrow::Cow<'_, str> {
+    let mut keep = |c: char| c.is_whitespace() || (!is_emoji_modifier(c) && has(c));
+    if text.chars().all(&mut keep) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut dropped = false;
+    for c in text.chars() {
+        if !keep(c) {
+            dropped = true;
+            continue;
+        }
+        // „a 🚀 b“ → „a b“, „🚀 Start“ → „Start“
+        if dropped && c == ' ' && (out.is_empty() || out.ends_with(' ')) {
+            continue;
+        }
+        dropped = false;
+        out.push(c);
+    }
+    out.into()
+}
+
+/// Text ohne Zeichen, die `font` nicht hat.
+fn displayable<'a>(ui: &Ui, text: &'a str, font: &FontId) -> std::borrow::Cow<'a, str> {
+    ui.fonts_mut(|f| drop_missing(text, |c| f.has_glyph(font, c)))
+}
+
+/// Signalfarben für Statuszeichen; als Grafik ≥ 3 : 1 gegen den Grund der Leiste in hell und
+/// dunkel (Grün/Rot wie Erfolgs-/Fehlerzeilen, Gelb wie Hinweise, Orange dazwischen).
+fn signal_color(dark: bool, signal: Signal) -> Color32 {
+    match (signal, dark) {
+        (Signal::Green, true) => Color32::from_rgb(108, 186, 72),
+        (Signal::Green, false) => Color32::from_rgb(46, 125, 50),
+        (Signal::Yellow, true) => Color32::from_rgb(232, 200, 121),
+        (Signal::Yellow, false) => Color32::from_rgb(166, 118, 0),
+        (Signal::Orange, true) => Color32::from_rgb(240, 152, 72),
+        (Signal::Orange, false) => Color32::from_rgb(196, 94, 0),
+        (Signal::Red, true) => Color32::from_rgb(255, 128, 118),
+        (Signal::Red, false) => Color32::from_rgb(178, 34, 34),
+        (Signal::Blue, true) => Color32::from_rgb(110, 168, 240),
+        (Signal::Blue, false) => ACCENT,
+        (Signal::Neutral, true) => Color32::from_rgb(170, 176, 188),
+        (Signal::Neutral, false) => Color32::from_rgb(92, 100, 112),
+    }
+}
+
+/// Zeichnet ein Statuszeichen in die Zeile (Höhe einer Textzeile).
+fn mark(ui: &mut Ui, mark: Mark) {
+    let height = ui.fonts_mut(|f| f.row_height(&FontId::proportional(13.0)));
+    let (rect, _) = ui.allocate_exact_size(vec2(MARK_WIDTH, height), Sense::hover());
+    let dark = ui.visuals().dark_mode;
+    let painter = ui.painter();
+    let c = rect.center();
+    let r = 4.5;
+    match mark {
+        Mark::Dot(signal) => {
+            painter.circle_filled(c, r, signal_color(dark, signal));
+        }
+        Mark::Ring => {
+            painter.circle_stroke(c, r - 0.75, Stroke::new(1.5_f32, signal_color(dark, Signal::Neutral)));
+        }
+        Mark::Check => {
+            let points = vec![c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.5), c + vec2(4.5, -3.5)];
+            painter.add(egui::Shape::line(points, Stroke::new(2.0_f32, signal_color(dark, Signal::Green))));
+        }
+        Mark::Cross => {
+            let stroke = Stroke::new(2.0_f32, signal_color(dark, Signal::Red));
+            painter.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], stroke);
+            painter.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], stroke);
+        }
+        Mark::Warning => {
+            let fill = signal_color(dark, Signal::Yellow);
+            let tri = vec![c + vec2(0.0, -5.5), c + vec2(5.5, 4.5), c + vec2(-5.5, 4.5)];
+            painter.add(egui::Shape::convex_polygon(tri, fill, Stroke::NONE));
+            let ink = ui.visuals().panel_fill;
+            painter.line_segment([c + vec2(0.0, -2.0), c + vec2(0.0, 1.2)], Stroke::new(1.4_f32, ink));
+            painter.circle_filled(c + vec2(0.0, 3.0), 0.8, ink);
+        }
+    }
 }
 
 /// Antworttext mit einfachem Markdown: Überschriften (fett), Listen, Tabellen, Codeblöcke,
@@ -1700,7 +1842,7 @@ fn markdown(ui: &mut Ui, text: &str, acts: &mut Vec<Act>) {
             if trimmed.starts_with('|') {
                 let end = (index..lines.len()).find(|&k| !lines[k].trim_start().starts_with('|')).unwrap_or(lines.len());
                 if let Some(t) = parse_table(&lines[index..end]) {
-                    table(ui, &t, acts);
+                    let _ = table(ui, &t, acts);
                     next = end;
                     continue;
                 }
@@ -1785,26 +1927,159 @@ fn parse_table(lines: &[&str]) -> Option<Table> {
     Some(Table { head, rows })
 }
 
-/// Tabelle als Raster: Kopf fett, Zellen mit Inline-Formatierung wie im übrigen Chat; zu breite
-/// Tabellen lassen sich waagrecht verschieben.
-fn table(ui: &mut Ui, t: &Table, acts: &mut Vec<Act>) {
-    let id = ui.next_auto_id();
-    ScrollArea::horizontal().id_salt(id.with("scroll")).show(ui, |ui| {
-        egui::Grid::new(id.with("grid"))
-            .striped(true)
-            .spacing(vec2(14.0, 4.0))
-            .show(ui, |ui| {
-                for (k, row) in std::iter::once(&t.head).chain(&t.rows).enumerate() {
-                    for cell in row {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            segments(ui, cell, k == 0, false, acts);
-                        });
-                    }
-                    ui.end_row();
+/// Abstand zwischen Tabellenspalten
+const TABLE_GAP: f32 = 14.0;
+/// Notfalls so schmal darf eine Spalte werden (Wörter brechen dann um)
+const MIN_COLUMN: f32 = 36.0;
+
+/// Ergebnis des Zeichnens einer Tabelle (für Tests: Spalten und Zellen).
+#[cfg_attr(not(test), allow(dead_code))]
+struct TableLayout {
+    /// Platz für die Spalten (ohne Abstände)
+    avail: f32,
+    widths: Vec<f32>,
+    /// Zellen je Zeile (Kopf zuerst), Bildschirmlage
+    cells: Vec<Vec<Rect>>,
+    /// waagrecht scrollbar (Notlösung bei sehr vielen Spalten)
+    scroll: bool,
+}
+
+/// Spaltenbreiten aus dem verfügbaren Platz `avail` (ohne Abstände): Passt alles, natürliche
+/// Breite (`natural`, ohne Umbruch). Sonst behalten kurze Spalten ihre natürliche Breite, die
+/// übrigen teilen sich den Rest im Verhältnis ihrer natürlichen Breite, möglichst nicht schmaler
+/// als ihr längstes Wort (`word`). Reicht der Platz auch für [`MIN_COLUMN`] je Spalte nicht,
+/// ist die Summe größer als `avail` (dann scrollt die Tabelle).
+fn column_widths(natural: &[f32], word: &[f32], avail: f32) -> Vec<f32> {
+    let n = natural.len();
+    if natural.iter().sum::<f32>() <= avail {
+        return natural.to_vec();
+    }
+    // Untergrenze: längstes Wort; passt das nicht, nur MIN_COLUMN
+    let mut floor: Vec<f32> = (0..n).map(|i| word[i].min(natural[i])).collect();
+    if floor.iter().sum::<f32>() > avail {
+        floor = natural.iter().map(|w| w.min(MIN_COLUMN)).collect();
+    }
+    if floor.iter().sum::<f32>() >= avail {
+        return floor;
+    }
+    // kurze Spalten: gleicher Anteil für alle (Wasserstand t), wer darunter bleibt, ist kurz
+    let fill = |t: f32| -> f32 { (0..n).map(|i| t.clamp(floor[i], natural[i].max(floor[i]))).sum() };
+    let (mut lo, mut hi) = (0.0_f32, natural.iter().fold(0.0_f32, |a, &b| a.max(b)));
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if fill(mid) > avail { hi = mid } else { lo = mid }
+    }
+    let mut widths = vec![0.0; n];
+    let mut open: Vec<usize> = Vec::new();
+    let mut left = avail;
+    for i in 0..n {
+        if natural[i] <= lo {
+            widths[i] = natural[i];
+            left -= natural[i];
+        } else {
+            open.push(i);
+        }
+    }
+    // Rest im Verhältnis der natürlichen Breite, nicht unter der Untergrenze
+    while !open.is_empty() {
+        let sum: f32 = open.iter().map(|&i| natural[i]).sum();
+        let below: Vec<usize> = open.iter().copied().filter(|&i| left * natural[i] / sum < floor[i]).collect();
+        if below.is_empty() {
+            for &i in &open {
+                widths[i] = (left * natural[i] / sum).min(natural[i]);
+            }
+            break;
+        }
+        for &i in &below {
+            widths[i] = floor[i];
+            left -= floor[i];
+        }
+        open.retain(|i| !below.contains(i));
+    }
+    widths
+}
+
+/// Natürliche Breite (ohne Umbruch) und längstes Wort einer Zelle.
+fn cell_extent(ui: &Ui, cell: &str) -> (f32, f32) {
+    let (body, code) = (FontId::proportional(13.0), FontId::monospace(12.0));
+    let color = ui.visuals().text_color();
+    let (mut natural, mut word) = (0.0_f32, 0.0_f32);
+    ui.fonts_mut(|f| {
+        for seg in parse_inline(cell) {
+            let (text, font) = match &seg {
+                Seg::Mark(_) => {
+                    natural += MARK_WIDTH;
+                    word = word.max(MARK_WIDTH);
+                    continue;
+                }
+                Seg::Text(t, _) | Seg::Link(t, _) => (t.clone(), &body),
+                Seg::Path(p) => (p.rsplit('/').find(|x| !x.is_empty()).unwrap_or(p).to_owned(), &body),
+                Seg::Code(t) => (t.clone(), &code),
+            };
+            let text = drop_missing(&text, |c| f.has_glyph(font, c)).into_owned();
+            let mut width = |text: &str| f.layout_no_wrap(text.to_owned(), font.clone(), color).size().x;
+            natural += width(&text);
+            for w in text.split_whitespace() {
+                word = word.max(width(w));
+            }
+        }
+    });
+    // Rundung: eine Spur Luft, sonst bricht die längste Zeile doch um
+    (natural.ceil() + 1.0, word.ceil() + 1.0)
+}
+
+/// Tabelle: Kopf fett, Zellen mit Inline-Formatierung wie im übrigen Chat. Die Spalten teilen
+/// sich die Breite der Leiste ([`column_widths`]), Zellen brechen um; nur wenn selbst schmale
+/// Spalten nicht passen, lässt sich die Tabelle waagrecht verschieben.
+fn table(ui: &mut Ui, t: &Table, acts: &mut Vec<Act>) -> TableLayout {
+    let n = t.head.len();
+    let rows: Vec<&Vec<String>> = std::iter::once(&t.head).chain(&t.rows).collect();
+    let (mut natural, mut word) = (vec![0.0_f32; n], vec![0.0_f32; n]);
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate().take(n) {
+            let (a, b) = cell_extent(ui, cell);
+            natural[i] = natural[i].max(a);
+            word[i] = word[i].max(b);
+        }
+    }
+    let gaps = TABLE_GAP * n.saturating_sub(1) as f32;
+    let avail = (ui.available_width() - gaps).max(0.0);
+    let widths = column_widths(&natural, &word, avail);
+    let scroll = widths.iter().sum::<f32>() > avail + 0.5;
+    let stripe = ui.visuals().faint_bg_color;
+    let mut cells = Vec::new();
+    let draw = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let total = widths.iter().sum::<f32>() + gaps;
+        for (k, row) in rows.iter().enumerate() {
+            let background = ui.painter().add(egui::Shape::Noop);
+            let mut rects = Vec::new();
+            let resp = ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = TABLE_GAP;
+                for (cell, &w) in row.iter().zip(&widths) {
+                    let r = ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::left_to_right(Align::Min).with_main_wrap(true), |ui| {
+                        ui.set_width(w);
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        segments(ui, cell, k == 0, true, acts);
+                    });
+                    rects.push(r.response.rect);
                 }
             });
-    });
+            let rect = Rect::from_min_size(resp.response.rect.min, vec2(total, resp.response.rect.height()));
+            if k % 2 == 1 {
+                ui.painter().set(background, egui::Shape::rect_filled(rect.expand2(vec2(4.0, 2.0)), 2.0, stripe));
+            }
+            ui.add_space(4.0);
+            cells.push(rects);
+        }
+    };
+    if scroll {
+        let id = ui.next_auto_id();
+        ScrollArea::horizontal().id_salt(id.with("scroll")).show(ui, draw);
+    } else {
+        ui.vertical(draw);
+    }
+    TableLayout { avail, widths, cells, scroll }
 }
 
 fn heading(line: &str) -> Option<&str> {
@@ -1832,7 +2107,8 @@ fn code_block(ui: &mut Ui, code: &str) {
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(Label::new(RichText::new(code.trim_end()).monospace().size(12.0)).wrap());
+            let code = displayable(ui, code.trim_end(), &FontId::monospace(12.0));
+            ui.add(Label::new(RichText::new(code).monospace().size(12.0)).wrap());
         });
 }
 
@@ -1848,17 +2124,24 @@ fn inline(ui: &mut Ui, text: &str, strong: bool, acts: &mut Vec<Act>) {
 fn segments(ui: &mut Ui, text: &str, strong: bool, wrap: bool, acts: &mut Vec<Act>) {
     let link = ui.visuals().hyperlink_color;
     let text_label = |rt: RichText| if wrap { Label::new(rt).wrap() } else { Label::new(rt).extend() };
+    let (body, code) = (FontId::proportional(13.0), FontId::monospace(12.0));
     for seg in parse_inline(text) {
         match seg {
+            Seg::Mark(m) => mark(ui, m),
             Seg::Text(text, bold) => {
+                let text = displayable(ui, &text, &body);
+                if text.is_empty() {
+                    continue;
+                }
                 let mut rt = RichText::new(text).size(13.0);
                 if bold || strong {
                     rt = rt.strong();
                 }
                 ui.add(text_label(rt));
             }
-            Seg::Code(code) => {
-                ui.add(text_label(RichText::new(code).code().size(12.0)));
+            Seg::Code(text) => {
+                let text = displayable(ui, &text, &code);
+                ui.add(text_label(RichText::new(text).code().size(12.0)));
             }
             Seg::Link(label, url) => {
                 ui.hyperlink_to(RichText::new(label).size(13.0), url);
@@ -1980,6 +2263,12 @@ fn parse_inline(text: &str) -> Vec<Seg> {
                 rest = &rest[core.len()..];
                 continue;
             }
+        }
+        if let Some((m, len)) = mark_at(rest) {
+            flush(&mut out, &mut buf, bold);
+            out.push(Seg::Mark(m));
+            rest = &rest[len..];
+            continue;
         }
         buf.push(c);
         rest = &rest[c.len_utf8()..];
@@ -2415,6 +2704,149 @@ mod tests {
         assert_eq!(parse_table(&["| a | b |"]), None);
         assert!(is_separator(&["---".into(), ":-:".into()]));
         assert!(!is_separator(&["--x".into()]));
+    }
+
+    /// T8: Ampel-/Statuszeichen werden gezeichnet (Varianten-Wähler geschluckt), übrige Zeichen
+    /// ohne Glyphe fallen weg statt als □ zu erscheinen.
+    #[test]
+    fn emoji_become_marks_or_vanish() {
+        assert_eq!(
+            parse_inline("🟢 ok, 🟡 prüfen, 🔴 kritisch"),
+            vec![
+                Seg::Mark(Mark::Dot(Signal::Green)),
+                Seg::Text(" ok, ".into(), false),
+                Seg::Mark(Mark::Dot(Signal::Yellow)),
+                Seg::Text(" prüfen, ".into(), false),
+                Seg::Mark(Mark::Dot(Signal::Red)),
+                Seg::Text(" kritisch".into(), false),
+            ]
+        );
+        assert_eq!(
+            parse_inline("⚠️ **Achtung** ✅❌✔ ✖ 🟠⚪⚫"),
+            vec![
+                Seg::Mark(Mark::Warning),
+                Seg::Text(" ".into(), false),
+                Seg::Text("Achtung".into(), true),
+                Seg::Text(" ".into(), false),
+                Seg::Mark(Mark::Check),
+                Seg::Mark(Mark::Cross),
+                Seg::Mark(Mark::Check),
+                Seg::Text(" ".into(), false),
+                Seg::Mark(Mark::Cross),
+                Seg::Text(" ".into(), false),
+                Seg::Mark(Mark::Dot(Signal::Orange)),
+                Seg::Mark(Mark::Ring),
+                Seg::Mark(Mark::Dot(Signal::Neutral)),
+            ]
+        );
+        // in Code bleibt der Text, wie er ist
+        assert_eq!(parse_inline("`🟢`"), vec![Seg::Code("🟢".into())]);
+        assert_eq!(mark_at("⚠\u{FE0F}x"), Some((Mark::Warning, "⚠\u{FE0F}".len())));
+        assert_eq!(mark_at("x🟢"), None);
+
+        // Schrift ohne Emoji: Zeichen fallen weg, doppelter Leerraum entsteht nicht
+        let ascii = |c: char| c.is_ascii() || "äöüß–".contains(c);
+        assert_eq!(drop_missing("Fertig 🚀 und 👍🏽 gut", ascii), "Fertig und gut");
+        assert_eq!(drop_missing("🎉 Erledigt", ascii), "Erledigt");
+        assert_eq!(drop_missing("1️⃣ Schritt", ascii), "1 Schritt");
+        assert!(matches!(drop_missing("ganz normal – ü", ascii), std::borrow::Cow::Borrowed(_)));
+
+        // echte Schrift (egui-Standard): kein Zeichen ohne Glyphe bleibt übrig
+        let ctx = Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let font = FontId::proportional(13.0);
+                let text = "Lage A 🦄 \u{E000} ok";
+                let shown = displayable(ui, text, &font);
+                assert!(ui.fonts_mut(|f| shown.chars().all(|c| c.is_whitespace() || f.has_glyph(&font, c))), "{shown}");
+                assert!(shown.starts_with("Lage A") && shown.ends_with("ok"), "{shown}");
+            });
+        });
+    }
+
+    /// Signalfarben der Statuszeichen: als Grafik ≥ 3 : 1 gegen Leiste, Fenster und
+    /// Tabellenstreifen, hell und dunkel.
+    #[test]
+    fn signal_colors_readable() {
+        use crate::interface::theme::{contrast, visuals};
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let v = visuals(theme);
+            for signal in [Signal::Green, Signal::Yellow, Signal::Orange, Signal::Red, Signal::Blue, Signal::Neutral] {
+                for bg in [v.panel_fill, v.window_fill, v.faint_bg_color] {
+                    let c = contrast(signal_color(v.dark_mode, signal), bg);
+                    assert!(c >= 3.0, "{theme:?} {signal:?}: {c:.2} gegen {bg:?}");
+                }
+            }
+        }
+    }
+
+    /// T9: Spaltenbreiten – passt alles, natürlich; sonst kurze Spalten natürlich, Rest
+    /// anteilig, Summe = verfügbare Breite; nur bei extrem vielen Spalten breiter (Scrollen).
+    #[test]
+    fn table_column_widths() {
+        let sum = |w: &[f32]| w.iter().sum::<f32>();
+        assert_eq!(column_widths(&[50.0, 80.0], &[30.0, 40.0], 300.0), [50.0, 80.0]);
+        let w = column_widths(&[40.0, 60.0, 500.0], &[30.0, 50.0, 90.0], 400.0);
+        assert_eq!(&w[..2], [40.0, 60.0], "kurze Spalten behalten ihre Breite");
+        assert!((sum(&w) - 400.0).abs() < 0.01, "{w:?}");
+        // zwei lange Spalten: im Verhältnis 1 : 2
+        let w = column_widths(&[40.0, 300.0, 600.0], &[30.0, 60.0, 60.0], 400.0);
+        assert_eq!(w[0], 40.0);
+        assert!((w[2] / w[1] - 2.0).abs() < 0.01, "{w:?}");
+        assert!((sum(&w) - 400.0).abs() < 0.01);
+        // Untergrenze längstes Wort
+        let w = column_widths(&[300.0, 900.0], &[150.0, 60.0], 400.0);
+        assert!(w[0] >= 150.0 && (sum(&w) - 400.0).abs() < 0.01, "{w:?}");
+        // zu viele Spalten: Notlösung, breiter als verfügbar
+        let w = column_widths(&[200.0; 20], &[80.0; 20], 400.0);
+        assert!(sum(&w) > 400.0);
+        assert!(w.iter().all(|&x| x == MIN_COLUMN));
+    }
+
+    /// T9: 5 × 3-Tabelle in der Standardbreite der Leiste (~480 px): keine Zelle breiter als ihre
+    /// Spalte, alle Spalten zusammen nicht breiter als der Platz, kein Scrollen; die lange Spalte
+    /// „Bewertung“ bricht um.
+    #[test]
+    fn table_fits_chat_width() {
+        let lines = [
+            "| Lage | Stützen | Bewertung |",
+            "|---|--:|---|",
+            "| A (flach) | 1.841 | 🟡 prüfen – große flache Unterseite, Saugnapf-Gefahr beim Abziehen |",
+            "| B 45° | 2.179 | 🟢 ok – wenige Inseln, Stützen auf der Rückseite, kaum sichtbare Spuren |",
+            "| C 30° | 1.204 | 🔴 kritisch – lange Stützen über 40 mm, Gefahr des Umknickens |",
+            "| D 60° | 980 | 🟠 mittel – Abzugsfläche groß, aber gut verteilt |",
+            "| E aufrecht | 640 | ⚪ keine Bewertung |",
+        ];
+        let t = parse_table(&lines).unwrap();
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 2000.0));
+        let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let left = ui.max_rect().left();
+                let width = ui.available_width();
+                let layout = table(ui, &t, &mut Vec::new());
+                assert!(!layout.scroll);
+                assert_eq!(layout.widths.len(), 3);
+                assert!(layout.widths.iter().sum::<f32>() <= layout.avail + 0.01, "{:?}", layout.widths);
+                assert_eq!(layout.cells.len(), 6);
+                for row in &layout.cells {
+                    for (rect, w) in row.iter().zip(&layout.widths) {
+                        assert!(rect.width() <= w + 0.5, "Zelle {rect:?} breiter als Spalte {w}");
+                        assert!(rect.right() <= left + width + 0.5, "Zelle {rect:?} ragt über den Rand");
+                    }
+                }
+                // „Bewertung“ bricht um (mehrzeilig), kurze Spalten nicht
+                let row_h = layout.cells[0][0].height();
+                assert!(layout.cells[1][2].height() > 1.5 * row_h, "kein Umbruch: {:?}", layout.cells[1][2]);
+                assert!(layout.cells[1][1].height() < 1.5 * row_h);
+
+                // sehr viele Spalten: Notlösung Scrollen
+                let wide: Vec<String> = (0..30).map(|i| format!("Spalte{i}")).collect();
+                let many = Table { head: wide.clone(), rows: vec![wide] };
+                assert!(table(ui, &many, &mut Vec::new()).scroll);
+            });
+        });
     }
 
     #[test]
