@@ -828,6 +828,11 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
         },
         RibbonTab::Tools | RibbonTab::View => vec![(tr!("Supports"), supports)],
     };
+    // ORSA: gebohrte Löcher (Bedienkonzept L4: nur wenn welche da sind)
+    let mut rows = rows;
+    if m.holes.count() > 0 {
+        rows.push((tr!("Holes"), crate::i18n::thousands(m.holes.count())));
+    }
     Frame::new().inner_margin(Margin { left: 26, right: 12, top: 2, bottom: 4 }).show(ui, |ui| {
         ui.set_width(LEFT_WIDTH - 38.0);
         ui.spacing_mut().item_spacing = vec2(8.0, 4.0);

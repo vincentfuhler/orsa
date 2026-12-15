@@ -2672,6 +2672,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "holes"
+version = "0.1.0"
+dependencies = [
+ "analyze",
+ "anyhow",
+ "manifold3d",
+ "meshkit",
+ "nalgebra 0.34.1",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hound"
 version = "3.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3269,6 +3283,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold3d"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "489b7262b730312aa29a59fe5579f6be72ededf7a86eb6e6a5e3c13b9f95f793"
+dependencies = [
+ "manifold3d-sys",
+ "thiserror 2.0.17",
+]
+
+[[package]]
+name = "manifold3d-sys"
+version = "4.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b54e1f2a8ec66f3e4b2930458dde366148c5295edfd0b99fd33141ec7b5cc14"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "matrixmultiply"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3439,6 +3472,7 @@ dependencies = [
  "encase",
  "epaint_default_fonts",
  "experimental",
+ "holes",
  "image",
  "imageproc",
  "itertools 0.14.0",

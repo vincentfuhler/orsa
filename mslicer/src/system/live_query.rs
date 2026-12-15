@@ -72,13 +72,19 @@ pub enum Query {
     /// Lage-Vorschau übernehmen bzw. verwerfen ([`super::live::apply_preview`])
     ApplyPreview,
     DiscardPreview,
+    /// Löcher setzen (volle Liste, Rahmen von `export_model`)
+    SetHoles { id: u32, holes: Vec<holes::Hole>, regenerate_supports: bool, effects: Vec<holes::ZoneEffect> },
+    /// Loch-Vorschau ablegen
+    HolePreview { id: u32, holes: Vec<holes::Hole>, effects: Vec<holes::ZoneEffect>, regenerate_supports: bool },
+    ApplyHolePreview { id: Option<u32> },
+    DiscardHolePreview { id: Option<u32> },
 }
 
 /// Antwort der UI. Das Schreiben der STL übernimmt der Listener-Thread ([`finish`]).
 pub enum Reply {
     Json(Value),
     /// `id`: Modell-ID (für `replaces` in `scene`), `regions`: Sichtflächen
-    Export { name: String, mesh: Mesh, id: u32, regions: Vec<Vec<u32>> },
+    Export { name: String, mesh: Mesh, id: u32, regions: Vec<Vec<u32>>, holes: Vec<holes::Hole>, holes_hash: String },
 }
 
 /// Aktion hinter einer Antwortoption eines `tip` (die App führt sie beim Klick selbst aus).
@@ -94,6 +100,10 @@ pub enum TipAction {
     ApplyPreview,
     /// Lage-Vorschau verwerfen (`"action":"discard_preview"`)
     DiscardPreview,
+    /// Loch-Vorschau bohren (`"action":"apply_hole_preview"`)
+    ApplyHolePreview,
+    /// Loch-Vorschau verwerfen (`"action":"discard_hole_preview"`)
+    DiscardHolePreview,
 }
 
 static CTX: OnceLock<Context> = OnceLock::new();
@@ -206,6 +216,10 @@ fn export(app: &mut App, name: Option<&str>, id: Option<u32>) -> Result<Reply, S
         mesh: model.mesh.clone(),
         id: model.id.raw(),
         regions: model.visible_faces.clone(),
+        // Rahmen des Exports = Weltlage jetzt
+        holes: crate::core::project::holes::to_world(&model.mesh, model.holes.list()),
+        // Kennung in Netzkoordinaten: Verschieben ändert sie nicht
+        holes_hash: model.holes.hash(),
     };
     // Lage beim Export merken: Szenen mit `replaces` drehen/verschieben dieses Modell relativ dazu
     let placement = Placement::of(&model.mesh);
@@ -306,6 +320,9 @@ fn supports(app: &App, id: Option<u32>, name: Option<&str>) -> Result<Value, Str
         "count": set.as_ref().map_or(0, |s| s.supports.len()),
         "inactive": current.is_none() && model.supports.stored().is_some(),
         "frame": model.supports.stored().map(|(f, _)| *f),
+        "holes": model.holes.count(),
+        "holes_hash": model.holes.hash(),
+        "hole_preview": model.holes.preview.as_ref().map(|p| p.holes.len()),
         "support_set": set.map(|s| json!({"geometry": supportgen::GEOMETRY_VERSION, "set": s})),
     }))
 }
@@ -420,10 +437,11 @@ pub fn write_stl(path: &Path, mesh: &Mesh) -> Result<usize> {
 pub fn finish(reply: Reply) -> Result<Value> {
     match reply {
         Reply::Json(v) => Ok(v),
-        Reply::Export { name, mesh, id, regions } => {
+        Reply::Export { name, mesh, id, regions, holes, holes_hash: hash } => {
             let path = export_path(&name);
             let triangles = write_stl(&path, &mesh)?;
-            Ok(json!({"path": path, "name": name, "triangles": triangles, "id": id, "visible_faces": regions}))
+            Ok(json!({"path": path, "name": name, "triangles": triangles, "id": id, "visible_faces": regions,
+                "holes": holes, "holes_hash": hash}))
         }
     }
 }
@@ -506,6 +524,14 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
         Query::VisibleFaces { name } => visible_faces(app, name.as_deref()).map(Reply::Json),
         Query::ApplyPreview => super::live::apply_preview(app).map(Reply::Json),
         Query::DiscardPreview => super::live::discard_preview(app).map(Reply::Json),
+        Query::SetHoles { id, holes, regenerate_supports, effects } => {
+            set_holes(app, id, &holes, regenerate_supports, effects).map(Reply::Json)
+        }
+        Query::HolePreview { id, holes, effects, regenerate_supports } => {
+            hole_preview(app, id, &holes, effects, regenerate_supports).map(Reply::Json)
+        }
+        Query::ApplyHolePreview { id } => apply_hole_preview(app, id, true).map(Reply::Json),
+        Query::DiscardHolePreview { id } => discard_hole_preview(app, id).map(Reply::Json),
         Query::SelectResin { name } => {
             let (stem, resin) = select_resin(app, &name)?;
             let text = format!("{} {}", tr!("Resin selected:"), resin.name);
@@ -545,7 +571,97 @@ pub fn run_action(app: &mut App, action: TipAction) {
                 tracing::warn!("Vorschau verwerfen: {err}");
             }
         }
+        // Klick des Nutzers = Zustimmung: ORSA bohrt selbst (kein Assistenten-Schritt)
+        TipAction::ApplyHolePreview => {
+            if let Err(err) = apply_hole_preview(app, None, false) {
+                app.assistant_chat.push_system(err);
+            }
+        }
+        TipAction::DiscardHolePreview => {
+            if let Err(err) = discard_hole_preview(app, None) {
+                tracing::warn!("Loch-Vorschau verwerfen: {err}");
+            }
+        }
     }
+}
+
+/// Lage beim letzten Export (Rahmen von Claudes Koordinaten), sonst die aktuelle.
+fn export_frame(app: &App, index: usize) -> (nalgebra::Matrix4<f32>, Vector3<f32>) {
+    let model = &app.project.models[index];
+    match app.live.as_ref().and_then(|l| l.export_placement(model.id)) {
+        Some(p) => (crate::core::project::holes::placement_matrix(p.position, p.rotation, p.scale), p.scale),
+        None => (*model.mesh.transformation_matrix(), model.mesh.scale()),
+    }
+}
+
+fn model_index(app: &App, id: u32) -> Result<usize, String> {
+    (app.project.models.iter().position(|m| m.id.raw() == id))
+        .ok_or_else(|| format!("Modell {id} ist in ORSA nicht mehr geöffnet"))
+}
+
+/// `set_holes`: volle Lochliste (Rahmen von `export_model`) bohren – ein ⌘Z-Schritt.
+pub fn set_holes(
+    app: &mut App,
+    id: u32,
+    holes: &[holes::Hole],
+    regenerate: bool,
+    effects: Vec<holes::ZoneEffect>,
+) -> Result<Value, String> {
+    let index = model_index(app, id)?;
+    let (world, scale) = export_frame(app, index);
+    let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
+    let model_id = app.project.models[index].id;
+    let done = crate::core::project::holes::drill_holes(&mut app.project, &mut app.history, model_id, local, regenerate, effects, true)
+        .map_err(|e| format!("{e:#}"))?;
+    app.tasks.extend_boxed(done.tasks);
+    Ok(done.reply)
+}
+
+/// `hole_preview`: Vorschläge als Vorschau am Modell (Netz unverändert).
+pub fn hole_preview(
+    app: &mut App,
+    id: u32,
+    holes: &[holes::Hole],
+    effects: Vec<holes::ZoneEffect>,
+    regenerate: bool,
+) -> Result<Value, String> {
+    let index = model_index(app, id)?;
+    let (world, scale) = export_frame(app, index);
+    let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
+    let n = local.len();
+    crate::core::project::holes::set_preview(&mut app.project.models[index], local, effects, regenerate);
+    Ok(json!({"preview": n}))
+}
+
+/// Modell mit offener Loch-Vorschau (`id` oder das einzige).
+fn preview_model(app: &App, id: Option<u32>) -> Result<usize, String> {
+    match id {
+        Some(id) => model_index(app, id),
+        None => (app.project.models.iter().position(|m| m.holes.preview.is_some()))
+            .ok_or_else(|| tr!("No hole preview open").to_owned()),
+    }
+}
+
+/// „Bohren“ einer Loch-Vorschau (`assistant`: über den Live-Kanal statt Klick).
+pub fn apply_hole_preview(app: &mut App, id: Option<u32>, assistant: bool) -> Result<Value, String> {
+    let index = preview_model(app, id)?;
+    let model_id = app.project.models[index].id;
+    let done = crate::core::project::holes::apply_preview(&mut app.project, &mut app.history, model_id, assistant)
+        .map_err(|e| format!("{e:#}"))?;
+    app.tasks.extend_boxed(done.tasks);
+    let n = done.reply["holes"].as_u64().unwrap_or(0);
+    app.assistant_chat.push_system(format!("{} {n}", tr!("Holes drilled:")));
+    Ok(done.reply)
+}
+
+/// „Verwerfen“ einer Loch-Vorschau.
+pub fn discard_hole_preview(app: &mut App, id: Option<u32>) -> Result<Value, String> {
+    let index = preview_model(app, id)?;
+    let model = &mut app.project.models[index];
+    if model.holes.preview.take().is_none() {
+        return Err(tr!("No hole preview open").to_owned());
+    }
+    Ok(json!({"discarded": true}))
 }
 
 #[cfg(test)]

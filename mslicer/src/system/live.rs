@@ -44,6 +44,14 @@
 //! Menüband erzeugten oder bearbeiteten) als `SupportSet` im Rahmen von `export_model` samt
 //! Kennung des Stands (`hash`, `rev`) – so kennt Claude sie beim nächsten Werkzeugaufruf.
 //!
+//! Löcher (ORSA): `set_holes` (`id`, `holes` = volle Liste im Rahmen von `export_model`,
+//! `regenerate_supports`, `effects`) bohrt als ein ⌘Z-Schritt; `hole_preview` legt Vorschläge als
+//! Vorschau ab (Netz unverändert), `apply_hole_preview` bohrt die angehakten, `discard_hole_preview`
+//! verwirft sie (auch als `tip`-Aktion `"apply_hole_preview"`/`"discard_hole_preview"`). Alle
+//! schreibend (nur der Besitzer). `export_model` liefert das gebohrte Netz samt `holes` (Rahmen
+//! des Exports) und `holes_hash`; `supports` liefert `holes_hash` – ändert er sich (⌘Z, Menü),
+//! lädt Claude das Modell neu.
+//!
 //! Ein Szenen-Modell mit `"replaces": <id aus export_model>` ist das Original des Nutzers: Die App
 //! legt keine Kopie an, sondern dreht das Original relativ zu seiner Lage beim Export
 //! (`rotation_deg`) und hebt es wie das Szenen-Netz an (Verlaufseintrag, ⌘Z); seine XY-Lage bleibt,
@@ -222,6 +230,34 @@ enum Command {
     OpenFile {
         path: PathBuf,
     },
+    /// ORSA: Löcher eines Modells setzen (volle Liste im Rahmen von `export_model`), ein
+    /// ⌘Z-Schritt; Antwort `ok {"holes":n,"triangles":…,"removed_supports":k,…}`
+    SetHoles {
+        id: u32,
+        holes: Vec<holes::Hole>,
+        #[serde(default)]
+        regenerate_supports: bool,
+        #[serde(default)]
+        effects: Vec<holes::ZoneEffect>,
+    },
+    /// ORSA: vorgeschlagene Löcher als Vorschau (Netz unverändert, „Bohren“/„Verwerfen“)
+    HolePreview {
+        id: u32,
+        holes: Vec<holes::Hole>,
+        #[serde(default)]
+        effects: Vec<holes::ZoneEffect>,
+        #[serde(default = "yes")]
+        regenerate_supports: bool,
+    },
+    /// ORSA: Loch-Vorschau bohren bzw. verwerfen (`id` optional: das Modell mit Vorschau)
+    ApplyHolePreview {
+        #[serde(default)]
+        id: Option<u32>,
+    },
+    DiscardHolePreview {
+        #[serde(default)]
+        id: Option<u32>,
+    },
     /// Ergebnis-Karte für einen Reiter des Menübands (`model`, `orient`, `supports`).
     Card {
         tab: String,
@@ -230,6 +266,10 @@ enum Command {
         #[serde(default)]
         blocks: Vec<CardBlock>,
     },
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Antwortoption eines `tip`: Text oder `{"label":…,"action":{…}}`.
@@ -961,6 +1001,20 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         Command::VisibleFaces { ref name } => Some(Query::VisibleFaces { name: name.clone() }),
         Command::ApplyPreview => Some(Query::ApplyPreview),
         Command::DiscardPreview => Some(Query::DiscardPreview),
+        Command::SetHoles { id, ref holes, regenerate_supports, ref effects } => Some(Query::SetHoles {
+            id,
+            holes: holes.clone(),
+            regenerate_supports,
+            effects: effects.clone(),
+        }),
+        Command::HolePreview { id, ref holes, ref effects, regenerate_supports } => Some(Query::HolePreview {
+            id,
+            holes: holes.clone(),
+            effects: effects.clone(),
+            regenerate_supports,
+        }),
+        Command::ApplyHolePreview { id } => Some(Query::ApplyHolePreview { id }),
+        Command::DiscardHolePreview { id } => Some(Query::DiscardHolePreview { id }),
         _ => None,
     };
     // Klick-Protokoll (P1): Entscheidungen über die Vorschau per Werkzeug mit Herkunft
@@ -983,6 +1037,10 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         | Command::VisibleFaces { .. }
         | Command::ApplyPreview
         | Command::DiscardPreview
+        | Command::SetHoles { .. }
+        | Command::HolePreview { .. }
+        | Command::ApplyHolePreview { .. }
+        | Command::DiscardHolePreview { .. }
         | Command::OpenFile { .. } => unreachable!("oben beantwortet"),
         Command::Scene {
             title,
@@ -2131,6 +2189,19 @@ mod tests {
                                 Ok(Reply::Json(serde_json::json!({"applied": true, "rotation_deg": [90, 0, 0]})))
                             }
                             Query::DiscardPreview => Err("Keine Lage-Vorschau offen".to_owned()),
+                            Query::SetHoles { id, holes, regenerate_supports, effects } => {
+                                seen.push(format!("set_holes {id} {} {regenerate_supports} {}", holes.len(), effects.len()));
+                                Ok(Reply::Json(serde_json::json!({"holes": holes.len()})))
+                            }
+                            Query::HolePreview { id, holes, regenerate_supports, .. } => {
+                                seen.push(format!("hole_preview {id} {} {regenerate_supports}", holes.len()));
+                                Ok(Reply::Json(serde_json::json!({"preview": holes.len()})))
+                            }
+                            Query::ApplyHolePreview { id } => {
+                                seen.push(format!("apply_hole_preview {id:?}"));
+                                Ok(Reply::Json(serde_json::json!({"holes": 1})))
+                            }
+                            Query::DiscardHolePreview { .. } => Err("Keine Loch-Vorschau offen".to_owned()),
                         };
                         reply.send(r).unwrap();
                     }
@@ -2171,6 +2242,18 @@ mod tests {
         // Stützen lesen darf jeder (auch ohne Schreibrecht)
         let sup = handle(r#"{"cmd":"supports","id":7}"#, &tx, &clients, &mut b).unwrap().unwrap();
         assert!(sup.contains("\"model_id\":7"), "{sup}");
+        // Löcher: nur der Besitzer; Vorschau standardmäßig mit „Stützen neu erzeugen“
+        let hole = r#"{"id":1,"at_mm":[0,0,0],"dir":[0,0,1],"diameter_mm":3,"depth_mm":3,"purpose":"vent"}"#;
+        let set = format!(r#"{{"cmd":"set_holes","id":7,"holes":[{hole}]}}"#);
+        assert!(handle(&set, &tx, &clients, &mut b).is_err());
+        assert!(handle(&set, &tx, &clients, &mut a).unwrap().unwrap().contains("\"holes\":1"));
+        let preview = format!(r#"{{"cmd":"hole_preview","id":7,"holes":[{hole},{hole}]}}"#);
+        assert!(handle(&preview, &tx, &clients, &mut a).unwrap().unwrap().contains("\"preview\":2"));
+        assert!(handle(r#"{"cmd":"apply_hole_preview"}"#, &tx, &clients, &mut a).is_ok());
+        assert!(handle(r#"{"cmd":"discard_hole_preview","id":7}"#, &tx, &clients, &mut a).is_err());
+        let tip = r#"{"cmd":"tip","tab":"orient","title":"Bohren?","options":[{"label":"Bohren","action":"apply_hole_preview"},
+            {"label":"Verwerfen","action":"discard_hole_preview"}]}"#;
+        assert_eq!(handle(tip, &tx, &clients, &mut a).unwrap(), None);
         drop(tx);
         let seen = ui.join().unwrap();
         assert_eq!(seen[0], "list_models");
@@ -2184,6 +2267,10 @@ mod tests {
         assert_eq!(seen[5], r#"faces Some("Hook")"#);
         assert_eq!(seen[6], "apply_preview");
         assert_eq!(seen[7], "supports Some(7) None");
+        assert_eq!(seen[8], "set_holes 7 1 false 0");
+        assert_eq!(seen[9], "hole_preview 7 2 true");
+        assert_eq!(seen[10], "apply_hole_preview None");
+        assert_eq!(seen[11], r#"tip ["Bohren", "Verwerfen"] [Some(ApplyHolePreview), Some(DiscardHolePreview)]"#);
     }
 
     fn cube_mesh(size: f32) -> Mesh {

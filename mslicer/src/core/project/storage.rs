@@ -60,6 +60,11 @@ const MSAI_VISIBLE_MAGIC: &[u8] = b"MSAI-VISFC";
 /// [`crate::core::project::supports::encode`]). Steht hinter den Sichtflächen als letzter
 /// Abschnitt: ältere Builds hören dort auf zu lesen und laden alles andere wie bisher.
 const MSAI_SUPPORTS_MAGIC: &[u8] = b"MSAI-SUPRT";
+/// ORSA: Abschnitt mit den Löchern der Modelle (Liste, ungebohrtes Original, Herkunft der
+/// Dreiecke; siehe [`crate::core::project::holes::encode`]). Das Netz im Hauptteil ist das
+/// gebohrte – ältere Builds zeigen und slicen die Löcher also weiter, nur entfernen können sie
+/// sie nicht. Steht als letzter Abschnitt (ältere Builds hören dort auf zu lesen).
+const MSAI_HOLES_MAGIC: &[u8] = b"MSAI-HOLES";
 const DESCRIPTION: &str = concatcp!(
     "Saved by mslicer v",
     crate::VERSION,
@@ -235,6 +240,11 @@ impl Project {
             ser.write_u32_be(bytes.len() as u32);
             ser.write_bytes(&bytes);
         }
+        if let Some(bytes) = crate::core::project::holes::encode(&self.models) {
+            ser.write_bytes(MSAI_HOLES_MAGIC);
+            ser.write_u32_be(bytes.len() as u32);
+            ser.write_bytes(&bytes);
+        }
         progress.set_finished();
     }
 
@@ -309,6 +319,12 @@ impl Project {
                         model.supports.replace(entry.set, entry.frame, entry.origin, &model.mesh);
                     }
                 }
+                continue;
+            }
+            if magic == MSAI_HOLES_MAGIC {
+                let len = des.read_u32_be() as usize;
+                let bytes = des.read_bytes(len).into_owned();
+                crate::core::project::holes::decode(&bytes, &mut models);
                 continue;
             }
             let target = if magic == MSAI_MAGIC {

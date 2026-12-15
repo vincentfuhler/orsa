@@ -365,6 +365,14 @@ impl Supports {
         self.set_transform(mesh.position(), mesh.scale(), mesh.rotation());
     }
 
+    /// ORSA: Netz des Modells geändert (Löcher): Bericht und Risikokarte gelten nicht mehr,
+    /// der Satz bleibt.
+    pub fn mesh_changed(&mut self) {
+        self.report = None;
+        self.changed();
+        self.invalidate_cache();
+    }
+
     /// Satz geändert: Risikokarte gilt nicht mehr.
     fn changed(&mut self) {
         self.epoch += 1;

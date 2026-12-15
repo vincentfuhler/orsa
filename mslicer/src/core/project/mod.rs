@@ -14,6 +14,7 @@ use slicer::post_process::{
 };
 use supportgen::{Preset, SupportParams};
 
+pub mod holes;
 pub mod model;
 pub mod risk_overlay;
 pub mod storage;

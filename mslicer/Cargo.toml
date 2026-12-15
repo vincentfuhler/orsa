@@ -16,6 +16,7 @@ tools.workspace = true
 analyze = { path = "../../mslicer-ai/crates/analyze" }
 meshkit = { path = "../../mslicer-ai/crates/meshkit" }
 supportgen = { path = "../../mslicer-ai/crates/supportgen" }
+holes = { path = "../../mslicer-ai/crates/holes" }
 
 ab_glyph.workspace = true
 anyhow.workspace = true

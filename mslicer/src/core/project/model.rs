@@ -17,7 +17,7 @@ use slicer::geometry::{
 };
 
 use crate::{
-    core::project::{CollectionId, RenameState, supports::Supports},
+    core::project::{CollectionId, RenameState, holes::Holes, supports::Supports},
     render::util::MeshBuffers,
 };
 
@@ -31,6 +31,8 @@ pub struct Model {
     pub bvh: Option<Arc<Bvh>>,
     pub half_edge: Option<Arc<HalfEdgeMesh>>,
     pub supports: Supports,
+    /// ORSA: Ablauf-/Belüftungslöcher; `mesh` ist dann das gebohrte Netz (siehe [`Holes`])
+    pub holes: Holes,
     base_volume: Option<CubicMilimeters>,
 
     pub unit: MeshUnit,
@@ -82,6 +84,7 @@ impl Model {
             bvh: None,
             half_edge: None,
             supports: Supports::default(),
+            holes: Holes::default(),
             bounds: Bounds3D::from_mesh(&mesh),
             mesh,
 
@@ -180,12 +183,32 @@ impl Model {
         self.mesh.update_transformation_matrix();
 
         self.file = file;
-        // anderes Netz: Dreiecks-Indizes passen nicht mehr
+        // anderes Netz: Dreiecks-Indizes passen nicht mehr, Löcher gehören zum alten
         self.visible_faces.clear();
+        self.holes.clear();
         self.warnings = MeshWarnings::empty();
         self.bvh = None;
         self.half_edge = None;
         self.buffers = None;
+        self.update_oob(platform);
+    }
+
+    /// ORSA: Netzdaten tauschen (Löcher bohren/entfernen, ⌘Z), Lage bleibt. Beschleuniger,
+    /// Puffer und Volumen werden neu berechnet; Stützen behalten ihren Satz, ihre Risikokarte
+    /// gilt nicht mehr.
+    pub fn set_inner(&mut self, inner: std::sync::Arc<slicer::geometry::mesh::MeshInner>, platform: &Vector3<Milimeters>) {
+        let (position, scale, rotation) = (self.mesh.position(), self.mesh.scale(), self.mesh.rotation());
+        self.mesh = Mesh::from_inner(inner);
+        self.mesh.set_position_unchecked(position);
+        self.mesh.set_scale_unchecked(scale);
+        self.mesh.set_rotation_unchecked(rotation);
+        self.mesh.update_transformation_matrix();
+        self.bvh = None;
+        self.half_edge = None;
+        self.buffers = None;
+        self.base_volume = None;
+        self.warnings.remove(MeshWarnings::Defective);
+        self.supports.mesh_changed();
         self.update_oob(platform);
     }
 
@@ -324,6 +347,7 @@ impl Clone for Model {
             bvh: self.bvh.clone(),
             half_edge: self.half_edge.clone(),
             supports: Supports::default(),
+            holes: self.holes.clone(),
             base_volume: self.base_volume,
 
             unit: self.unit,

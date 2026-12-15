@@ -103,3 +103,4 @@ package.tools.opt-level = 3
 package.analyze.opt-level = 3
 package.meshkit.opt-level = 3
 package.supportgen.opt-level = 3
+package.holes.opt-level = 3

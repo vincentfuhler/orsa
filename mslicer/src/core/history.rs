@@ -24,6 +24,7 @@ use crate::{
         config::ui::B_PER_MIB,
         project::{
             Collection, CollectionId, Project,
+            holes::HolesState,
             model::{Model, ModelId},
             supports::SupportsSnapshot,
         },
@@ -102,6 +103,28 @@ pub enum StateChange {
     DeleteSupports,
     /// Änderung des Assistenten; die Art kommt aus Vorher/Nachher ([`AssistantChange::between`])
     Assistant(AssistantChange),
+    /// Löcher gebohrt bzw. entfernt (`assistant`: über den Live-Kanal); danach neu erzeugte
+    /// Stützen gehen im selben Schritt auf
+    Holes { kind: HoleChange, assistant: bool },
+}
+
+/// ORSA: Art einer Loch-Änderung (Verlauf).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoleChange {
+    Drilled,
+    Removed,
+    Changed,
+}
+
+impl HoleChange {
+    /// Art aus Anzahl vorher und nachher.
+    pub fn between(before: usize, after: usize) -> Self {
+        match after.cmp(&before) {
+            std::cmp::Ordering::Greater => Self::Drilled,
+            std::cmp::Ordering::Less => Self::Removed,
+            std::cmp::Ordering::Equal => Self::Changed,
+        }
+    }
 }
 
 /// ORSA: Art einer Änderung des Assistenten (konkreter Text im Verlauf).
@@ -141,12 +164,13 @@ impl AssistantChange {
     }
 }
 
-/// ORSA: Lage (Position, Drehung) und Stützen eines Modells.
+/// ORSA: Lage (Position, Drehung), Stützen und Löcher (samt gebohrtem Netz) eines Modells.
 #[derive(Clone, PartialEq)]
 pub struct ModelState {
     pub position: Vector3<f32>,
     pub rotation: Vector3<f32>,
     pub supports: SupportsSnapshot,
+    pub holes: HolesState,
 }
 
 impl ModelState {
@@ -155,11 +179,13 @@ impl ModelState {
             position: model.mesh.position(),
             rotation: model.mesh.rotation(),
             supports: model.supports.snapshot(),
+            holes: HolesState::of(model),
         }
     }
 
     /// Stellt den Stand am Modell her (Stützen-Stand neu: Risikokarte wird neu berechnet).
     pub fn apply(self, model: &mut Model, platform: &Vector3<Milimeters>) {
+        self.holes.apply(model, platform);
         model.set_rotation(platform, self.rotation);
         model.set_position(platform, self.position);
         model.supports.restore(self.supports, &model.mesh);
@@ -287,7 +313,10 @@ impl History {
     /// Schritt geschlossen). `mergeable`: Änderungen des Assistenten dürfen sich noch
     /// [`MERGE_WINDOW`] lang anschließen.
     pub fn track_state(&mut self, id: ModelId, change: StateChange, before: ModelState, mergeable: bool) {
-        if matches!(change, StateChange::Assistant(_))
+        // nach dem Bohren neu erzeugte Stützen gehören zum Schritt der Löcher
+        let after_holes = change == StateChange::GenerateSupports
+            && matches!(self.history.back(), Some(Action::ModelState { change: StateChange::Holes { .. }, .. }));
+        if (matches!(change, StateChange::Assistant(_)) || after_holes)
             && let Some(Action::ModelState { id: top, merge_until, .. }) = self.history.back_mut()
             && *top == id
             && merge_until.is_some_and(|t| Instant::now() < t)
@@ -423,6 +452,14 @@ impl Action {
                     AssistantChange::SupportsChanged => tr!("Changed Supports (Assistant)"),
                     AssistantChange::SupportsRemoved => tr!("Removed Supports (Assistant)"),
                     AssistantChange::Other => tr!("Changed by Assistant"),
+                },
+                StateChange::Holes { kind, assistant } => match (kind, assistant) {
+                    (HoleChange::Drilled, false) => tr!("Drilled Holes"),
+                    (HoleChange::Removed, false) => tr!("Removed Holes"),
+                    (HoleChange::Changed, false) => tr!("Changed Holes"),
+                    (HoleChange::Drilled, true) => tr!("Drilled Holes (Assistant)"),
+                    (HoleChange::Removed, true) => tr!("Removed Holes (Assistant)"),
+                    (HoleChange::Changed, true) => tr!("Changed Holes (Assistant)"),
                 },
             }),
         }
