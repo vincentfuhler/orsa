@@ -1,4 +1,4 @@
-use std::{fs::File, mem, path::PathBuf, sync::Arc};
+use std::{mem, path::PathBuf, sync::Arc};
 
 use clone_macro::clone;
 use common::{
@@ -11,6 +11,7 @@ use common::{
 };
 use image::RgbaImage;
 
+use super::open::OpenWatch;
 use crate::{
     core::slice::{SliceOperation, result::GenericSliceData},
     task::{PollResult, Task, TaskApp, TaskStatus, thread::{TaskResult, TaskThread}},
@@ -69,6 +70,8 @@ pub struct LoadSliced {
     path: PathBuf,
 
     handle: TaskThread<(SliceConfig, Vec<Layer>, Vec<RgbaImage>)>,
+    /// ORSA: Öffnen im Aufgaben-Thread beobachten (Hinweis bei hängender Freigabe)
+    watch: OpenWatch,
 }
 
 impl LoadSliced {
@@ -80,11 +83,13 @@ impl LoadSliced {
             None,
         );
 
-        let handle = TaskThread::spawn(clone!([path, progress], move || {
+        let watch = OpenWatch::new(&path);
+        let handle = TaskThread::spawn(clone!([path, progress, watch], move || {
             let ext = path.extension().unwrap().to_string_lossy();
             let format = RasterFormat::from_extension(&ext).unwrap();
 
-            let file = File::open(path).unwrap();
+            // ORSA: Meldung im Fehlerdialog verständlich (statt „os error …“)
+            let file = watch.open(&path).unwrap_or_else(|err| panic!("{err}"));
             let file = slicer::util::load_sliced(&format, file).unwrap();
             (file.slice_config(), file.layers(&progress), file.previews())
         }));
@@ -95,12 +100,14 @@ impl LoadSliced {
             path,
 
             handle,
+            watch,
         }
     }
 }
 
 impl Task for LoadSliced {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
+        self.watch.poll_hint(app.popup);
         self.handle
             .poll(app, tr!("Failed to Load Sliced File"))
             .into_poll_result(|(config, layers, image)| {
@@ -121,7 +128,7 @@ impl Task for LoadSliced {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: tr!("Load Sliced").into(),
+            name: self.watch.status_name(tr!("Load Sliced")),
             details: (self.path.file_name())
                 .map(|name| format!("Loading {}", name.to_string_lossy())),
             progress: self.progress.progress(),

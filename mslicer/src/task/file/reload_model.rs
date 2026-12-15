@@ -1,4 +1,4 @@
-use std::{fs::File, io::BufReader, mem, path::PathBuf};
+use std::{io::BufReader, mem, path::PathBuf};
 
 use anyhow::Context;
 use clone_macro::clone;
@@ -8,6 +8,7 @@ use mesh_format::{Format, load_mesh};
 use slicer::geometry::mesh::Mesh;
 use tracing::info;
 
+use super::open::OpenWatch;
 use crate::{
     core::project::model::ModelId,
     task::{MeshAnalysis, PollResult, Task, TaskApp, TaskStatus, thread::TaskThread},
@@ -16,6 +17,7 @@ use crate::{
 pub struct ReloadModel {
     progress: Progress,
     handle: TaskThread<Mesh>,
+    watch: OpenWatch,
 
     model: ModelId,
     path: PathBuf,
@@ -27,16 +29,18 @@ impl ReloadModel {
         let ext = (path.extension().context(tr!("Unspecified file type")).unwrap()).to_string_lossy();
         let format = Format::from_extension(&ext).unwrap();
 
-        let file = File::open(&path).unwrap();
-        let des = ReaderDeserializer::new(BufReader::new(file));
-
+        // ORSA: Öffnen erst im Aufgaben-Thread (kann unter macOS am Freigabedialog hängen)
+        let watch = OpenWatch::new(&path);
         let progress = Progress::new();
         Self {
-            handle: TaskThread::spawn(clone!([progress], move || {
+            handle: TaskThread::spawn(clone!([progress, watch, path], move || {
+                let file = watch.open(&path).unwrap_or_else(|err| panic!("{err}"));
+                let des = ReaderDeserializer::new(BufReader::new(file));
                 let mesh = load_mesh(des, format, &progress).unwrap();
                 Mesh::new_boxed_centered(mesh.verts, mesh.faces)
             })),
             progress,
+            watch,
 
             model,
             path,
@@ -47,6 +51,7 @@ impl ReloadModel {
 
 impl Task for ReloadModel {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
+        self.watch.poll_hint(app.popup);
         (self.handle.poll(app, tr!("Failed to Load Model"))).into_poll_result(|mesh| {
             info!(
                 "Reloaded model `{}` with {} faces",
@@ -67,7 +72,7 @@ impl Task for ReloadModel {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: tr!("Reloading Model").into(),
+            name: self.watch.status_name(tr!("Reloading Model")),
             details: Some(format!("Loading `{}`", self.name)),
             progress: self.progress.progress(),
         })

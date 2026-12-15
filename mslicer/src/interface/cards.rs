@@ -465,6 +465,11 @@ fn action(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
 }
 
 fn assistant_card(app: &App, tab: &str) -> Option<Card> {
+    // Halt-Karte des Assistenten nur, solange Stützen von ihm stammen – nach eigenem
+    // Neu-Generieren gilt die ORSA-Karte zum aktuellen Stand (T12)
+    if tab == "supports" && !app.project.models.iter().any(|m| m.supports.from_assistant()) {
+        return None;
+    }
     app.live.as_ref()?.card(tab, app).cloned()
 }
 
@@ -1217,20 +1222,16 @@ fn risks_block(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
         return;
     };
     let tag = map.tag();
-    let shown = map.top(3).len();
+    // Auswahl und Texte der Engine wie in der Karte des Assistenten: Top-3 (Stützen- und
+    // Analyse-Risiken wie Saugnapf, Hohlraum, Harzfalle), „flache Unterseite“ immer, Rest gezählt
+    let shown = map.shown(3).len();
     let rows = map.summary_de(3);
-    // Hinweis „flache Unterseite“ immer zeigen, auch wenn er nicht unter den ersten drei ist
-    let flat = map.flat_underside().map(|z| z.plain_de().map(str::to_owned));
-    let flat_extra = flat.as_ref().filter(|f| !rows.contains(f)).cloned();
     block(ui, st, tr!("Risks"), &tag, tag_tone(&tag), |ui| {
         for (k, [a, b]) in rows.iter().enumerate() {
             row(ui, st, a, b, if k < shown { Tone::Warn } else { Tone::Normal });
         }
-        if let Some([a, b]) = &flat_extra {
-            row(ui, st, a, b, Tone::Warn);
-        }
     });
-    if flat.is_some() {
+    if map.flat_underside().is_some() {
         suggest_placement(app, ui, st);
     }
 }

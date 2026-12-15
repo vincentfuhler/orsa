@@ -25,7 +25,7 @@ use crate::{
         camera::{Camera, spacenav::SpaceNav},
         workspace::model,
     },
-    task::{PrinterScan, TaskManager, update_check_if_scheduled},
+    task::{PrinterScan, RecentsCheck, TaskManager, update_check_if_scheduled},
     util::fps_tracker::FpsTracker,
 };
 
@@ -110,7 +110,9 @@ impl App {
             },
         };
 
-        this.config.ui.recents.remove_broken();
+        // ORSA: im Hintergrund – `stat` auf Dateien in geschützten Ordnern kann unter macOS am
+        // Freigabedialog hängen, und das vor dem ersten Frame
+        this.tasks.add(RecentsCheck::new(&this.config.ui.recents));
         update_check_if_scheduled(&mut this);
         if !this.remote_print.is_initialized() && this.config.remote_print.init_at_startup {
             panels::remote_print::initialize(&mut this);

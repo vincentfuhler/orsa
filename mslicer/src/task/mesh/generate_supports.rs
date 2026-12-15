@@ -5,7 +5,8 @@
 //! Stützen. Gerechnet wird im Hintergrund; danach steht das Modell um Raft + Anhebung über der
 //! Platte.
 //!
-//! Danach prüft [`CheckRisks`] den Satz im Hintergrund (`supportgen::risks`, Halt-Karte „Risiken“).
+//! Danach prüft [`CheckRisks`] den Satz im Hintergrund (`supportgen::risks_full`: Stützen und
+//! Analyse – Saugnapf, Hohlraum, Harzfalle, Abzugsfläche; Halt-Karte „Risiken“).
 //! Dasselbe geschieht für jeden anderen neuen Stand ohne Risikokarte (übernommene Stützen des
 //! Assistenten, geladenes Projekt, entfernte Stütze): [`stale_risk_checks`] nach jedem Poll.
 

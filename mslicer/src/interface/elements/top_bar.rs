@@ -10,7 +10,12 @@ use egui::{
 use egui_phosphor::regular::{ARROW_SQUARE_IN, HOURGLASS, PUSH_PIN, X};
 
 use crate::{
-    core::{App, config::ui::RecentFile, project::Collection},
+    core::{
+        App,
+        config::ui::RecentFile,
+        history::{ActionDescription, History},
+        project::Collection,
+    },
     interface::{
         components::{labeled_separator, link_button},
         ribbon,
@@ -184,23 +189,32 @@ fn history_buttons(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let redo_tip = format!("{} ({})", tr!("Redo"), fmt(app, &shortcuts::REDO_SHORTCUT));
 
     let icon = |src| Button::image(Image::new(src).fit_to_exact_size(vec2(16.0, 16.0))).frame_when_inactive(false);
-    if ui.add_enabled(app.history.can_undo(), icon(ribbon::undo(ui))).on_hover_text(undo_tip).clicked() {
+    let undo = ui.add_enabled(app.history.can_undo(), icon(ribbon::undo(ui)));
+    if accessible_name(undo, tr!("Undo")).on_hover_text(undo_tip).clicked() {
         (shortcuts::UNDO_SHORTCUT.callback)(app, ctx);
     }
-    if ui.add_enabled(app.history.can_redo(), icon(ribbon::redo(ui))).on_hover_text(redo_tip).clicked() {
+    let redo = ui.add_enabled(app.history.can_redo(), icon(ribbon::redo(ui)));
+    if accessible_name(redo, tr!("Redo")).on_hover_text(redo_tip).clicked() {
         (shortcuts::REDO_SHORTCUT.callback)(app, ctx);
     }
     ui.add_enabled_ui(app.history.can_undo() || app.history.can_redo(), |ui| {
-        ui.menu_button(egui_phosphor::regular::CARET_DOWN, |ui| {
+        let menu = ui.menu_button(egui_phosphor::regular::CARET_DOWN, |ui| {
             labeled_separator(ui, tr!("History"));
             actions_menu(app, ui);
             ui.separator();
             ui.button(tr!("Clear")).clicked().then(|| app.history.clear());
-        })
-        .response
-        .on_hover_text(tr!("History"));
+        });
+        accessible_name(menu.response, tr!("History")).on_hover_text(tr!("History"));
     });
     ui.spacing_mut().item_spacing.x = 6.0;
+}
+
+/// ORSA: Name für die Bedienungshilfen bei Knöpfen ohne Text (Symbol, Bild): sonst hieße der
+/// Knopf nach seinem Symbolzeichen bzw. gar nicht.
+fn accessible_name(response: egui::Response, name: &str) -> egui::Response {
+    let enabled = response.enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    response
 }
 
 fn help_menu(app: &mut App, ui: &mut Ui) {
@@ -217,42 +231,46 @@ fn help_menu(app: &mut App, ui: &mut Ui) {
 
 fn actions_menu(app: &mut App, ui: &mut Ui) {
     ui.set_width(300.0);
-
-    let mut redo_to = None;
-    for (i, action) in app.history.future.iter().enumerate() {
-        let desc = action.description();
-
-        let mut button = ui.button(desc.name);
-        if let Some(extra) = desc.extra {
-            button = button.on_hover_text(extra);
+    match history_entries(&app.history, ui) {
+        Some(HistoryJump::Redo(index)) => {
+            ui.close();
+            app.history().redo_to(index);
         }
-
-        button.clicked().then(|| redo_to = Some(i));
+        Some(HistoryJump::Undo(index)) => {
+            ui.close();
+            app.history().undo_to(index);
+        }
+        None => {}
     }
+}
 
-    if let Some(index) = redo_to {
-        ui.close();
-        app.history().redo_to(index);
+/// Gewählter Eintrag der Verlaufsliste.
+#[derive(Debug, PartialEq)]
+enum HistoryJump {
+    Redo(usize),
+    Undo(usize),
+}
+
+/// Verlaufsliste: oben Wiederholbares, unten Rückgängig (neueste zuerst). Jeder Eintrag ist ein
+/// gewöhnlicher Knopf (Bedienungshilfen: Rolle Button, Name, Klick-Aktion).
+fn history_entries(history: &History, ui: &mut Ui) -> Option<HistoryJump> {
+    let entry = |ui: &mut Ui, desc: ActionDescription| {
+        let mut response = ui.add(Button::new(&*desc.name));
+        if let Some(extra) = desc.extra {
+            response = response.on_hover_text(extra);
+        }
+        response.clicked()
+    };
+
+    let mut jump = None;
+    for (i, action) in history.future.iter().enumerate() {
+        entry(ui, action.description()).then(|| jump = Some(HistoryJump::Redo(i)));
     }
-
     ui.separator();
-
-    let mut undo_to = None;
-    for (i, action) in app.history.history.iter().enumerate().rev() {
-        let desc = action.description();
-
-        let mut button = ui.button(desc.name);
-        if let Some(extra) = desc.extra {
-            button = button.on_hover_text(extra);
-        }
-
-        button.clicked().then(|| undo_to = Some(i));
+    for (i, action) in history.history.iter().enumerate().rev() {
+        entry(ui, action.description()).then(|| jump = Some(HistoryJump::Undo(i)));
     }
-
-    if let Some(index) = undo_to {
-        ui.close();
-        app.history().undo_to(index);
-    }
+    jump
 }
 
 /// Knopf für Hintergrundaufgaben (Sanduhr bzw. Fortschrittskreis). mslicer-ai: nur sichtbar,
@@ -396,5 +414,58 @@ pub fn collect_instances(app: &mut App) {
             }
         }
         app.project.collections.push(collection);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, RawInput, accesskit};
+    use nalgebra::Vector2;
+
+    use super::*;
+    use crate::core::history::{Action, SliceConfigAction};
+
+    /// Einträge der Verlaufsliste: Knöpfe mit Namen, per AccessKit-Klick auslösbar.
+    #[test]
+    fn history_entries_are_accessible_buttons() {
+        let mut history = History::default();
+        let size = |n| Action::SliceConfig(SliceConfigAction::PlatformResolution(Vector2::new(n, n)));
+        history.history.push_back(size(1));
+        history.history.push_back(Action::SliceConfig(SliceConfigAction::PlatformSize(Default::default())));
+        history.future.push_back(size(2));
+
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let frame = |events: Vec<Event>| {
+            let mut jump = None;
+            let out = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| jump = history_entries(&history, ui));
+            });
+            (out, jump)
+        };
+        let (out, jump) = frame(vec![]);
+        assert_eq!(jump, None);
+
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let button = |label: &str| {
+            let (id, node) = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .unwrap_or_else(|| panic!("kein Eintrag „{label}“"));
+            assert_eq!(node.role(), accesskit::Role::Button);
+            assert!(node.supports_action(accesskit::Action::Click));
+            *id
+        };
+        let undo_size = button(tr!("Changed Platform Size"));
+        button(tr!("Changed Platform Resolution"));
+
+        let click = |target| {
+            Event::AccessKitActionRequest(accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target,
+                data: None,
+            })
+        };
+        assert_eq!(frame(vec![click(undo_size)]).1, Some(HistoryJump::Undo(1)));
     }
 }

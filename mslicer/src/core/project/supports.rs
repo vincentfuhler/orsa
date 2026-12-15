@@ -478,9 +478,11 @@ impl Supports {
     }
 }
 
-/// Risikokarte der Engine für `set` am Modell (`input` im Rahmen des Satzes). Ohne `report`
-/// (übernommene oder geladene Stützen, Entfernen) wird erst verifiziert. Rechenintensiv:
-/// nur im Hintergrund aufrufen.
+/// Risikokarte der Engine für `set` am Modell (`input` im Rahmen des Satzes): Stützen-Risiken
+/// plus Saugnäpfe, geschlossene Hohlräume, Harzfallen und Abzugsfläche aus der Analyse –
+/// `supportgen::risks_full`, dieselbe Funktion wie die Halt-Karte des Assistenten und
+/// `support_risks`. Ohne `report` (übernommene oder geladene Stützen, Entfernen) wird erst
+/// verifiziert. Rechenintensiv (Analyse + Prüfung): nur im Hintergrund aufrufen.
 pub fn compute_risks(input: &EngineInput, set: &SupportSet, report: Option<&SupportReport>) -> RiskMap {
     let own;
     let report = match report {
@@ -490,7 +492,7 @@ pub fn compute_risks(input: &EngineInput, set: &SupportSet, report: Option<&Supp
             &own
         }
     };
-    supportgen::risks(&input.mesh, set, report, &RiskThresholds::default())
+    supportgen::risks_full(&input.mesh, set, report, &RiskThresholds::default())
 }
 
 /// Projektdatei: ein Eintrag je Modell mit Stützen (Index in `Project::models`).

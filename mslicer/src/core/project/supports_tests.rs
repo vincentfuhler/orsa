@@ -259,3 +259,44 @@ fn risk_map_after_ribbon_generate() {
     assert!(project.models[0].supports.risks_pending());
     assert!(stale_risk_checks(&mut project).is_empty(), "keine doppelte Prüfung");
 }
+
+/// T11 / Abnahme (1) und (2): Becher mit Öffnung zur Folie (cup.stl-artig, Weltlage verschoben
+/// und um Z gedreht) – die Risikokarte von ORSA (`compute_risks`, wie im Task `CheckRisks`) nennt
+/// den Saugnapf als Rot, ist identisch mit der Karte des Assistenten (`supportgen::risks_full`,
+/// auch mit wiederverwendeter Analyse wie in der MCP-Sitzung) und der flache Würfel bleibt grün.
+#[test]
+fn risk_map_names_suction_cup_like_assistant() {
+    use super::supports::compute_risks;
+    use supportgen::{Level, RiskKind, RiskThresholds};
+
+    let cup = testmodels::cup();
+    let model = orsa_model(&cup, Vector3::new(10.0, -4.0, 0.0), Vector3::new(0.0, 0.0, 0.4));
+    let input = EngineInput::new(&model.mesh, &model.visible_faces, None);
+    let (set, report) = run_generate(&input, None, &Preset::Normal.params(), true);
+    let orsa = compute_risks(&input, &set, Some(&report));
+    assert_eq!(orsa.level, Level::Red, "{:#?}", orsa.zones);
+    assert_eq!(orsa.tag(), "Kritisch · unkalibriert");
+    let z = &orsa.zones[0];
+    assert_eq!((z.kind, z.level), (RiskKind::SuctionCup, Level::Red), "{:#?}", orsa.zones);
+    assert_eq!(orsa.summary_de(3)[0][0], supportgen::risk::SUCTION_CUP_DE);
+    assert!(z.value >= 50.0, "{}", z.value);
+
+    let json = |m: &supportgen::RiskMap| serde_json::to_value(m).unwrap();
+    let th = RiskThresholds::default();
+    let assistant = supportgen::risks_full(&input.mesh, &set, &report, &th);
+    assert_eq!(json(&orsa), json(&assistant));
+    let a = analyze::analyze(&input.mesh, set.rotation_deg, &analyze::AnalysisParams::default(), &Cosmetic::default());
+    assert!(supportgen::analysis_fits(&a, &set));
+    assert_eq!(json(&orsa), json(&supportgen::risks_with_analysis(&input.mesh, &set, &report, &a, &th)));
+    // ohne Bericht (übernommene Stützen): dieselben Risiken
+    let again = compute_risks(&input, &set, None);
+    let kinds = |m: &supportgen::RiskMap| m.zones.iter().map(|z| (z.kind, z.level, z.text.clone())).collect::<Vec<_>>();
+    assert_eq!(kinds(&again), kinds(&orsa));
+
+    let cube = orsa_model(&testmodels::cube(), Vector3::new(0.0, 0.0, 0.0), Vector3::zeros());
+    let input = EngineInput::new(&cube.mesh, &cube.visible_faces, None);
+    let (set, report) = run_generate(&input, None, &Preset::Normal.params(), true);
+    let green = compute_risks(&input, &set, Some(&report));
+    assert_eq!(green.level, Level::Green, "{:#?}", green.zones);
+    assert_eq!(green.tag(), "Keine Risiken erkannt · unkalibriert");
+}

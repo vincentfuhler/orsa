@@ -5,7 +5,10 @@ use tracing::info;
 
 use crate::{
     core::project::model::{Model, ModelId},
-    interface::{components::grid, popup::Popup},
+    interface::{
+        components::grid,
+        popup::{Popup, dialog_button},
+    },
     task::{MeshAnalysis, PollResult, Task, TaskApp, TaskStatus, thread::TaskThread},
 };
 
@@ -88,7 +91,7 @@ impl Task for MeshRepair {
 
                     ui.add_space(5.0);
                     ui.centered_and_justified(|ui| {
-                        close = ui.button(tr!("Close")).clicked();
+                        close = dialog_button(ui, tr!("Close"), true, egui::Vec2::ZERO);
                     });
                     close
                 })

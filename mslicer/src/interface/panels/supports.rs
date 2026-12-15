@@ -251,19 +251,22 @@ pub fn generate_support(app: &mut App, model: usize) {
         }
         ui.add_space(8.0);
         let (mut keep, mut renew, mut cancel) = (false, false, false);
+        // Esc = Abbrechen, Return = hervorgehobene Aktion (Popup-System)
         if locked.is_some() {
-            crate::interface::components::button_row(
+            crate::interface::popup::dialog_buttons(
                 ui,
                 [
                     (tr!("Cancel"), &mut || cancel = true),
                     (tr!("Generate All New"), &mut || renew = true),
                     (tr!("Keep"), &mut || keep = true),
                 ],
+                2,
             );
         } else {
-            crate::interface::components::button_row(
+            crate::interface::popup::dialog_buttons(
                 ui,
                 [(tr!("Cancel"), &mut || cancel = true), (tr!("Generate Again"), &mut || keep = true)],
+                1,
             );
         }
         if keep || renew {

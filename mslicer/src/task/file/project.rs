@@ -12,6 +12,7 @@ use common::{
 };
 use tracing::info;
 
+use super::open::OpenWatch;
 use crate::{
     core::project::Project,
     task::{MeshAnalysis, PollResult, Task, TaskApp, TaskStatus, thread::TaskThread},
@@ -23,6 +24,8 @@ pub struct ProjectLoad {
     progress: Progress,
     path: PathBuf,
     handle: TaskThread<Project>,
+    /// ORSA: Öffnen im Aufgaben-Thread beobachten (Hinweis bei hängender Freigabe)
+    watch: OpenWatch,
 }
 
 pub struct ProjectSave {
@@ -38,8 +41,10 @@ impl ProjectLoad {
         let progress = Progress::new();
 
         info!("Loading project from `{}`", path.display());
-        let handle = TaskThread::spawn(clone!([progress, path], move || {
-            let file = File::open(&path).unwrap();
+        let watch = OpenWatch::new(&path);
+        let handle = TaskThread::spawn(clone!([progress, path, watch], move || {
+            // ORSA: Meldung im Fehlerdialog verständlich (statt „os error …“)
+            let file = watch.open(&path).unwrap_or_else(|err| panic!("{err}"));
             let mut des = ReaderDeserializer::new(BufReader::new(file));
             Project::deserialize(&mut des, progress)
                 .unwrap()
@@ -50,6 +55,7 @@ impl ProjectLoad {
             progress,
             path,
             handle,
+            watch,
         }
     }
 }
@@ -87,6 +93,7 @@ impl ProjectSave {
 
 impl Task for ProjectLoad {
     fn poll(&mut self, app: &mut TaskApp) -> PollResult {
+        self.watch.poll_hint(app.popup);
         (self.handle.poll(app, tr!("Failed to Load Project"))).into_poll_result(|project| {
             app.config.ui.recents.add_recent(self.path.to_path_buf());
             *app.project = project;
@@ -124,7 +131,7 @@ impl Task for ProjectLoad {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus {
-            name: tr!("Loading Project").into(),
+            name: self.watch.status_name(tr!("Loading Project")),
             details: Some(format!("Loading `{}`", file_name(&self.path))),
             progress: self.progress.progress(),
         })

@@ -608,3 +608,13 @@
 "Live link is not running" = "Live-Kanal läuft nicht"
 "The model is no longer in the scene" = "Das Modell ist nicht mehr in der Szene"
 "Settings taken over from mslicer" = "Einstellungen aus mslicer übernommen"
+# ORSA: Dateien im Hintergrund öffnen (Freigabe von macOS, nicht lesbare Dateien)
+"No access to “{}”" = "Kein Zugriff auf „{}“"
+"allow ORSA under System Settings › Privacy & Security › Files and Folders." = "in Systemeinstellungen › Datenschutz & Sicherheit › Dateien und Ordner für ORSA erlauben."
+"the file may not be read (check its permissions in Finder › Get Info)." = "die Datei darf nicht gelesen werden (Zugriffsrechte im Finder › Informationen prüfen)."
+"The file does not exist (anymore)." = "Die Datei gibt es nicht (mehr)."
+"This is a folder, not a file." = "Das ist ein Ordner, keine Datei."
+"Unsupported file type" = "Nicht unterstützter Dateityp"
+"Waiting for Access" = "Warte auf Zugriff"
+"Waiting for access to “{}” …" = "Warte auf Zugriff auf „{}“ …"
+"macOS may be asking for permission – answer the system dialog, or allow ORSA under System Settings › Privacy & Security › Files and Folders." = "macOS fragt vermutlich nach der Freigabe – den Systemdialog beantworten oder ORSA in Systemeinstellungen › Datenschutz & Sicherheit › Dateien und Ordner erlauben."

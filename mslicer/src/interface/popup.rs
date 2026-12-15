@@ -1,8 +1,8 @@
 use std::{mem, path::PathBuf};
 
 use egui::{
-    Align, Button, Color32, Context, Grid, Id, Label, Layout, RichText, Ui, UiBuilder, Widget,
-    WidgetText, Window, vec2,
+    Align, Button, Color32, Context, Grid, Id, Key, Label, Layout, Modifiers, RichText, Ui,
+    UiBuilder, Widget, WidgetInfo, WidgetText, WidgetType, Window, vec2,
 };
 use egui_phosphor::regular::X;
 use remote_print::manager::RemotePrintManager;
@@ -13,7 +13,7 @@ use crate::{
         App, config::Config, history::History, is_slicing, project::Project, slice::SliceOperation,
         state::UiState,
     },
-    interface::{components::button_row, panels::Panels},
+    interface::panels::Panels,
     render::camera::Camera,
     task::{Task, TaskApp, TaskManager},
 };
@@ -69,9 +69,8 @@ impl PopupManager {
 
 impl<'a> PopupManagerRef<'a> {
     pub fn render(&mut self, ctx: &Context) {
-        let mut i = 0;
-        let mut close = false;
-
+        // ORSA: beim Belegen eines Kürzels gehören Esc/Return dem Kürzel-Editor
+        let keys = !self.app.config.keybinds.is_editing();
         let this = &mut self.app.popup;
         let mut app = PopupApp {
             config_dir: &mut self.app.config_dir,
@@ -85,11 +84,41 @@ impl<'a> PopupManagerRef<'a> {
             project: &mut self.app.project,
             history: &mut self.app.history,
         };
+        this.show(ctx, &mut app, keys);
+    }
+}
 
-        while i < this.popups.len() {
-            let popup = &mut this.popups[i];
+/// ORSA: Return im obersten Dialog – [`dialog_button`] mit `primary` löst damit aus (gilt nur
+/// während der Inhalt dieses Dialogs gezeichnet wird).
+fn confirm_id() -> Id {
+    Id::new("orsa_popup_confirm")
+}
+
+impl PopupManager {
+    /// Zeichnet alle Dialoge. ORSA: Tastatur für den obersten (zuletzt geöffneten) Dialog, wenn
+    /// `keys`: Esc schließt ihn ohne Aktion (= Abbrechen), Return löst die primäre Aktion aus.
+    /// Nicht, solange ein Menü oder Aufklapper offen ist (Esc schließt erst den) bzw. – für Return
+    /// – ein Widget den Fokus hat (Textfeld; ein fokussierter Knopf reagiert selbst auf Return).
+    fn show(&mut self, ctx: &Context, app: &mut PopupApp, keys: bool) {
+        let top = self.popups.len().checked_sub(1);
+        let keys = keys && top.is_some() && !egui::Popup::is_any_open(ctx);
+        let escape = keys && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let confirm = keys
+            && !escape
+            && !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none());
+
+        let mut i = 0;
+        let mut close = false;
+        while i < self.popups.len() {
+            let popup = &mut self.popups[i];
+            let is_top = Some(i) == top;
+            if is_top && confirm {
+                ctx.data_mut(|d| d.insert_temp(confirm_id(), true));
+            }
             let size = vec2(400.0, 0.0);
-            Window::new("")
+            // Titel als Fenstername: Bedienungshilfen nennen den Dialog (die Titelzeile bleibt aus)
+            Window::new(popup.title.clone())
                 .id(popup.id)
                 .title_bar(false)
                 .resizable(false)
@@ -111,22 +140,64 @@ impl<'a> PopupManagerRef<'a> {
                                 .layout(Layout::right_to_left(Align::Center)),
                             |ui| {
                                 ui.add_space(4.0);
-                                close |= Button::new(X).frame(false).ui(ui).clicked();
+                                let response = Button::new(X).frame(false).ui(ui);
+                                let enabled = response.enabled();
+                                response.widget_info(|| {
+                                    WidgetInfo::labeled(WidgetType::Button, enabled, tr!("Close"))
+                                });
+                                close |= response.clicked();
                             },
                         );
                     }
 
                     ui.separator();
-                    close |= (popup.ui)(&mut app, ui);
+                    close |= (popup.ui)(app, ui);
                 });
+            ctx.data_mut(|d| d.remove::<bool>(confirm_id()));
+            close |= is_top && escape;
 
             if mem::take(&mut close) {
-                this.popups.remove(i);
+                self.popups.remove(i);
             } else {
                 i += 1;
             }
         }
     }
+}
+
+/// ORSA: Knopf eines Dialogs. `primary` = hervorgehobene Aktion: Return im obersten Dialog löst
+/// sie aus (siehe [`PopupManager::show`]). `true`, wenn geklickt bzw. ausgelöst.
+pub fn dialog_button(ui: &mut Ui, label: &str, primary: bool, min_size: egui::Vec2) -> bool {
+    let button = if primary {
+        let visuals = &ui.visuals().selection;
+        Button::new(RichText::new(label).color(visuals.stroke.color)).fill(visuals.bg_fill)
+    } else {
+        Button::new(label)
+    };
+    let clicked = ui.add(button.min_size(min_size)).clicked();
+    let confirmed = primary
+        && ui.ctx().data_mut(|d| d.remove_temp::<bool>(confirm_id())).unwrap_or(false)
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    clicked || confirmed
+}
+
+/// ORSA: gleich breite Knopfreihe eines Dialogs (wie `components::button_row`); `primary` ist der
+/// Index der hervorgehobenen Aktion (Return), Esc schließt den Dialog ohne Aktion.
+pub fn dialog_buttons<const N: usize>(
+    ui: &mut Ui,
+    mut buttons: [(&str, &mut dyn FnMut()); N],
+    primary: usize,
+) {
+    ui.horizontal(move |ui| {
+        let spacing = ui.style().spacing.item_spacing.x;
+        let count = buttons.len() as f32;
+        let size = vec2((ui.available_width() - spacing * (count - 1.0)) / count, 0.0);
+        for (i, (label, callback)) in buttons.iter_mut().enumerate() {
+            if dialog_button(ui, label, i == primary, size) {
+                callback();
+            }
+        }
+    });
 }
 
 impl Popup {
@@ -163,6 +234,17 @@ impl Popup {
     }
 
     pub fn simple(title: impl AsRef<str>, icon: PopupIcon, body: impl Into<WidgetText>) -> Self {
+        Self::simple_until(title, icon, body, || false)
+    }
+
+    /// ORSA: wie [`Self::simple`], schließt sich aber auch von selbst, sobald `done` gilt (z. B.
+    /// Hinweis „Warte auf Zugriff …“, bis die Datei offen ist).
+    pub fn simple_until(
+        title: impl AsRef<str>,
+        icon: PopupIcon,
+        body: impl Into<WidgetText>,
+        done: impl Fn() -> bool + 'static,
+    ) -> Self {
         let body = body.into();
         Self::new(title, move |_app, ui| {
             let mut close = false;
@@ -174,9 +256,9 @@ impl Popup {
                         ui.add(Label::new(body.clone()).wrap());
                     });
                 ui.add_space(5.0);
-                close = ui.button(tr!("Close")).clicked();
+                close = dialog_button(ui, tr!("Close"), true, egui::Vec2::ZERO);
             });
-            close
+            close || done()
         })
         .height(50.0)
     }
@@ -288,13 +370,14 @@ pub fn confirm_unsaved(
             ui.add_space(8.0);
 
             let (mut cancel, mut dont_save, mut save) = (false, false, false);
-            button_row(
+            dialog_buttons(
                 ui,
                 [
                     (tr!("Cancel"), &mut || cancel = true),
                     (tr!("Don't Save"), &mut || dont_save = true),
                     (tr!("Save"), &mut || save = true),
                 ],
+                2,
             );
 
             if save && let Some(mut callback) = callback.take() {
@@ -309,4 +392,207 @@ pub fn confirm_unsaved(
 
             cancel || dont_save || save
         }));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use egui::{Event, RawInput, Rect, accesskit};
+    use remote_print::manager::RemotePrintManager;
+
+    use super::*;
+
+    /// Teile für [`PopupApp`] (ohne Fenster und GPU).
+    #[derive(Default)]
+    struct Parts {
+        config_dir: PathBuf,
+        panels: Panels,
+        tasks: Option<TaskManager>,
+        remote_print: RemotePrintManager,
+        slice_operation: Option<SliceOperation>,
+        camera: Camera,
+        state: UiState,
+        config: Config,
+        project: Project,
+        history: History,
+    }
+
+    struct Harness {
+        ctx: Context,
+        parts: Parts,
+        popups: PopupManager,
+    }
+
+    /// Antworten eines Testdialogs: welche Knöpfe ausgelöst wurden.
+    #[derive(Clone, Default)]
+    struct Log(Rc<Cell<(u32, u32)>>);
+
+    impl Harness {
+        fn new() -> Self {
+            let ctx = Context::default();
+            ctx.enable_accesskit();
+            let parts = Parts { tasks: Some(TaskManager::new()), ..Default::default() };
+            Self { ctx, parts, popups: PopupManager::default() }
+        }
+
+        /// Dialog „Cancel | Save“ (Save primär); zählt (Abbrechen, Sichern).
+        fn open_dialog(&mut self, title: &str) -> Log {
+            let log = Log::default();
+            let seen = log.clone();
+            self.popups.open(Popup::new(title, move |_app, ui| {
+                let (mut cancel, mut save) = (false, false);
+                dialog_buttons(
+                    ui,
+                    [(tr!("Cancel"), &mut || cancel = true), (tr!("Save"), &mut || save = true)],
+                    1,
+                );
+                let (c, s) = seen.0.get();
+                seen.0.set((c + cancel as u32, s + save as u32));
+                cancel || save
+            }));
+            log
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+            let raw = RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                ..Default::default()
+            };
+            let Self { ctx, parts, popups } = self;
+            ctx.run(raw, |ctx| {
+                let p = &mut *parts;
+                let mut app = PopupApp {
+                    config_dir: &mut p.config_dir,
+                    panels: &mut p.panels,
+                    tasks: p.tasks.as_mut().unwrap(),
+                    remote_print: &mut p.remote_print,
+                    slice_operation: &mut p.slice_operation,
+                    camera: &mut p.camera,
+                    state: &mut p.state,
+                    config: &mut p.config,
+                    project: &mut p.project,
+                    history: &mut p.history,
+                };
+                popups.show(ctx, &mut app, true);
+            })
+        }
+    }
+
+    fn key(key: Key) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    fn nodes(out: &egui::FullOutput) -> Vec<(accesskit::NodeId, accesskit::Node)> {
+        out.platform_output.accesskit_update.as_ref().expect("AccessKit an").nodes.clone()
+    }
+
+    fn node_by_label(out: &egui::FullOutput, label: &str) -> (accesskit::NodeId, accesskit::Node) {
+        nodes(out)
+            .into_iter()
+            .find(|(_, n)| n.label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("kein Knoten „{label}“"))
+    }
+
+    #[test]
+    fn escape_cancels_the_top_dialog() {
+        let mut h = Harness::new();
+        let below = h.open_dialog("Below");
+        let top = h.open_dialog("Top");
+        h.frame(vec![]);
+        h.frame(vec![key(Key::Escape)]);
+        assert_eq!(h.popups.popups.len(), 1, "nur der oberste Dialog schließt");
+        assert_eq!(top.0.get(), (0, 0), "Esc löst keine Aktion aus");
+        h.frame(vec![key(Key::Escape)]);
+        assert!(h.popups.popups.is_empty());
+        assert_eq!(below.0.get(), (0, 0));
+    }
+
+    #[test]
+    fn return_triggers_the_primary_action_of_the_top_dialog() {
+        let mut h = Harness::new();
+        let below = h.open_dialog("Below");
+        let top = h.open_dialog("Top");
+        h.frame(vec![]);
+        h.frame(vec![key(Key::Enter)]);
+        assert_eq!(top.0.get(), (0, 1), "Return = Sichern");
+        assert_eq!(below.0.get(), (0, 0), "untere Dialoge bleiben unberührt");
+        assert_eq!(h.popups.popups.len(), 1);
+        // ohne Taste passiert nichts
+        h.frame(vec![]);
+        assert_eq!(below.0.get(), (0, 0));
+    }
+
+    #[test]
+    fn keys_wait_while_capturing_a_shortcut() {
+        let mut h = Harness::new();
+        let log = h.open_dialog("Dialog");
+        h.frame(vec![]);
+        let raw = RawInput { events: vec![key(Key::Escape), key(Key::Enter)], ..Default::default() };
+        let Harness { ctx, parts, popups } = &mut h;
+        let _ = ctx.run(raw, |ctx| {
+            let p = &mut *parts;
+            let mut app = PopupApp {
+                config_dir: &mut p.config_dir,
+                panels: &mut p.panels,
+                tasks: p.tasks.as_mut().unwrap(),
+                remote_print: &mut p.remote_print,
+                slice_operation: &mut p.slice_operation,
+                camera: &mut p.camera,
+                state: &mut p.state,
+                config: &mut p.config,
+                project: &mut p.project,
+                history: &mut p.history,
+            };
+            popups.show(ctx, &mut app, false);
+        });
+        assert_eq!((h.popups.popups.len(), log.0.get()), (1, (0, 0)));
+    }
+
+    /// Dialogknöpfe sind für Bedienungshilfen gewöhnliche Knöpfe (Rolle, Name, Klick) und lösen
+    /// per AccessKit-Klick aus; der Dialog trägt seinen Titel als Namen.
+    #[test]
+    fn dialog_buttons_are_accessible() {
+        let mut h = Harness::new();
+        let log = h.open_dialog("Generate Supports");
+        h.frame(vec![]);
+        let out = h.frame(vec![]);
+
+        let (_, window) = node_by_label(&out, "Generate Supports");
+        assert_eq!(window.role(), accesskit::Role::Window);
+        let (cancel, node) = node_by_label(&out, tr!("Cancel"));
+        assert_eq!(node.role(), accesskit::Role::Button);
+        assert!(node.supports_action(accesskit::Action::Click));
+        let (_, save) = node_by_label(&out, tr!("Save"));
+        assert_eq!(save.role(), accesskit::Role::Button);
+
+        let click = accesskit::ActionRequest { action: accesskit::Action::Click, target: cancel, data: None };
+        h.frame(vec![Event::AccessKitActionRequest(click)]);
+        assert_eq!(log.0.get(), (1, 0));
+        assert!(h.popups.popups.is_empty());
+    }
+
+    /// Meldungen (`Popup::simple`): Return schließt, „Schließen“ ist ein benannter Knopf;
+    /// `simple_until` schließt sich selbst.
+    #[test]
+    fn simple_popups() {
+        let mut h = Harness::new();
+        h.popups.open(Popup::simple("Info", PopupIcon::Info, "Text"));
+        h.frame(vec![]);
+        let out = h.frame(vec![]);
+        let (_, close) = node_by_label(&out, tr!("Close"));
+        assert_eq!(close.role(), accesskit::Role::Button);
+        h.frame(vec![key(Key::Enter)]);
+        assert!(h.popups.popups.is_empty());
+
+        let done = Rc::new(Cell::new(false));
+        let flag = done.clone();
+        h.popups.open(Popup::simple_until("Wait", PopupIcon::Info, "…", move || flag.get()));
+        h.frame(vec![]);
+        assert_eq!(h.popups.popups.len(), 1);
+        done.set(true);
+        h.frame(vec![]);
+        assert!(h.popups.popups.is_empty());
+    }
 }

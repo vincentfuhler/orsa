@@ -881,8 +881,10 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
     }
     let cmd = cmd?;
     // ORSA: Datei öffnen (zweiter Start) braucht weder Schreibrecht noch den Assistenten
+    // Kein `stat` hier: in geschützten Ordnern hinge es unter macOS am Freigabedialog (und die
+    // übergebende Instanz bis zu ihrer Zeitüberschreitung); fehlt die Datei, meldet das Laden.
     if let Command::OpenFile { path } = cmd {
-        anyhow::ensure!(path.is_file(), "{} does not exist", path.display());
+        anyhow::ensure!(path.is_absolute(), "{} is not an absolute path", path.display());
         super::open_files::push(path);
         return Ok(None);
     }

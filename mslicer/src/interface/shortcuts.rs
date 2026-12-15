@@ -81,7 +81,7 @@ fn import_model(app: &mut App, _ctx: &Context) {
                 let ext = path.extension();
                 let format = ext.unwrap_or_default().to_string_lossy();
 
-                let task = MeshLoad::file(path.to_path_buf(), name, format.into()).unwrap();
+                let task = MeshLoad::file(path.to_path_buf(), name, format.into());
                 tasks.push(Box::new(task));
             }
         },

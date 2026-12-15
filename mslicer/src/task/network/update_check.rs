@@ -12,10 +12,7 @@ use tracing::info;
 use crate::{
     VERSION,
     core::{App, config::ui::UpdateCheckFrequency},
-    interface::{
-        components::button_row,
-        popup::{Popup, PopupIcon},
-    },
+    interface::popup::{Popup, PopupIcon, dialog_buttons},
     task::{PollResult, Task, TaskApp, thread::TaskThread},
 };
 
@@ -97,7 +94,7 @@ impl Task for UpdateCheck {
                         ui.add_space(5.0);
 
                         let close = Cell::new(false);
-                        button_row(
+                        dialog_buttons(
                             ui,
                             [
                                 (tr!("Close"), &mut || close.set(true)),
@@ -106,6 +103,7 @@ impl Task for UpdateCheck {
                                     close.set(true);
                                 }),
                             ],
+                            0,
                         );
 
                         close.get()

@@ -7,7 +7,7 @@ use tracing::warn;
 
 use crate::{
     core::App,
-    interface::popup::{Popup, PopupIcon, confirm_unsaved},
+    interface::popup::confirm_unsaved,
     task::{LoadSliced, MeshLoad, ProjectLoad},
 };
 
@@ -98,16 +98,31 @@ impl OpenInto {
             let name = (path.file_name())
                 .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy())
                 .into_owned();
-            // ORSA: fehlende/unlesbare Datei meldet die UI, statt die App zu beenden
-            match MeshLoad::file(path.clone(), name, ext) {
-                Ok(task) => app.tasks.add(task),
-                Err(err) => {
-                    warn!("Cannot open `{}`: {err}", path.display());
-                    let body = format!("{}\n{err}", path.display());
-                    app.popup
-                        .open(Popup::simple(tr!("Failed to Load Model"), PopupIcon::Error, body));
-                }
-            }
+            // ORSA: öffnet erst im Aufgaben-Thread – eine hängende oder unlesbare Datei hält das
+            // Fenster nicht auf; Fehler meldet die Aufgabe verständlich
+            app.tasks.add(MeshLoad::file(path, name, ext));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pfade aus Argumenten/Apple Events werden nur gesammelt, nie gelesen: auch eine Datei, deren
+    /// Öffnen hängen würde (FIFO ohne Schreiber), hält das Sammeln nicht auf.
+    #[test]
+    fn collecting_paths_reads_nothing() {
+        let dir = std::env::temp_dir().join(format!("orsa-args-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("tray.stl");
+        let _ = std::fs::remove_file(&fifo);
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+
+        let missing = PathBuf::from("/nonexistent-orsa/projekt.mslicer");
+        let sliced = PathBuf::from("/nonexistent-orsa/druck.ctb");
+        let open = OpenInto::from_paths([fifo.clone(), missing.clone(), sliced.clone(), "notiz.txt".into()]);
+        assert_eq!(open.paths(), vec![missing, sliced, fifo]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
