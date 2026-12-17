@@ -13,7 +13,9 @@
 use std::time::{Duration, Instant};
 
 use egui::{Button, Color32, Context, FontId, Painter, Pos2, Rect, RichText, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use analyze::PocketKind;
 use holes::{Hole, HolePurpose, ZoneEffect};
+use supportgen::{RiskThresholds, risk::Level};
 use nalgebra::{Matrix4, Vector2, Vector3};
 
 use crate::{
@@ -87,6 +89,70 @@ pub fn hole_line(model: &Model, h: &Hole, index: usize) -> String {
     let w = world(model, h);
     let side = side_text(-Vector3::from(w.dir));
     format!("{} · {} · Ø {} mm · {side}", index + 1, purpose_text(h.purpose), diameter_text(w.diameter_mm))
+}
+
+/// Art einer Mulde in der Oberflächensprache.
+pub fn pocket_name(kind: PocketKind) -> &'static str {
+    match kind {
+        PocketKind::SuctionCup => tr!("Suction cup"),
+        PocketKind::ResinTrap => tr!("Resin trap"),
+        PocketKind::ClosedCavity => tr!("Cavity"),
+    }
+}
+
+/// Einheit der Kennzahl einer Mulde (Saugnapf: Fläche, sonst Volumen).
+fn pocket_unit(kind: PocketKind) -> &'static str {
+    if kind == PocketKind::SuctionCup { "mm²" } else { "mm³" }
+}
+
+/// Kennzahl wie in der Engine: unter 10 eine Nachkommastelle, sonst ganz mit Tausendertrennung.
+fn pocket_number(v: f32) -> String {
+    if v.abs() < 10.0 {
+        crate::i18n::fixed(v as f64, 1)
+    } else {
+        // gerundet wie die Engine (`{:.0}`)
+        crate::i18n::thousands(format!("{:.0}", v.abs()).parse::<u64>().unwrap_or(0))
+    }
+}
+
+/// Ampelstufe einer Mulde mit Kennzahl `v` – dieselben Schwellen wie die Risikokarte.
+pub fn pocket_level(kind: PocketKind, v: f32) -> Level {
+    let th = RiskThresholds::default();
+    match kind {
+        PocketKind::SuctionCup => th.suction_level(v),
+        PocketKind::ResinTrap => th.resin_trap_level(v),
+        PocketKind::ClosedCavity => th.closed_void_level(v),
+    }
+}
+
+/// Vorher und Nachher einer Mulde als Text mit Stufe, z. B. („Saugnapf 313 mm²“, Rot) und
+/// („keine“, Grün) bzw. („Harzfalle 2.510“, Rot) und („640 mm³“, Gelb). Mit „→“ dazwischen
+/// ergibt das auf Deutsch genau den Vorschau-Text der Engine.
+pub fn effect_parts(e: &ZoneEffect) -> [(String, Level); 2] {
+    let (kind, v) = (e.kind, e.before);
+    let before_level = pocket_level(kind, v);
+    match e.after {
+        None => [(format!("{} {} {}", pocket_name(kind), pocket_number(v), pocket_unit(kind)), before_level), (tr!("none").to_owned(), Level::Green)],
+        Some((k, w)) if k == kind => {
+            [(format!("{} {}", pocket_name(kind), pocket_number(v)), before_level), (format!("{} {}", pocket_number(w), pocket_unit(k)), pocket_level(k, w))]
+        }
+        Some((k, w)) => [
+            (format!("{} {} {}", pocket_name(kind), pocket_number(v), pocket_unit(kind)), before_level),
+            (format!("{} {} {}", pocket_name(k), pocket_number(w), pocket_unit(k)), pocket_level(k, w)),
+        ],
+    }
+}
+
+/// Rückmeldung zu einer behobenen Mulde: „Harzfalle behoben – 1 Loch Ø 3 mm“.
+pub fn fixed_text(e: &ZoneEffect) -> String {
+    let name = pocket_name(e.kind);
+    match e.holes.len() {
+        0 => tr!("{what} fixed").replace("{what}", name),
+        n => tr!("{what} fixed – {holes} Ø {d} mm")
+            .replace("{what}", name)
+            .replace("{holes}", &crate::i18n::count(n, tr!("hole"), tr!("holes")))
+            .replace("{d}", &diameter_text(e.diameter_mm)),
+    }
 }
 
 /// Loch in Weltlage.
@@ -290,6 +356,7 @@ pub fn show(state: &mut UiState, model: &Model, h: &Hole, preview: bool) {
 pub fn update(app: &mut App, ctx: &Context, viewport: Rect, now: Instant) {
     use crate::interface::ribbon::{self, RibbonTab};
     app.state.show_hole_walls = matches!(ribbon::active_tab(ctx), RibbonTab::Orient | RibbonTab::Supports);
+    refresh_visibility(app, ctx, now);
     let Some(mut focus) = app.state.hole_focus.clone() else { return };
     if focus.pulse(now).is_none() || !app.project.models.iter().any(|m| m.id == focus.model) {
         app.state.hole_focus = None;
@@ -316,6 +383,91 @@ pub fn update(app: &mut App, ctx: &Context, viewport: Rect, now: Instant) {
         app.state.hole_focus = Some(focus);
     }
     ctx.request_repaint();
+}
+
+// ---------------------------------------------------------------- Sichtbarkeit (U3)
+
+/// So oft wird die Sichtbarkeit der Vorschau-Löcher höchstens neu bestimmt (Kamera in Bewegung).
+pub const VISIBILITY_INTERVAL: Duration = Duration::from_millis(120);
+
+/// Sind die Vorschau-Löcher von der Kamera aus zu sehen (Strahl von der Öffnung zur Kamera trifft
+/// kein Modell)? Nur bei Kamerabewegung bzw. geänderter Vorschau neu bestimmt, höchstens alle
+/// [`VISIBILITY_INTERVAL`] – nicht in jedem Frame.
+#[derive(Clone, Debug, Default)]
+pub struct HoleVisibility {
+    /// Stand der letzten Bestimmung: Kamera, Projektion, Öffnungen (Weltlage) je Modell
+    key: Option<VisibilityKey>,
+    at: Option<Instant>,
+    /// je Modell und Vorschau-Loch (Reihenfolge der Vorschau): frei zu sehen
+    visible: Vec<(ModelId, Vec<bool>)>,
+}
+
+impl HoleVisibility {
+    /// Ist Loch `index` der Vorschau von `model` zu sehen? Unbekannt: ja.
+    pub fn visible(&self, model: ModelId, index: usize) -> bool {
+        (self.visible.iter().find(|(m, _)| *m == model)).and_then(|(_, v)| v.get(index).copied()).unwrap_or(true)
+    }
+}
+
+/// Stichpunkte einer Öffnung (Weltlage): Mitte und vier Punkte am Rand, ein Stück vor der
+/// Außenfläche (sonst träfe der Strahl die Fläche, auf der er beginnt).
+fn probes(h: &Hole) -> Vec<Vector3<f32>> {
+    let (at, dir) = (Vector3::from(h.at_mm), Vector3::from(h.dir));
+    let Some(dir) = dir.try_normalize(1e-6) else { return vec![at] };
+    let r = h.diameter_mm * 0.5;
+    let front = at - dir * (0.2 + 0.1 * r);
+    std::iter::once(front).chain(circle(front, dir, r * 0.8, 4)).collect()
+}
+
+/// Stand, zu dem die Sichtbarkeit bestimmt wurde: Kamera, Projektion, Öffnungen je Modell.
+type VisibilityKey = ([f32; 6], bool, Vec<(ModelId, Vec<[f32; 4]>)>);
+
+impl HoleVisibility {
+    /// Muss für `key` neu bestimmt werden? `None`: nein (gleicher Stand), `Some(Duration::ZERO)`:
+    /// jetzt, `Some(t)`: in `t` (gedrosselt – die Kamera bewegt sich noch).
+    fn due(&self, key: &VisibilityKey, now: Instant) -> Option<Duration> {
+        if self.key.as_ref() == Some(key) {
+            return None;
+        }
+        let since = self.at.map_or(VISIBILITY_INTERVAL, |at| now.saturating_duration_since(at));
+        Some(VISIBILITY_INTERVAL.saturating_sub(since))
+    }
+}
+
+/// Sichtbarkeit je Loch (Weltlage) von `camera` aus: frei, wenn von mindestens einem Stichpunkt
+/// der Öffnung der Strahl zur Kamera kein Modell trifft; ohne BVH unbekannt (sichtbar).
+fn visibility_of(project: &crate::core::project::Project, camera: &crate::render::camera::Camera, projection: crate::core::config::render::Projection, worlds: &[(ModelId, Vec<Hole>)]) -> Vec<(ModelId, Vec<bool>)> {
+    use crate::interface::risk_overlay::{Occluders, visible_share};
+    let occluders = Occluders::models(project);
+    let none = crate::core::state::SeeThrough::default();
+    let free = |h: &Hole| visible_share(&occluders, camera, projection, &probes(h), &none).is_none_or(|s| s > 0.0);
+    worlds.iter().map(|(id, hs)| (*id, hs.iter().map(free).collect())).collect()
+}
+
+/// Sichtbarkeit der Vorschau-Löcher bestimmen, falls sich Kamera oder Vorschau geändert haben
+/// (gedrosselt auf [`VISIBILITY_INTERVAL`]; der letzte Stand einer Bewegung wird nachgeholt).
+fn refresh_visibility(app: &mut App, ctx: &Context, now: Instant) {
+    let worlds: Vec<(ModelId, Vec<Hole>)> = (app.project.models.iter())
+        .filter(|m| !m.hidden)
+        .filter_map(|m| Some((m.id, m.holes.preview.as_ref()?.holes.iter().map(|h| world(m, h)).collect())))
+        .collect();
+    if worlds.is_empty() {
+        app.state.hole_visibility = HoleVisibility::default();
+        return;
+    }
+    let projection = app.config.render.projection;
+    let openings = (worlds.iter())
+        .map(|(id, hs)| (*id, hs.iter().map(|h| [h.at_mm[0], h.at_mm[1], h.at_mm[2], h.diameter_mm]).collect()))
+        .collect();
+    let key = (app.camera.key(), projection == crate::core::config::render::Projection::Orthographic, openings);
+    match app.state.hole_visibility.due(&key, now) {
+        None => {}
+        Some(wait) if !wait.is_zero() => ctx.request_repaint_after(wait),
+        Some(_) => {
+            let visible = visibility_of(&app.project, &app.camera, projection, &worlds);
+            app.state.hole_visibility = HoleVisibility { key: Some(key), at: Some(now), visible };
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Szene
@@ -385,8 +537,9 @@ fn label(painter: &Painter, anchor: Pos2, text: &str, bg: Color32, edge: Color32
 }
 
 /// Ein Vorschau-Loch: Zylinder (Hülle der beiden Endkreise) halbtransparent, Öffnung kräftig,
-/// Pfeil nach außen, Nummer. Nicht angehakte nur als dünner Umriss.
-fn paint_hole(painter: &Painter, rect: Rect, vp: &Matrix4<f32>, h: &Hole, number: usize, chosen: bool) -> Option<Pos2> {
+/// Pfeil nach außen, Nummer. Nicht angehakte nur als dünner Umriss. Verdeckte (`visible` aus,
+/// Öffnung von der Kamera aus hinter dem Modell) gedämpft und gestrichelt (U3).
+fn paint_hole(painter: &Painter, rect: Rect, vp: &Matrix4<f32>, h: &Hole, number: usize, chosen: bool, visible: bool) -> Option<Pos2> {
     let at = Vector3::from(h.at_mm);
     let dir = Vector3::from(h.dir).try_normalize(1e-6)?;
     let r = h.diameter_mm * 0.5;
@@ -397,32 +550,64 @@ fn paint_hole(painter: &Painter, rect: Rect, vp: &Matrix4<f32>, h: &Hole, number
     if outer_px.len() < 24 || inner_px.len() < 24 {
         return None;
     }
-    let (fill_a, line_w) = if chosen { (90, 1.5_f32) } else { (0, 1.0_f32) };
-    let line = if chosen { HOLE_CYAN } else { HOLE_CYAN.gamma_multiply(0.6) };
+    let (fill_a, line_w) = match (chosen, visible) {
+        (true, true) => (90, 1.5_f32),
+        (true, false) => (28, 1.25_f32),
+        (false, _) => (0, 1.0_f32),
+    };
+    let line = match (chosen, visible) {
+        (true, true) => HOLE_CYAN,
+        (true, false) => HOLE_CYAN.gamma_multiply(0.7),
+        (false, true) => HOLE_CYAN.gamma_multiply(0.6),
+        (false, false) => HOLE_CYAN.gamma_multiply(0.45),
+    };
     let body = hull(outer_px.iter().chain(&inner_px).copied().collect());
     let fill = Color32::from_rgba_unmultiplied(HOLE_CYAN.r(), HOLE_CYAN.g(), HOLE_CYAN.b(), fill_a);
-    painter.add(Shape::convex_polygon(body, fill, Stroke::new(line_w, line)));
-    // Öffnung an der Außenfläche kräftig (dunkler Rand für hellen Grund)
     let opening: Vec<Pos2> = circle(at, dir, r, 24).iter().filter_map(|p| project(vp, rect, *p)).collect();
-    if opening.len() == 24 {
-        painter.add(Shape::closed_line(opening.clone(), Stroke::new(line_w + 1.5, Color32::from_black_alpha(140))));
-        painter.add(Shape::closed_line(opening, Stroke::new(line_w + 0.5, line)));
+    if visible {
+        painter.add(Shape::convex_polygon(body, fill, Stroke::new(line_w, line)));
+        // Öffnung an der Außenfläche kräftig (dunkler Rand für hellen Grund)
+        if opening.len() == 24 {
+            painter.add(Shape::closed_line(opening.clone(), Stroke::new(line_w + 1.5, Color32::from_black_alpha(140))));
+            painter.add(Shape::closed_line(opening, Stroke::new(line_w + 0.5, line)));
+        }
+    } else {
+        // verdeckt: kaum Fläche, Umriss und Öffnung gestrichelt
+        painter.add(Shape::convex_polygon(body.clone(), fill, Stroke::NONE));
+        let closed = |mut v: Vec<Pos2>| {
+            v.extend(v.first().copied());
+            v
+        };
+        painter.extend(Shape::dashed_line(&closed(body), Stroke::new(line_w, line), 4.0, 3.0));
+        if opening.len() == 24 {
+            painter.extend(Shape::dashed_line(&closed(opening), Stroke::new(line_w, line), 3.0, 3.0));
+        }
     }
     // Pfeil nach außen (Richtung, in die das Harz abläuft bzw. Luft nachströmt)
     let len = (h.diameter_mm * 1.5).max(3.0);
     let (a, b) = (project(vp, rect, at)?, project(vp, rect, at - dir * (holes::OVERSHOOT_MM + len))?);
     let stroke = Stroke::new(2.0_f32, line);
-    painter.line_segment([a, b], Stroke::new(4.0_f32, Color32::from_black_alpha(120)));
-    painter.line_segment([a, b], stroke);
+    if visible {
+        painter.line_segment([a, b], Stroke::new(4.0_f32, Color32::from_black_alpha(120)));
+        painter.line_segment([a, b], stroke);
+    } else {
+        painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.5_f32, line), 4.0, 3.0));
+    }
     let d = (b - a).normalized();
     if d.length() > 0.5 {
         let n = vec2(-d.y, d.x);
         let head = vec![b, b - d * 8.0 + n * 4.5, b - d * 8.0 - n * 4.5];
-        painter.add(Shape::convex_polygon(head, line, Stroke::new(1.0_f32, Color32::from_black_alpha(140))));
+        let edge = if visible { Color32::from_black_alpha(140) } else { Color32::from_black_alpha(60) };
+        painter.add(Shape::convex_polygon(head, line, Stroke::new(1.0_f32, edge)));
     }
     // Nummer am Pfeilende
     let tag = format!("{}", number + 1);
-    let bg = if chosen { Color32::from_rgba_unmultiplied(0, 64, 58, 235) } else { Color32::from_rgba_unmultiplied(40, 44, 48, 200) };
+    let bg = match (chosen, visible) {
+        (true, true) => Color32::from_rgba_unmultiplied(0, 64, 58, 235),
+        (true, false) => Color32::from_rgba_unmultiplied(0, 64, 58, 140),
+        (false, true) => Color32::from_rgba_unmultiplied(40, 44, 48, 200),
+        (false, false) => Color32::from_rgba_unmultiplied(40, 44, 48, 120),
+    };
     label(painter, b + d * 4.0 + vec2(0.0, 8.0), &tag, bg, line);
     Some(b)
 }
@@ -432,17 +617,20 @@ pub fn paint(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>) {
     let painter = painter.with_clip_rect(rect);
     for m in app.project.models.iter().filter(|m| !m.hidden) {
         let Some(preview) = m.holes.preview.as_ref() else { continue };
-        let mut top: Option<Pos2> = None;
+        // oberstes Loch, sichtbare vor verdeckten
+        let mut top: Option<(bool, Pos2)> = None;
         for (i, h) in preview.holes.iter().enumerate() {
             let w = world(m, h);
             let chosen = preview.selected.get(i).copied().unwrap_or(true);
-            if let Some(p) = paint_hole(&painter, rect, vp, &w, i, chosen) {
+            let visible = app.state.hole_visibility.visible(m.id, i);
+            if let Some(p) = paint_hole(&painter, rect, vp, &w, i, chosen, visible) {
                 top = Some(match top {
-                    Some(t) if t.y <= p.y => t,
-                    _ => p,
+                    Some((v, t)) if (v, -t.y) >= (visible, -p.y) => (v, t),
+                    _ => (visible, p),
                 });
             }
         }
+        let top = top.map(|(_, p)| p);
         // Plakette „VORSCHAU“ über dem obersten Loch (wie bei der Lage)
         if let Some(t) = top {
             let anchor = pos2(t.x, (t.y - 26.0).max(rect.top() + 22.0));
@@ -462,9 +650,67 @@ pub fn paint(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>) {
     }
 }
 
+/// Beispiele für Vorher/Nachher aus der Engine (`holes::zone_effects` mit gesetzten Mulden): jede
+/// Art, behoben mit und ohne Loch, Rest gleicher und anderer Art, Tausendertrennung, kleine Werte.
+#[cfg(test)]
+pub(crate) fn sample_effects() -> Vec<ZoneEffect> {
+    use analyze::Pocket;
+    let cube = meshkit::primitives::cuboid(meshkit::V3::zeros(), meshkit::V3::new(10.0, 10.0, 10.0));
+    let mut before = analyze::analyze(&cube, [0.0; 3], &analyze::AnalysisParams::default(), &analyze::Cosmetic::default());
+    let mut after = before.clone();
+    let at = |x: f32, area: f32, volume: f32| Pocket {
+        z_from_mm: 2.0,
+        z_to_mm: 8.0,
+        max_area_mm2: area,
+        volume_mm3: volume,
+        centroid_mm: [x, 0.0],
+        becomes_closed: false,
+    };
+    before.suction_cups = vec![at(0.0, 313.0, 2000.0), at(300.0, 25.0, 100.0), at(500.0, 60.0, 300.0)];
+    before.resin_traps = vec![at(100.0, 100.0, 2510.0), at(400.0, 400.0, 1_234_567.0)];
+    before.closed_cavities = vec![at(200.0, 100.0, 800.0)];
+    after.suction_cups = vec![at(500.0, 9.4, 30.0)];
+    after.resin_traps = vec![at(100.0, 100.0, 640.0), at(200.0, 100.0, 300.0), at(400.0, 400.0, 12_345.0)];
+    after.closed_cavities = Vec::new();
+    let hole = |id: u32, x: f32, d: f32| Hole { id, at_mm: [x, 0.0, -1.0], dir: [0.0, 0.0, 1.0], diameter_mm: d, depth_mm: 5.0, purpose: HolePurpose::Drain };
+    let holes = [hole(1, 0.0, 3.0), hole(2, 100.0, 2.5), hole(3, 200.0, 3.0), hole(4, 200.0, 3.0), hole(5, 400.0, 2.0), hole(6, 500.0, 2.0)];
+    let out = holes::zone_effects(&before, &after, &holes);
+    assert_eq!(out.len(), 6, "{out:#?}");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// U1/U2: Vorher/Nachher in ORSA aus den Feldern der Engine – auf Deutsch mit „→“ dazwischen
+    /// genau der Text der Engine; Stufen wie in der Risikokarte (313 mm² Saugnapf rot, „keine“ grün).
+    #[test]
+    fn effect_texts_match_engine() {
+        if crate::i18n::language() != crate::i18n::Language::German {
+            return;
+        }
+        for e in sample_effects() {
+            let [(a, _), (b, _)] = effect_parts(&e);
+            assert_eq!(format!("{a} → {b}"), e.preview_text);
+            let result = if e.fixed() { fixed_text(&e) } else { format!("{a} → {b} – {}", tr!("Hole too small?")) };
+            assert_eq!(result, e.result_text);
+        }
+        let cup = ZoneEffect {
+            kind: PocketKind::SuctionCup,
+            index: 0,
+            before: 313.0,
+            after: None,
+            holes: vec![1],
+            diameter_mm: 3.0,
+            preview_text: String::new(),
+            result_text: String::new(),
+        };
+        let [(a, la), (b, lb)] = effect_parts(&cup);
+        assert_eq!((a.as_str(), la, b.as_str(), lb), ("Saugnapf 313 mm²", Level::Red, "keine", Level::Green));
+        let rest = ZoneEffect { kind: PocketKind::ResinTrap, before: 2510.0, after: Some((PocketKind::ResinTrap, 300.0)), ..cup };
+        assert_eq!(effect_parts(&rest).map(|(_, l)| l), [Level::Red, Level::Yellow]);
+    }
 
     /// Loch-Farbe: keine Signalfarbe und klar getrennt von allen anderen Färbungen der Szene
     /// (OkLab-Abstand ≥ 0,12; auch vom Türkis der Sichtflächen-Markierung), im Farbton ≥ 40° von
@@ -602,6 +848,48 @@ mod tests {
         got.extend(draw(&mut h, 0.4, true, vec![ax_click(drill)]));
         got.extend(draw(&mut h, 0.1, true, vec![ax_click(discard)]));
         assert_eq!(got, vec![true, false]);
+    }
+
+    /// U3: Loch durch den Boden des aufrechten Bechers – in der Standardansicht (schräg von oben)
+    /// verdeckt, von unten frei zu sehen; ohne BVH unbekannt (voll gezeichnet). Neu bestimmt nur
+    /// bei geänderter Kamera bzw. Vorschau, höchstens alle [`VISIBILITY_INTERVAL`].
+    #[test]
+    fn hidden_preview_hole_is_detected() {
+        use crate::core::{config::render::Projection, project::Project};
+        use crate::render::camera::Camera;
+        let mut project = Project::default();
+        project.slice_config.platform_size = Vector3::repeat(common::units::Milimeters::new(500.0));
+        let platform = project.slice_config.platform_size;
+        let tm = testmodels::cup();
+        let mut model = Model::from_mesh(slicer::geometry::mesh::Mesh::new(tm.vertices.clone(), tm.faces.clone()));
+        model.set_position(&platform, Vector3::new(30.0, -20.0, 0.0));
+        model.align_to_bed();
+        model.bvh = Some(std::sync::Arc::new(slicer::geometry::partitioning::Bvh::build(model.mesh.inner(), common::progress::Progress::new())));
+        let floor = Hole { id: 1, at_mm: [0.0, 0.0, 0.0], dir: [0.0, 0.0, 1.0], diameter_mm: 3.0, depth_mm: 3.0, purpose: HolePurpose::Vent };
+        let worlds = vec![(model.id, vec![world(&model, &floor)])];
+        let id = model.id;
+        project.models.push(model);
+        let target = Vector3::new(30.0, -20.0, 5.0);
+        let standard = Camera { target, ..Camera::default() };
+        let below = Camera { target, angle: Vector2::new(-std::f32::consts::FRAC_PI_2, -0.9), ..Camera::default() };
+        for projection in [Projection::Perspective, Projection::Orthographic] {
+            assert_eq!(visibility_of(&project, &standard, projection, &worlds), vec![(id, vec![false])], "Standardansicht: verdeckt");
+            assert_eq!(visibility_of(&project, &below, projection, &worlds), vec![(id, vec![true])], "von unten: frei");
+        }
+        project.models[0].bvh = None;
+        assert_eq!(visibility_of(&project, &standard, Projection::Perspective, &worlds), vec![(id, vec![true])], "ohne BVH: unbekannt");
+
+        // gedrosselt: gleicher Stand nie, geänderter erst nach dem Intervall
+        let t0 = Instant::now();
+        let key = |cam: &Camera| (cam.key(), false, vec![(id, vec![[0.0, 0.0, 0.0, 3.0]])]);
+        let mut vis = HoleVisibility::default();
+        assert_eq!(vis.due(&key(&standard), t0), Some(Duration::ZERO), "erstes Mal sofort");
+        vis = HoleVisibility { key: Some(key(&standard)), at: Some(t0), visible: vec![(id, vec![false])] };
+        assert_eq!(vis.due(&key(&standard), t0 + Duration::from_secs(5)), None, "Kamera steht: nichts zu tun");
+        let wait = vis.due(&key(&below), t0 + Duration::from_millis(20)).expect("Kamera bewegt");
+        assert!(wait > Duration::ZERO && wait <= VISIBILITY_INTERVAL, "{wait:?}");
+        assert_eq!(vis.due(&key(&below), t0 + VISIBILITY_INTERVAL), Some(Duration::ZERO));
+        assert!(!vis.visible(id, 0) && vis.visible(id, 1) && vis.visible(ModelId::from_raw(9999), 0));
     }
 
     #[test]

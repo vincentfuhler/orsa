@@ -168,6 +168,51 @@ macro_rules! tr {
     };
 }
 
+/// Alle `tr!("…")`-Texte im Quellcode (Datei, Text) – ohne solche mit Escapes (im Rohtext nicht
+/// vergleichbar). Für die Tests (Übersetzungen vollständig, Schrift kann jedes Zeichen).
+#[cfg(test)]
+pub(crate) fn tr_literals() -> Vec<(std::path::PathBuf, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut files);
+    let mut out = Vec::new();
+    for f in files {
+        if f.ends_with("i18n/mod.rs") {
+            continue; // `include_str!("…")` sieht für den Scanner wie `tr!("…")` aus
+        }
+        let src = std::fs::read_to_string(&f).unwrap();
+        for (pos, _) in src.match_indices("tr!(\"") {
+            // `include_str!("…")` u. ä. ausschließen
+            if src[..pos].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let part = &src[pos + 5..];
+            let Some(end) = part.find("\")") else { continue };
+            let key = &part[..end];
+            if key.contains('\\') {
+                continue; // Escapes: nicht im Rohtext vergleichbar
+            }
+            out.push((f.clone(), key.to_owned()));
+        }
+    }
+    out
+}
+
+/// Alle Einträge der deutschen Kataloge (englischer Schlüssel, Übersetzung) – für die Tests.
+#[cfg(test)]
+pub(crate) fn german_catalog() -> impl Iterator<Item = (&'static str, &'static str)> {
+    german().iter().map(|(k, v)| (*k, *v))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,41 +231,11 @@ mod tests {
     /// Jeder `tr!("…")`-Text im Quellcode braucht eine deutsche Übersetzung.
     #[test]
     fn every_tr_literal_is_translated() {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for e in std::fs::read_dir(dir).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(&p, out);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    out.push(p);
-                }
-            }
-        }
-        let mut files = Vec::new();
-        walk(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut files);
         let de = german();
-        let mut missing = Vec::new();
-        for f in files {
-            if f.ends_with("i18n/mod.rs") {
-                continue; // `include_str!("…")` sieht für den Scanner wie `tr!("…")` aus
-            }
-            let src = std::fs::read_to_string(&f).unwrap();
-            for (pos, _) in src.match_indices("tr!(\"") {
-                // `include_str!("…")` u. ä. ausschließen
-                if src[..pos].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
-                    continue;
-                }
-                let part = &src[pos + 5..];
-                let Some(end) = part.find("\")") else { continue };
-                let key = &part[..end];
-                if key.contains('\\') {
-                    continue; // Escapes: nicht im Rohtext vergleichbar
-                }
-                if !de.contains_key(key) {
-                    missing.push(format!("{}: {key:?}", f.display()));
-                }
-            }
-        }
+        let mut missing: Vec<String> = (tr_literals().into_iter())
+            .filter(|(_, key)| !de.contains_key(key.as_str()))
+            .map(|(f, key)| format!("{}: {key:?}", f.display()))
+            .collect();
         missing.sort();
         missing.dedup();
         assert!(missing.is_empty(), "{} fehlende Übersetzungen:\n{}", missing.len(), missing.join("\n"));

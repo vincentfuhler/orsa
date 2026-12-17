@@ -10,6 +10,7 @@ pub mod components;
 pub mod elements;
 pub mod face_pick;
 pub mod flyouts;
+pub mod glyphs;
 pub mod holes;
 pub mod keybinds;
 pub mod panels;

@@ -76,6 +76,9 @@ struct Uniforms {
     /// ORSA: Wände gebohrter Löcher (start, length) und ihre Farbe (sRGB, Loch-Farbe)
     hole_wall: Vector2<u32>,
     hole_color: Vector3<f32>,
+    /// ORSA: Stärke des Risiko-Overlays (1 = voll; offene Loch-Vorschau: gedimmt Richtung
+    /// Modellfarbe). Die gezeigte Zone (`pulse`) bleibt immer voll in ihrer Stufenfarbe.
+    risk_dim: f32,
 }
 
 /// Bereiche des Risiko-Overlays für ein Modell: Modell [gelb, rot], Stützen [gelb, rot] und die
@@ -476,15 +479,9 @@ impl BaseResources {
                 fade: Vector2::zeros(),
                 hole_wall: Vector2::zeros(),
                 hole_color,
-            };
-            // ORSA: offene Loch-Vorschau – Risiko-Overlay der aktuellen Lage gedimmt (wie T6)
-            let base = match model.holes.preview.is_some() {
-                true => {
-                    let dim = |c: Vector3<f32>| model_color + (c - model_color) * HOLE_PREVIEW_RISK;
-                    let (y, r): (Vector3<f32>, Vector3<f32>) = (RISK_YELLOW.into(), RISK_RED.into());
-                    Uniforms { risk_yellow_color: dim(y), risk_red_color: dim(r), ..base }
-                }
-                false => base,
+                // ORSA: offene Loch-Vorschau – Risiko-Overlay der aktuellen Lage gedimmt (wie T6);
+                // im Shader, damit eine gezeigte Zone trotzdem in voller Stufenfarbe pulsiert
+                risk_dim: if model.holes.preview.is_some() { HOLE_PREVIEW_RISK } else { 1.0 },
             };
 
             // mslicer-ai: im Sichtflächen-Modus statt des Dreiecks die ganze Fläche als Vorschau
@@ -509,11 +506,21 @@ impl BaseResources {
             let pulse = focus.as_ref().filter(|(f, _)| f.model == model.id && preview.is_none());
             // Bereiche aus dem gecachten Overlay (gebaut nur bei neuer Karte bzw. neuem Netz)
             let mut overlay = RiskRanges::default();
-            if show_risks && preview.is_none()
+            if preview.is_none()
+                && app.state.face_pick.is_none()
+                && (show_risks || pulse.is_some())
                 && let Some(o) = model.supports.overlay()
             {
-                overlay = RiskRanges { model: o.model.clone(), supports: o.supports.clone(), zone: None };
-                overlay.zone = pulse.and_then(|(f, _)| o.zone(f.zone)).map(|z| (z.model.clone(), z.supports.clone()));
+                let zone = pulse.and_then(|(f, _)| o.zone(f.zone));
+                if show_risks {
+                    overlay = RiskRanges { model: o.model.clone(), supports: o.supports.clone(), zone: None };
+                } else if let Some(z) = zone {
+                    // Overlay ausgeschaltet: die gezeigte Zone trotzdem in ihrer Stufenfarbe
+                    let k = (z.level == Some(supportgen::risk::Level::Red)) as usize;
+                    overlay.model[k] = z.model.clone();
+                    overlay.supports[k] = z.supports.clone();
+                }
+                overlay.zone = zone.map(|z| (z.model.clone(), z.supports.clone()));
             }
             let pulse_level = pulse.map_or(0.0, |(_, p)| *p);
             let [yellow, red] = std::mem::take(&mut overlay.model);
@@ -620,6 +627,7 @@ impl BaseResources {
                 fade: Vector2::zeros(),
                 hole_wall: Vector2::zeros(),
                 hole_color: Vector3::zeros(),
+                risk_dim: 1.0,
             };
 
             let selected = Selected::default().into_inner();
@@ -636,5 +644,32 @@ impl BaseResources {
         if !self.uniform_offsets.is_empty() && (uniform || selected) {
             self.recreate_bind_group(gcx, &pass.group_layout);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::naga;
+
+    /// Shader gültig (naga) und `Context` im Shader genauso groß wie [`Uniforms`] (gleiche
+    /// Felder in gleicher Reihenfolge, sonst liest der Shader verschobene Werte).
+    #[test]
+    fn shader_valid_and_matches_uniforms() {
+        let src = concat!(
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/workspace/model/base.wgsl")),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/common.wgsl"))
+        );
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+        v.validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+        let (span, last) = (module.types.iter())
+            .find_map(|(_, t)| match (&t.inner, t.name.as_deref()) {
+                (naga::TypeInner::Struct { span, members }, Some("Context")) => Some((*span, members.last()?.name.clone())),
+                _ => None,
+            })
+            .expect("struct Context");
+        assert_eq!(u64::from(span), Uniforms::SHADER_SIZE.get());
+        assert_eq!(last.as_deref(), Some("risk_dim"));
     }
 }

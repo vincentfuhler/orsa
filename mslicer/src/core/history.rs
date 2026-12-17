@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     mem,
     time::{Duration, Instant},
 };
@@ -51,6 +51,14 @@ pub struct History {
     future_marks: VecDeque<u64>,
     base_mark: u64,
     next_mark: u64,
+
+    /// ORSA: feste Kennung je Schritt in `history` bzw. `future` (gleiche Reihenfolge) – bleibt,
+    /// auch wenn sich eine Änderung des Assistenten dem Schritt anschließt. Ereignisse im
+    /// Chat-Verlauf merken sie sich, um einen zurückgenommenen Schritt zu kennzeichnen.
+    steps: VecDeque<u64>,
+    future_steps: VecDeque<u64>,
+    /// Zurückgenommene Schritte – auch solche, die danach mit einer neuen Änderung verfallen sind.
+    undone: HashSet<u64>,
 }
 
 pub struct ActionDescription {
@@ -232,6 +240,20 @@ impl History {
         self.marks.clear();
         self.future_marks.clear();
         self.base_mark = self.fresh_mark();
+        self.steps.clear();
+        self.future_steps.clear();
+    }
+
+    /// ORSA: Kennung des letzten (geltenden) Schritts – für ein Ereignis im Chat-Verlauf, das zu
+    /// ihm gehört („Löcher gebohrt: 1“).
+    pub fn last_step(&self) -> Option<u64> {
+        self.steps.back().copied()
+    }
+
+    /// ORSA: Ist der Schritt `step` ([`Self::last_step`]) zurückgenommen (⌘Z, auch wenn er
+    /// danach nicht mehr wiederholbar ist)? Nach Wiederholen wieder `false`.
+    pub fn is_undone(&self, step: u64) -> bool {
+        self.undone.contains(&step)
     }
 
     /// ORSA: Inhalts-Stand des Projekts: ändert sich mit jeder Änderung über den Verlauf (neuer
@@ -275,11 +297,13 @@ impl History {
             if let Some(mark) = self.marks.pop_front() {
                 self.base_mark = mark;
             }
+            self.steps.pop_front();
         }
 
         while self.future.len() >= MAX_HISTORY {
             self.future.pop_front();
             self.future_marks.pop_front();
+            self.future_steps.pop_front();
         }
     }
 
@@ -299,8 +323,12 @@ impl History {
         self.history.push_back(action);
         let mark = self.fresh_mark();
         self.marks.push_back(mark);
+        let step = self.fresh_mark();
+        self.steps.push_back(step);
         self.future.clear();
         self.future_marks.clear();
+        // nicht mehr wiederholbar: bleiben in `undone`
+        self.future_steps.clear();
     }
 
     pub fn track_model(&mut self, id: ModelId, action: ModelAction) {
@@ -338,10 +366,13 @@ impl History {
     pub fn undo_in(&mut self, project: &mut Project) -> bool {
         let Some(action) = self.history.pop_back() else { return false };
         let mark = self.marks.pop_back().unwrap_or_else(|| self.fresh_mark());
+        let step = self.steps.pop_back().unwrap_or_else(|| self.fresh_mark());
+        self.undone.insert(step);
         if let Some(redo) = action.undo(project) {
             self.constrain_size();
             self.future.push_back(redo);
             self.future_marks.push_back(mark);
+            self.future_steps.push_back(step);
         }
         true
     }
@@ -350,10 +381,13 @@ impl History {
     pub fn redo_in(&mut self, project: &mut Project) -> bool {
         let Some(action) = self.future.pop_back() else { return false };
         let mark = self.future_marks.pop_back().unwrap_or_else(|| self.fresh_mark());
+        let step = self.future_steps.pop_back().unwrap_or_else(|| self.fresh_mark());
         if let Some(redo) = action.undo(project) {
             self.constrain_size();
             self.history.push_back(redo);
             self.marks.push_back(mark);
+            self.steps.push_back(step);
+            self.undone.remove(&step);
         }
         true
     }
@@ -677,5 +711,38 @@ mod tests {
         assert!(![empty, one, two].contains(&history.state()), "neue Änderung, neuer Stand");
         history.clear();
         assert!(![empty, one, two].contains(&history.state()));
+    }
+
+    /// ORSA (U5): Ein Schritt behält seine Kennung, auch wenn sich eine Änderung anschließt;
+    /// ⌘Z kennzeichnet ihn als zurückgenommen, ⇧⌘Z hebt das auf; eine neue Änderung nach ⌘Z
+    /// lässt ihn zurückgenommen (nicht mehr wiederholbar).
+    #[test]
+    fn steps_know_whether_they_are_undone() {
+        let mut project = Project::default();
+        let mut history = History::default();
+        assert_eq!(history.last_step(), None);
+        history.track(SliceConfigAction::Supersample(Supersample::default()).into());
+        let first = history.last_step().unwrap();
+        history.track(SliceConfigAction::Supersample(Supersample::default()).into());
+        let second = history.last_step().unwrap();
+        assert!(first != second && !history.is_undone(first) && !history.is_undone(second));
+        assert!(history.undo_in(&mut project));
+        assert!(history.is_undone(second) && !history.is_undone(first));
+        assert_eq!(history.last_step(), Some(first));
+        assert!(history.redo_in(&mut project));
+        assert!(!history.is_undone(second));
+        assert_eq!(history.last_step(), Some(second));
+        assert!(history.undo_in(&mut project));
+        history.track(SliceConfigAction::Supersample(Supersample::default()).into());
+        assert!(history.is_undone(second), "verfallen: bleibt zurückgenommen");
+        assert!(!history.is_undone(first) && history.last_step() != Some(second));
+
+        // angeschlossene Änderung des Assistenten: gleicher Schritt
+        let model = Model::from_mesh(slicer::geometry::mesh::Mesh::new(vec![nalgebra::Vector3::zeros(); 3], vec![[0, 1, 2]]));
+        let state = ModelState::of(&model);
+        history.track_state(model.id, StateChange::ApplyPlacement, state.clone(), true);
+        let applied = history.last_step().unwrap();
+        history.track_state(model.id, StateChange::Assistant(AssistantChange::SupportsCreated), state, false);
+        assert_eq!(history.last_step(), Some(applied));
     }
 }

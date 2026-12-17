@@ -286,9 +286,13 @@ fn suggest_at_trap_zone_then_drill_as_task() {
     assert!(set.supports.iter().all(|s| !world.iter().any(|h| h.contains(model.supports.get(crate::core::project::supports::SupportId(s.id)).unwrap().points[0], 0.0))), "keine Stütze im Loch");
     let focus = state.hole_focus.expect("Kamera fährt zum Loch (H4)");
     assert!((focus.at - Vector3::from(world[0].at_mm)).norm() < 1e-3);
-    assert_eq!(state.chat_notes, vec![format!("{} 1", tr!("Holes drilled:"))]);
+    let step = history.last_step();
+    assert_eq!(state.chat_notes, vec![(format!("{} 1", tr!("Holes drilled:")), step)]);
+    assert!(step.is_some());
     assert_eq!(history.history.len(), steps0 + 1, "Löcher und neue Stützen: ein Schritt");
+    assert_eq!(history.last_step(), step, "neue Stützen gehören zum Schritt der Löcher");
     assert!(history.undo_in(&mut project));
+    assert!(history.is_undone(step.unwrap()), "„Löcher gebohrt“ ist zurückgenommen (U5)");
     let model = project.model(id).unwrap();
     assert!(Arc::ptr_eq(model.mesh.inner(), &inner0) && model.holes.count() == 0 && model.holes.last_effects.is_empty());
 }

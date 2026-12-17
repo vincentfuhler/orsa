@@ -8,16 +8,18 @@
 //! - Objekte-Karte: „Löcher n“ aufklappbar (Ø, Zweck, „Zeigen“).
 //! - Slice-Ergebnis: Ist jedes Loch in den Schichten offen geblieben?
 
-use egui::{Align, Button, Checkbox, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, RichText, Sense, Spinner, Stroke, Ui, vec2};
+use egui::{Align, Button, Checkbox, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, RichText, Sense, Spinner, Stroke, Ui, WidgetInfo, WidgetType, vec2};
 
-use super::{App, LEFT_WIDTH, RIGHT_WIDTH, SHOW_WIDTH, Style, Tone, note, row, row_signal};
+use super::{App, DOT_RADIUS, LEFT_WIDTH, RIGHT_WIDTH, SHOW_WIDTH, Style, Tone, note, row, row_signal};
 use crate::{
     core::project::holes::{HoleBusy, ZoneFilter},
     interface::{
+        glyphs,
         holes::{self, FIXED_NOTE, hole_color},
-        signal::Signal,
+        signal::{Signal, signal_color},
     },
 };
+use supportgen::risk::Level;
 
 /// Gibt es etwas für den Fuß der Ergebnis-Karte (offene Vorschau oder laufender Vorschlag)?
 pub(super) fn footer_needed(app: &App) -> bool {
@@ -106,7 +108,7 @@ pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
                 ui.add_space(2.0);
                 let pending = preview.pending();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr!("Before → after")).size(11.0).color(st.weak));
+                    ui.label(RichText::new(glyphs::symbols(tr!("Before {arrow} after"))).size(11.0).color(st.weak));
                     if pending {
                         ui.add(Spinner::new().size(11.0).color(st.weak));
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
@@ -123,8 +125,7 @@ pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
                         note(ui, st, tr!("No change to suction cups, resin traps or cavities expected."));
                     }
                     for e in &effects {
-                        let signal = if e.fixed() { Signal::Green } else { Signal::Yellow };
-                        row_signal(ui, st, Some(signal), &e.preview_text, "", if e.fixed() { Tone::Normal } else { Tone::Warn });
+                        effect_row(ui, st, e, None);
                     }
                 });
                 // Stützen danach neu erzeugen (nur mit Stützen; Standard an)
@@ -175,7 +176,7 @@ pub(super) fn feedback(app: &mut App, ui: &mut Ui, st: &Style) -> bool {
     let model = &app.project.models[i];
     let h = &model.holes;
     let recent = h.drilled_at.is_some_and(|t| t.elapsed() < FIXED_NOTE);
-    let fixed: Vec<String> = h.last_effects.iter().filter(|e| e.fixed() && recent).map(|e| e.result_text.clone()).collect();
+    let fixed: Vec<String> = h.last_effects.iter().filter(|e| e.fixed() && recent).map(holes::fixed_text).collect();
     let rest: Vec<Rest> = (h.last_effects.iter())
         .filter(|e| !e.fixed())
         .map(|e| Rest { effect: e.clone(), enlarge: holes::can_enlarge(model, e) })
@@ -196,7 +197,7 @@ pub(super) fn feedback(app: &mut App, ui: &mut Ui, st: &Style) -> bool {
             ui.add(Label::new(RichText::new(line).size(12.0).color(st.ok)).wrap());
         }
         for (k, r) in rest.iter().enumerate() {
-            row_signal(ui, st, Some(Signal::Yellow), &r.effect.result_text, "", Tone::Warn);
+            effect_row(ui, st, &r.effect, Some(tr!("Hole too small?")));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let small = |t: &str| Button::new(RichText::new(t).size(11.5).color(st.value)).corner_radius(CornerRadius::same(2));
@@ -225,6 +226,30 @@ pub(super) fn feedback(app: &mut App, ui: &mut Ui, st: &Style) -> bool {
     true
 }
 
+/// Vorher/Nachher einer Mulde (U1, U2): je Seite Ampelpunkt und Text in der Farbe ihrer Stufe
+/// („Saugnapf 313 mm²“ rot, „keine“ grün), dazwischen ein Pfeil, den die Schrift kann;
+/// `suffix` danach („– Loch zu klein?“).
+fn effect_row(ui: &mut Ui, st: &Style, e: &::holes::ZoneEffect, suffix: Option<&str>) {
+    let [(before, b_level), (after, a_level)] = holes::effect_parts(e);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        effect_side(ui, st, &before, b_level);
+        ui.label(RichText::new(glyphs::ARROW_RIGHT).size(12.0).color(st.weak));
+        effect_side(ui, st, &after, a_level);
+        if let Some(s) = suffix {
+            ui.label(RichText::new(format!("– {s}")).size(12.0).color(st.warn));
+        }
+    });
+}
+
+/// Eine Seite von [`effect_row`]: Ampelpunkt und Text in der Farbe der Stufe.
+fn effect_side(ui: &mut Ui, st: &Style, text: &str, level: Level) {
+    let height = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
+    let (rect, _) = ui.allocate_exact_size(vec2(2.0 * DOT_RADIUS + 1.0, height), Sense::hover());
+    ui.painter().circle_filled(rect.center(), DOT_RADIUS, signal_color(st.dark, Signal::of_level(level)));
+    ui.add(Label::new(RichText::new(text).size(12.0).color(Tone::of_level(level).color(st))));
+}
+
 /// Rest nach dem Bohren (Zone nicht ganz behoben).
 struct Rest {
     effect: ::holes::ZoneEffect,
@@ -246,8 +271,10 @@ pub(super) fn suggest_button(ui: &mut Ui, st: &Style, filter: &ZoneFilter, enabl
     let mut clicked = false;
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         let text = RichText::new(format!("{} {}", egui_phosphor::regular::DROP, suggest_label(filter))).size(11.0).color(hole_color(st.dark));
-        let resp = ui
-            .add_enabled(enabled, Button::new(text).corner_radius(CornerRadius::same(2)))
+        let resp = ui.add_enabled(enabled, Button::new(text).corner_radius(CornerRadius::same(2)));
+        // Name für Bedienungshilfen ohne das Symbol davor (U4)
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, suggest_label(filter)));
+        let resp = resp
             .on_hover_text(tr!("Shows suggested drain or vent holes for this spot as a preview – nothing is drilled yet."))
             .on_disabled_hover_text(tr!("Apply or discard the hole preview first"));
         clicked = resp.clicked();
@@ -263,23 +290,8 @@ pub(super) fn objects_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
         return;
     }
     let id = Id::new(("orsa_objects_holes", model.id.raw()));
-    let open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let arrow = if open { egui_phosphor::regular::CARET_DOWN } else { egui_phosphor::regular::CARET_RIGHT };
     let width = LEFT_WIDTH - 38.0;
-    let label = format!("{arrow} {}", tr!("Holes"));
-    let resp = ui
-        .scope(|ui| {
-            ui.set_width(width);
-            row(ui, st, &label, &crate::i18n::thousands(n), Tone::Normal);
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(if open { tr!("Hide the list of holes") } else { tr!("Show the list of holes") });
-    if resp.clicked() {
-        ui.ctx().data_mut(|d| d.insert_temp(id, !open));
-    }
-    if !open {
+    if !holes_header(ui, st, id, n, width) {
         return;
     }
     let mut show = None;
@@ -306,6 +318,30 @@ pub(super) fn objects_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
     }
 }
 
+/// Kopf „> Löcher n“ der Objekte-Karte: Klick (Maus oder Bedienungshilfe) klappt die Liste auf
+/// bzw. zu; `true`, wenn sie offen ist. Für Bedienungshilfen ein Aufklapper „Löcher“ (U4).
+fn holes_header(ui: &mut Ui, st: &Style, id: Id, n: usize, width: f32) -> bool {
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let arrow = if open { egui_phosphor::regular::CARET_DOWN } else { egui_phosphor::regular::CARET_RIGHT };
+    let label = format!("{arrow} {}", tr!("Holes"));
+    let resp = ui
+        .scope(|ui| {
+            ui.set_width(width);
+            row(ui, st, &label, &crate::i18n::thousands(n), Tone::Normal);
+        })
+        .response
+        .interact(Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, true, tr!("Holes")));
+    let resp = resp
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if open { tr!("Hide the list of holes") } else { tr!("Show the list of holes") });
+    if resp.clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(id, !open));
+        return !open;
+    }
+    open
+}
+
 /// Slice-Ergebnis: Löcher, die in den Schichten verschlossen sind („Loch Nr. 2 ist im Slice
 /// verschlossen“), bzw. „alle offen“.
 pub(super) fn slice_rows(app: &App, ui: &mut Ui, st: &Style) {
@@ -323,4 +359,90 @@ pub(super) fn slice_rows(app: &App, ui: &mut Ui, st: &Style) {
         row_signal(ui, st, Some(Signal::Red), &text, "", Tone::Bad);
     }
     note(ui, st, tr!("Something fills the hole in the layers (e.g. a support) – resin cannot drain there."));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{
+        Context, Pos2, Rect, Theme,
+        accesskit::{Action, ActionRequest, Node, NodeId, Role},
+        pos2,
+    };
+    use std::collections::HashMap;
+
+    /// Ein Frame ohne Fenster mit AccessKit; `add` zeichnet in die Mittelfläche.
+    fn frame(ctx: &Context, events: Vec<egui::Event>, mut add: impl FnMut(&mut Ui)) -> egui::FullOutput {
+        let raw = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))), ..Default::default() };
+        ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| add(ui));
+        })
+    }
+
+    fn ax_click(target: NodeId) -> egui::Event {
+        egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target, data: None })
+    }
+
+    /// Knoten mit Rolle `role` und Namen `label`: Id und Mitte; er muss per Klick-Aktion bedienbar sein.
+    fn control(out: &egui::FullOutput, role: Role, label: &str) -> (NodeId, Pos2) {
+        let nodes = &out.platform_output.accesskit_update.as_ref().expect("AccessKit an").nodes;
+        let (id, node) = (nodes.iter())
+            .find(|(_, n)| n.role() == role && n.label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("kein {role:?} „{label}“: {:#?}", nodes.iter().map(|(_, n)| (n.role(), n.label())).collect::<Vec<_>>()));
+        assert!(node.supports_action(Action::Click), "{label}: Klick-Aktion");
+        let b = node.bounds().expect("Lage");
+        (*id, pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+    }
+
+    /// Oberster benannter Knoten an `p` (wie die Trefferprüfung der Bedienungshilfen).
+    fn hit(out: &egui::FullOutput, p: Pos2) -> Option<NodeId> {
+        let update = out.platform_output.accesskit_update.as_ref().expect("AccessKit an");
+        let map: HashMap<NodeId, Node> = update.nodes.iter().cloned().collect();
+        fn walk(map: &HashMap<NodeId, Node>, id: NodeId, p: Pos2) -> Option<NodeId> {
+            let node = &map[&id];
+            if let Some(hit) = node.children().iter().rev().find_map(|c| walk(map, *c, p)) {
+                return Some(hit);
+            }
+            let (x, y) = (p.x as f64, p.y as f64);
+            let inside = node.bounds().is_some_and(|b| b.x0 <= x && x < b.x1 && b.y0 <= y && y < b.y1);
+            (inside && node.role() != Role::GenericContainer).then_some(id)
+        }
+        walk(&map, update.tree.as_ref().unwrap().root, p)
+    }
+
+    /// U4: „Loch vorschlagen“ (Halt-Karte) ist ein Knopf mit Namen ohne Symbol davor, per
+    /// Bedienungshilfe auslösbar und an seiner Stelle zu treffen.
+    #[test]
+    fn suggest_button_by_accessibility() {
+        let st = super::super::style(Theme::Dark);
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        for (kind, label) in [(analyze::PocketKind::SuctionCup, tr!("Suggest hole")), (analyze::PocketKind::ClosedCavity, tr!("Suggest drain holes"))] {
+            let filter = ZoneFilter { kind, value: 313.0, at_mm: None, z_mm: None };
+            let mut clicks = Vec::new();
+            let out = frame(&ctx, vec![], |ui| clicks.push(suggest_button(ui, &st, &filter, true)));
+            let (id, pos) = control(&out, Role::Button, label);
+            assert_eq!(hit(&out, pos), Some(id), "{label}: Trefferprüfung");
+            frame(&ctx, vec![ax_click(id)], |ui| clicks.push(suggest_button(ui, &st, &filter, true)));
+            assert_eq!(clicks, [false, true], "{label}");
+        }
+    }
+
+    /// U4: Die Zeile „> Löcher n“ der Objekte-Karte ist ein Aufklapper „Löcher“, den eine
+    /// Bedienungshilfe auf- und wieder zuklappt.
+    #[test]
+    fn holes_row_opens_by_accessibility() {
+        let st = super::super::style(Theme::Dark);
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let id = Id::new("test_objects_holes");
+        let mut open = Vec::new();
+        let out = frame(&ctx, vec![], |ui| open.push(holes_header(ui, &st, id, 2, 220.0)));
+        let (node, pos) = control(&out, Role::Button, tr!("Holes"));
+        assert_eq!(hit(&out, pos), Some(node), "Trefferprüfung");
+        frame(&ctx, vec![ax_click(node)], |ui| open.push(holes_header(ui, &st, id, 2, 220.0)));
+        frame(&ctx, vec![], |ui| open.push(holes_header(ui, &st, id, 2, 220.0)));
+        frame(&ctx, vec![ax_click(node)], |ui| open.push(holes_header(ui, &st, id, 2, 220.0)));
+        assert_eq!(open, [false, true, true, false]);
+    }
 }

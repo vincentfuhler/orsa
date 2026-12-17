@@ -1190,12 +1190,14 @@ pub fn process(app: &mut App, _ctx: &Context) {
             Message::Clear { from } => {
                 remember_current(app.live.as_mut().unwrap());
                 app.live.as_mut().unwrap().cards.clear();
+                let mark = app.history.state();
                 tracked(app, &[], |app| remove_live_models(app, false));
                 let text = format!("{} {from}", tr!("Scene cleared by"));
-                app.assistant_chat.push_system(match is_chat(&from) {
+                let step = step_since(app, mark);
+                app.assistant_chat.push_system_step(match is_chat(&from) {
                     true => tr!("Scene cleared").to_owned(),
                     false => text.clone(),
-                });
+                }, step);
                 app.live.as_mut().unwrap().push_log(text);
             }
             Message::Sliced { path, from } => {
@@ -1223,20 +1225,30 @@ pub fn process(app: &mut App, _ctx: &Context) {
                 let scene = SceneData { title, platform, models, rotation_deg, supports, preview, support_set };
                 remember_current(app.live.as_mut().unwrap());
                 let ids = replaced_ids(&scene);
+                let mark = app.history.state();
                 tracked(app, &ids, |app| apply_scene(app, scene));
                 let text = match preview {
                     true => format!("{} {from}", tr!("Placement preview by")),
                     false => format!("{} {from} ({})", tr!("Scene updated by"), crate::i18n::count(count, tr!("object"), tr!("objects"))),
                 };
-                app.assistant_chat.push_system(match (is_chat(&from), preview) {
+                let step = step_since(app, mark);
+                app.assistant_chat.push_system_step(match (is_chat(&from), preview) {
                     (true, true) => tr!("Placement preview – apply or discard").to_owned(),
                     (true, false) => format!("{} ({})", tr!("Scene updated"), crate::i18n::count(count, tr!("object"), tr!("objects"))),
                     (false, _) => text.clone(),
-                });
+                }, step);
                 app.live.as_mut().unwrap().push_log(text);
             }
         }
     }
+}
+
+/// Verlaufsschritt, den eine Änderung seit Stand `mark` ([`History::state`]) angelegt bzw.
+/// erweitert hat – für die Systemzeile dazu, die nach ⌘Z als zurückgenommen erscheint (U5).
+///
+/// [`History::state`]: crate::core::history::History::state
+fn step_since(app: &App, mark: u64) -> Option<u64> {
+    (app.history.state() != mark).then(|| app.history.last_step()).flatten()
 }
 
 /// Kennung des eingebauten Chats („mslicer-chat…“)?
@@ -1284,6 +1296,7 @@ pub fn restore_previous_scene(app: &mut App) {
     live.memory.previous = Some((current, current_cards));
     let was_linked = live.linked;
     let ids: Vec<ModelId> = was_linked.into_iter().chain(scene.as_ref().map(replaced_ids).unwrap_or_default()).collect();
+    let mark = app.history.state();
     tracked(app, &ids, |app| {
         match scene {
             Some(scene) => apply_scene(app, scene),
@@ -1296,7 +1309,7 @@ pub fn restore_previous_scene(app: &mut App) {
         }
     });
     let text = tr!("Previous scene restored");
-    app.assistant_chat.push_system(text);
+    app.assistant_chat.push_system_step(text, step_since(app, mark));
     app.live.as_mut().unwrap().push_log(text);
 }
 
@@ -1672,6 +1685,7 @@ pub fn apply_preview(app: &mut App) -> Result<serde_json::Value, String> {
     };
     let platform = app.project.slice_config.platform_size;
     let mut name = String::new();
+    let mark = app.history.state();
     if let Some(model) = app.project.models.iter_mut().find(|m| m.id == preview.model) {
         name = model.name.clone();
         if let Some((position, rotation)) = preview.placement {
@@ -1697,7 +1711,7 @@ pub fn apply_preview(app: &mut App) -> Result<serde_json::Value, String> {
     let text = tr!("Placement applied");
     live.push_log_level(text, LogLevel::Ok);
     resolve_tip(app, tip, tr!("Apply"));
-    app.assistant_chat.push_system(text);
+    app.assistant_chat.push_system_step(text, step_since(app, mark));
     Ok(serde_json::json!({"applied": true, "rotation_deg": rotation, "model": name}))
 }
 
@@ -1724,6 +1738,7 @@ pub fn discard_preview(app: &mut App) -> Result<serde_json::Value, String> {
     }
     live.memory.current = None;
     let tip = live.preview_tip.take();
+    let mark = app.history.state();
     match live.memory.previous.take() {
         Some((scene, cards)) => {
             live.cards = cards;
@@ -1739,7 +1754,7 @@ pub fn discard_preview(app: &mut App) -> Result<serde_json::Value, String> {
     let text = tr!("Placement preview discarded");
     app.live.as_mut().unwrap().push_log(text);
     resolve_tip(app, tip, tr!("Discard"));
-    app.assistant_chat.push_system(text);
+    app.assistant_chat.push_system_step(text, step_since(app, mark));
     Ok(serde_json::json!({"discarded": true}))
 }
 

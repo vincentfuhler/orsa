@@ -14,7 +14,8 @@ const STRIPE_PX: f32 = 7.0;
 // Tönung der Vorschau (Fläche unter dem Zeiger im Wahlmodus), dezenter als die Markierung
 const PREVIEW_MIX: f32 = 0.45;
 // ORSA: Risiko-Overlay – Fläche getönt, darauf ein Punktraster im dunklen Ton (Abstand und Radius
-// in Pixeln); Stützen flächig. Puls: Aufhellen Richtung Weiß.
+// in Pixeln); Stützen flächig. Gedimmt (`risk_dim` < 1, offene Loch-Vorschau) Richtung
+// Modellfarbe – die gezeigte (pulsierende) Zone nie.
 const RISK_MIX: f32 = 0.7;
 const RISK_DOT_PX: f32 = 7.0;
 const RISK_DOT_R: f32 = 1.6;
@@ -53,7 +54,8 @@ struct Context {
     risk_red_color: vec3f,
     fade: vec2u,
     hole_wall: vec2u,
-    hole_color: vec3f
+    hole_color: vec3f,
+    risk_dim: f32
 }
 
 struct VertexOutput {
@@ -150,12 +152,15 @@ fn mark(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
 }
 
 // ORSA: Risiko-Overlay (Rot vor Gelb) und Puls einer gezeigten Zone (zwischen ihrer Farbe und
-// einer helleren Fassung derselben).
+// einer helleren Fassung derselben). Die gezeigte Zone steht immer in ihrer vollen Stufenfarbe,
+// auch wenn das übrige Overlay gedimmt ist (sonst würde aus gedimmtem Rot beim Aufhellen Weiß).
 fn risk(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
     var out = color;
     let red = in_ranges(index, ctx.risk_red);
     let colored = red || in_ranges(index, ctx.risk_yellow);
-    let tone = select(ctx.risk_yellow_color, ctx.risk_red_color, red);
+    let focused = in_ranges(index, ctx.pulse);
+    let full = select(ctx.risk_yellow_color, ctx.risk_red_color, red);
+    let tone = select(mix(ctx.model_color, full, ctx.risk_dim), full, focused);
     if colored {
         if ctx.risk_dots != 0u {
             out = mix(color, tone, RISK_MIX);
@@ -167,7 +172,7 @@ fn risk(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
             out = tone;
         }
     }
-    if ctx.pulse_level > 0.0 && in_ranges(index, ctx.pulse) {
+    if ctx.pulse_level > 0.0 && focused {
         // gefärbte Zone: flächig in ihrer Farbe (ohne Punktraster), sonst die Fläche selbst
         let base = select(out, tone, colored);
         let bright = min(base * PULSE_GAIN + vec3f(PULSE_LIFT), vec3f(1.0));

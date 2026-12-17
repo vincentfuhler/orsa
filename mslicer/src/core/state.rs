@@ -141,8 +141,11 @@ pub struct UiState {
     pub hole_focus: Option<crate::interface::holes::HoleFocus>,
     /// ORSA: Lochwände in der Loch-Farbe zeichnen (Reiter Ausrichten und Stützen)
     pub show_hole_walls: bool,
-    /// ORSA: Zeilen für den Chat-Verlauf aus Hintergrund-Aufgaben (z. B. „Löcher gebohrt: 2“)
-    pub chat_notes: Vec<String>,
+    /// ORSA: Welche Vorschau-Löcher von der Kamera aus zu sehen sind (verdeckte gestrichelt)
+    pub hole_visibility: crate::interface::holes::HoleVisibility,
+    /// ORSA: Zeilen für den Chat-Verlauf aus Hintergrund-Aufgaben (z. B. „Löcher gebohrt: 2“),
+    /// je mit dem Verlaufsschritt, zu dem sie gehören ([`crate::core::history::History::last_step`])
+    pub chat_notes: Vec<(String, Option<u64>)>,
 
     // slice preview
     pub preview_layer: usize,

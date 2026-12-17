@@ -11,7 +11,7 @@
 //! liest [`AssistantChat::entries`], [`AssistantChat::status`] und [`AssistantChat::auth`].
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -1053,6 +1053,10 @@ pub struct AssistantChat {
     /// Token des Projekts, mit dem zuletzt abgeglichen wurde (siehe [`process`]).
     synced_token: Option<u64>,
 
+    /// ORSA: Systemzeilen (Index in `entries`), die zu einem Verlaufsschritt gehören
+    /// ([`crate::core::history::History::last_step`]) – zurückgenommen wird die Zeile gekennzeichnet.
+    steps: HashMap<usize, u64>,
+
     /// Laufende Anmeldeprüfung (`claude auth status`); nie zwei gleichzeitig
     auth_rx: Option<Receiver<AuthCheck>>,
     /// Anmeldung wurde für die aktuelle CLI schon geprüft
@@ -1107,6 +1111,7 @@ impl AssistantChat {
             cancel_deadline: None,
             next_request: 0,
             synced_token: None,
+            steps: HashMap::new(),
             auth_rx: None,
             auth_checked: false,
             auth_checked_at: None,
@@ -1465,6 +1470,7 @@ impl AssistantChat {
     pub fn switch_session(&mut self, session_id: Option<String>) {
         self.stop_process();
         self.entries.clear();
+        self.steps.clear();
         self.session_id = session_id;
         self.status = ChatStatus::Idle;
         self.begin_turn();
@@ -1476,6 +1482,21 @@ impl AssistantChat {
         let time = chrono::Local::now().format("%H:%M");
         self.entries
             .push(ChatEntry::System(format!("{time} · {}", text.into())));
+    }
+
+    /// Systemereignis, das zu Verlaufsschritt `step` gehört („Löcher gebohrt: 1“, „Lage
+    /// übernommen“): nach ⌘Z wird die Zeile als zurückgenommen gekennzeichnet. Ohne Schritt wie
+    /// [`Self::push_system`].
+    pub fn push_system_step(&mut self, text: impl Into<String>, step: Option<u64>) {
+        self.push_system(text);
+        if let Some(step) = step {
+            self.steps.insert(self.entries.len() - 1, step);
+        }
+    }
+
+    /// Verlaufsschritt der Systemzeile `index` ([`Self::push_system_step`]).
+    pub fn step_of(&self, index: usize) -> Option<u64> {
+        self.steps.get(&index).copied()
     }
 
     /// Verweis auf eine Ergebnis-Karte des Assistenten (gleicher Verweis direkt hintereinander

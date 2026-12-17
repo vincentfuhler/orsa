@@ -928,6 +928,8 @@ fn history(app: &mut App, ui: &mut Ui) {
     let mut acts = Vec::new();
     let setup = app.assistant_chat.connection().needs_setup();
     // Leerzustand bzw. Verbinden-Karte, solange es nur Systemzeilen gibt (diese stehen darunter)
+    // U5: Systemzeilen, deren Verlaufsschritt zurückgenommen ist (⌘Z)
+    let undone = undone_lines(&app.assistant_chat, &app.history);
     let entries = app.assistant_chat.entries();
     if entries.iter().all(|e| matches!(e, ChatEntry::System(_))) {
         ScrollArea::vertical()
@@ -943,9 +945,9 @@ fn history(app: &mut App, ui: &mut Ui) {
                     empty_state(app, ui, &mut acts);
                 }
                 ui.add_space(12.0);
-                for e in app.assistant_chat.entries() {
+                for (i, e) in app.assistant_chat.entries().iter().enumerate() {
                     if let ChatEntry::System(text) = e {
-                        system_line(ui, text);
+                        system_line(ui, text, undone.contains(&i));
                     }
                 }
             });
@@ -957,6 +959,7 @@ fn history(app: &mut App, ui: &mut Ui) {
             &mut app.state.chat,
             can_restore,
             app.history.state(),
+            &undone,
             &mut acts,
         );
     }
@@ -1543,6 +1546,7 @@ fn transcript(
     st: &mut ChatUi,
     can_restore: bool,
     scene: u64,
+    undone: &std::collections::HashSet<usize>,
     acts: &mut Vec<Act>,
 ) {
     let entries = chat.entries();
@@ -1586,7 +1590,7 @@ fn transcript(
                         }
                     }
                     ChatEntry::TurnEnd { .. } => {}
-                    ChatEntry::System(text) => system_line(ui, text),
+                    ChatEntry::System(text) => system_line(ui, text, undone.contains(&i)),
                     ChatEntry::Error(err) => {
                         let retry = (Some(i) == last_error && !busy && !setup)
                             .then_some(last_user)
@@ -1678,11 +1682,29 @@ fn user_bubble(ui: &mut Ui, text: &str, shown: Option<&str>, via_button: bool, s
 }
 
 /// Systemereignis: kleine graue Zeile mittig.
-fn system_line(ui: &mut Ui, text: &str) {
+/// Indizes der Systemzeilen, deren Verlaufsschritt zurückgenommen ist (U5).
+fn undone_lines(chat: &AssistantChat, history: &crate::core::history::History) -> std::collections::HashSet<usize> {
+    (0..chat.entries().len()).filter(|&i| chat.step_of(i).is_some_and(|s| history.is_undone(s))).collect()
+}
+
+/// Systemzeile (klein, grau, mittig); `undone`: ihr Schritt ist zurückgenommen – durchgestrichen
+/// und mit „(rückgängig)“ dahinter (U5).
+fn system_line(ui: &mut Ui, text: &str, undone: bool) {
     let weak = ui.visuals().weak_text_color();
     let short = file_names(text);
     ui.vertical_centered(|ui| {
-        let resp = ui.add(Label::new(RichText::new(&*short).size(11.0).color(weak)).wrap());
+        let resp = if undone {
+            let font = FontId::proportional(11.0);
+            let faint = weak.gamma_multiply(0.6);
+            let mut job = egui::text::LayoutJob::default();
+            let strike = egui::TextFormat { font_id: font.clone(), color: faint, strikethrough: Stroke::new(1.0_f32, faint), ..Default::default() };
+            job.append(&short, 0.0, strike);
+            let note = egui::TextFormat { font_id: font, color: weak, italics: true, ..Default::default() };
+            job.append(&format!(" {}", tr!("(undone)")), 0.0, note);
+            ui.add(Label::new(job).wrap())
+        } else {
+            ui.add(Label::new(RichText::new(&*short).size(11.0).color(weak)).wrap())
+        };
         if short != text {
             resp.on_hover_text(text);
         }
@@ -2047,7 +2069,8 @@ fn is_emoji_modifier(c: char) -> bool {
 }
 
 /// Entfernt Zeichen, die die Schrift nicht darstellen kann (`has`), statt sie als □ zu zeigen;
-/// Emoji-Zusätze ebenso. Ein so entstandener doppelter Leerraum wird zu einem.
+/// Emoji-Zusätze ebenso. Pfeile u. Ä. mit Ersatz in der Schrift ([`glyphs::substitute`], z. B.
+/// „→“) werden ersetzt statt entfernt. Ein so entstandener doppelter Leerraum wird zu einem.
 fn drop_missing(text: &str, mut has: impl FnMut(char) -> bool) -> std::borrow::Cow<'_, str> {
     let mut keep = |c: char| c.is_whitespace() || (!is_emoji_modifier(c) && has(c));
     if text.chars().all(&mut keep) {
@@ -2056,6 +2079,13 @@ fn drop_missing(text: &str, mut has: impl FnMut(char) -> bool) -> std::borrow::C
     let mut out = String::with_capacity(text.len());
     let mut dropped = false;
     for c in text.chars() {
+        if !keep(c)
+            && let Some(sub) = crate::interface::glyphs::substitute(c).filter(|&s| keep(s))
+        {
+            dropped = false;
+            out.push(sub);
+            continue;
+        }
         if !keep(c) {
             dropped = true;
             continue;
@@ -2866,7 +2896,7 @@ fn send_button(ui: &mut Ui, busy: bool, can_send: bool) -> (bool, bool) {
     };
     painter.circle_filled(center, radius, fill);
     painter.text(center, Align2::CENTER_CENTER, ARROW_UP, font, Color32::WHITE);
-    let resp = resp.on_hover_text(tr!("Send (Enter) · New line ⇧Enter"));
+    let resp = resp.on_hover_text(crate::interface::glyphs::symbols(tr!("Send (Enter) · New line {shift}Enter")));
     let resp = match can_send {
         true => resp.on_hover_cursor(CursorIcon::PointingHand),
         false => resp,
@@ -3047,6 +3077,11 @@ mod tests {
         assert_eq!(drop_missing("🎉 Erledigt", ascii), "Erledigt");
         assert_eq!(drop_missing("1️⃣ Schritt", ascii), "1 Schritt");
         assert!(matches!(drop_missing("ganz normal – ü", ascii), std::borrow::Cow::Borrowed(_)));
+        // Pfeil mit Ersatz in der Schrift: ersetzt statt entfernt (ohne Ersatz-Glyphe: entfernt)
+        let arrow = crate::interface::glyphs::ARROW_RIGHT;
+        let with_icons = |c: char| ascii(c) || ('\u{E000}'..='\u{F8FF}').contains(&c);
+        assert_eq!(drop_missing("A → B", with_icons), format!("A {arrow} B"));
+        assert_eq!(drop_missing("A → B", ascii), "A B");
 
         // echte Schrift (egui-Standard): kein Zeichen ohne Glyphe bleibt übrig
         let ctx = Context::default();
@@ -3704,5 +3739,53 @@ mod tests {
         draw(&mut h, 1.0, vec![ax_click(targets[1])]);
         drop(draw);
         assert_eq!(answers(&acts), [("So lassen".to_owned(), Origin::Accessibility)]);
+    }
+
+    /// U5: Eine Systemzeile, deren Verlaufsschritt zurückgenommen ist, steht durchgestrichen mit
+    /// „(rückgängig)“ – nach ⇧⌘Z wieder normal. Zeilen ohne Schritt bleiben unberührt.
+    #[test]
+    fn undone_events_are_marked() {
+        use crate::core::history::{History, SliceConfigAction};
+        let mut project = crate::core::project::Project::default();
+        let mut history = History::default();
+        let mut chat = AssistantChat::new(None, None, None, None);
+        let drilled = format!("{} 1", tr!("Holes drilled:"));
+        history.track(SliceConfigAction::Supersample(Default::default()).into());
+        chat.push_system_step(drilled.clone(), history.last_step());
+        chat.push_system(tr!("Connected to Claude"));
+        history.track(SliceConfigAction::Supersample(Default::default()).into());
+        chat.push_system_step(drilled.clone(), history.last_step());
+        assert!(undone_lines(&chat, &history).is_empty());
+        assert!(history.undo_in(&mut project));
+        assert_eq!(undone_lines(&chat, &history), [2].into());
+        assert!(history.undo_in(&mut project));
+        assert_eq!(undone_lines(&chat, &history), [0, 2].into());
+        assert!(history.redo_in(&mut project));
+        assert_eq!(undone_lines(&chat, &history), [2].into());
+
+        // gezeichnet: Text und „(rückgängig)“ dahinter, nur an der zurückgenommenen Zeile
+        let ctx = Context::default();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                for (i, e) in chat.entries().iter().enumerate() {
+                    if let ChatEntry::System(text) = e {
+                        system_line(ui, text, undone_lines(&chat, &history).contains(&i));
+                    }
+                }
+            });
+        });
+        let mut texts = Vec::new();
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+        let marked: Vec<bool> = texts.iter().map(|t| t.ends_with(&format!("{drilled} {}", tr!("(undone)")))).collect();
+        assert_eq!(marked, [false, false, true], "{texts:?}");
+        chat.reset();
+        assert!(chat.step_of(0).is_none(), "neue Unterhaltung: keine alten Zuordnungen");
     }
 }

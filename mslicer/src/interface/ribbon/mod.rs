@@ -1445,7 +1445,7 @@ fn prompt_response(app: &App, ui: &Ui, resp: Response, prompt: &Prompt, model: O
     }
     if !copied_feedback(ui.ctx(), &resp) {
         match mode {
-            PromptMode::Chat => resp.on_hover_text(format!("{text}\n\n{}", tr!("Click sends it to Claude, ⌥-click puts it in the chat field."))),
+            PromptMode::Chat => resp.on_hover_text(format!("{text}\n\n{}", crate::interface::glyphs::symbols(tr!("Click sends it to Claude, {option}-click puts it in the chat field.")))),
             _ => resp.on_hover_text(text),
         };
     }

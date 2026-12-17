@@ -202,7 +202,7 @@ impl Task for DrillHoles {
             && !self.assistant
         {
             let n = r["holes"].as_u64().unwrap_or(0);
-            app.state.chat_notes.push(format!("{} {n}", tr!("Holes drilled:")));
+            app.state.chat_notes.push((format!("{} {n}", tr!("Holes drilled:")), app.history.last_step()));
         }
         if let Some(done) = self.done.take() {
             done(reply);

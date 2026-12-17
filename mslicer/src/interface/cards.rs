@@ -26,6 +26,7 @@ use crate::{
     },
     interface::{
         components::{being_edited, history_tracked_model},
+        glyphs,
         keybinds::Keybind,
         panels::{models::duplicate_selected, resin, slice_config, sliced},
         ribbon::{self, RibbonTab},
@@ -387,6 +388,7 @@ fn block(ui: &mut Ui, st: &Style, head: &str, tag: &str, tag_tone: Tone, add: im
 }
 
 fn block_filled(ui: &mut Ui, st: &Style, head: &str, tag: &str, tag_tone: Tone, active: bool, add: impl FnOnce(&mut Ui)) {
+    let (head, tag) = (&*glyphs::shown(head), &*glyphs::shown(tag));
     block_body(ui, st, active, |ui| {
         ui.horizontal(|ui| {
             ui.add(Label::new(RichText::new(head).size(12.0).strong().color(st.value)).wrap());
@@ -425,7 +427,7 @@ const DOT_RADIUS: f32 = 4.0;
 /// Gelb unterscheiden sich so nicht nur über die Schriftfarbe.
 fn row_signal(ui: &mut Ui, st: &Style, signal: Option<Signal>, a: &str, b: &str, tone: Tone) {
     if b.is_empty() && signal.is_none() {
-        ui.add(Label::new(RichText::new(a).size(12.0).color(tone.color(st))).wrap());
+        ui.add(Label::new(RichText::new(&*glyphs::shown(a)).size(12.0).color(tone.color(st))).wrap());
         return;
     }
     let indent = if signal.is_some() { DOT_WIDTH } else { 0.0 };
@@ -467,6 +469,8 @@ fn row_widths(total: f32, label: f32, value: f32) -> (f32, f32) {
 
 /// Gesetzte Bezeichnung und Wert einer Zeile (Wert rechtsbündig, höchstens [`VALUE_ROWS`] Zeilen).
 fn row_layout(ui: &Ui, a: &str, b: &str, a_color: Color32, b_color: Color32, total: f32) -> (Arc<Galley>, Arc<Galley>) {
+    // Texte der Engine bzw. des Assistenten: „→“ u. Ä. in einer Form, die die Schrift kann
+    let (a, b) = (&*glyphs::shown(a), &*glyphs::shown(b));
     let painter = ui.painter();
     let font = FontId::proportional(12.0);
     let natural = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x;
@@ -481,7 +485,7 @@ fn row_layout(ui: &Ui, a: &str, b: &str, a_color: Color32, b_color: Color32, tot
 }
 
 fn note(ui: &mut Ui, st: &Style, text: &str) {
-    ui.add(Label::new(RichText::new(text).size(11.5).color(st.weak)).wrap());
+    ui.add(Label::new(RichText::new(&*glyphs::shown(text)).size(11.5).color(st.weak)).wrap());
 }
 
 /// Blaue Aktion über die ganze Kartenbreite (wie „Weiter zu Drucken“ im Entwurf);
