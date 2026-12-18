@@ -34,6 +34,7 @@ use crate::{
         state::UiState,
     },
     interface::popup::{Popup, PopupIcon, armed_dialog_buttons},
+    system::arguments::{Arrival, arrival_line},
     task::{
         GenerateSupports, MeshAnalysis, PollResult, Task, TaskApp, TaskStatus, thread::TaskThread,
     },
@@ -42,6 +43,8 @@ use crate::{
 /// ORSA: Ab so vielen Objekten in einer Datei (3MF-Bauteile) wird gefragt, ob sie zu einem
 /// Modell zusammengeführt werden sollen.
 pub const MERGE_ASK_ABOVE: usize = 16;
+/// ORSA: Sammlung der Teile einer Datei ist ab mehr als so vielen Teilen zugeklappt.
+pub const COLLAPSE_ABOVE: usize = 4;
 
 /// ORSA: ein geladener Teil einer Datei (STL/OBJ: der einzige, 3MF: ein `<build><item>`):
 /// Netz um die eigene Mitte (unten) zentriert, `offset` = Lage relativ zur Mitte aller Teile –
@@ -71,6 +74,8 @@ pub struct MeshLoad {
     name: String,
     file: Option<PathBuf>,
     mode: LoadMode,
+    /// ORSA: von außen gekommen – Ergebnis als Zeile im Chat (siehe [`Arrival`])
+    announce: bool,
 }
 
 impl MeshLoad {
@@ -103,7 +108,14 @@ impl MeshLoad {
             name,
             file: Some(path),
             mode,
+            announce: false,
         }
+    }
+
+    /// ORSA: Ergebnis (geladen, ersetzt, Fehler) als Zeile im Chat melden.
+    pub fn announced(mut self, announce: bool) -> Self {
+        self.announce = announce;
+        self
     }
 
     pub fn complete(name: String, mesh: Mesh) -> Self {
@@ -116,6 +128,7 @@ impl MeshLoad {
             name,
             file: None,
             mode: LoadMode::New,
+            announce: false,
         }
     }
 }
@@ -186,26 +199,79 @@ fn part_name(file_name: &str, part: Option<&str>, index: usize, count: usize) ->
     }
 }
 
-/// ORSA: Teile als neue Modelle anlegen (je ein Verlaufsschritt „Modell geladen“) und
-/// auswählen (`add_to_selection`: zur bestehenden Auswahl). Liefert die Analyse-Aufgaben.
+/// ORSA: `name`, bei Gleichheit mit einem vorhandenen Namen durchnummeriert: „Outer.3mf (2)“.
+pub fn unique_name<'a>(name: &str, taken: impl IntoIterator<Item = &'a str> + Clone) -> String {
+    let free = |candidate: &str| !taken.clone().into_iter().any(|t| t == candidate);
+    if free(name) {
+        return name.to_owned();
+    }
+    (2..).map(|n| format!("{name} ({n})")).find(|c| free(c)).unwrap()
+}
+
+/// ORSA: Teile als Gruppe an einen freien Platz der Platte schieben (Anordnung bleibt).
+/// `false`: kein Platz frei – sie bleiben in der Mitte.
+fn place_parts(parts: &mut [LoadedPart], models: &[Model], platform: &Vector3<common::units::Milimeters>) -> bool {
+    use crate::core::project::placement::{Rect2, free_spot};
+    use nalgebra::Vector2;
+    let xy = |v: Vector3<f32>| Vector2::new(v.x, v.y);
+    let footprint = (parts.iter())
+        .map(|p| {
+            let b = Bounds3D::from_verts(p.mesh.vertices());
+            Rect2::new(xy(b.min + p.offset), xy(b.max + p.offset))
+        })
+        .reduce(|a, b| a.union(&b));
+    let Some(footprint) = footprint else { return true };
+    let occupied: Vec<Rect2> = models.iter().map(|m| Rect2::new(xy(m.bounds.min), xy(m.bounds.max))).collect();
+    let half = Vector2::new(platform.x.raw(), platform.y.raw()) / 2.0;
+    match free_spot(half, footprint.size(), &occupied) {
+        Some(center) => {
+            let shift = center - footprint.center();
+            parts.iter_mut().for_each(|p| p.offset += Vector3::new(shift.x, shift.y, 0.0));
+            true
+        }
+        None => false,
+    }
+}
+
+/// ORSA: Teile als neue Modelle anlegen (je ein Verlaufsschritt „Modell geladen“), an einen
+/// freien Platz neben vorhandenen Modellen, mit eindeutigen Namen; mehrere Teile einer Datei
+/// als Sammlung (ab 5 Teilen zugeklappt). Die Kamera rahmt die neuen Modelle ein. Auswahl:
+/// die neuen Modelle (`add_to_selection`: zur bestehenden Auswahl, dann ohne Sammlung).
+/// Liefert die Analyse-Aufgaben.
 pub fn add_parts(
     (project, history, state): (&mut Project, &mut History, &mut UiState),
     file: Option<PathBuf>,
     file_name: &str,
-    parts: Vec<LoadedPart>,
+    mut parts: Vec<LoadedPart>,
     add_to_selection: bool,
 ) -> Vec<Box<dyn Task>> {
     let count = parts.len();
     let platform = project.slice_config.platform_size;
     let mut tasks: Vec<Box<dyn Task>> = Vec::new();
+    if !place_parts(&mut parts, &project.models, &platform) {
+        let note = tr!("No free space on the build plate – “{name}” was placed in the middle.").replace("{name}", file_name);
+        state.chat_notes.push((note, None));
+    }
     if !add_to_selection {
         state.selected.clear();
     }
+    let collection = (count > 1 && !add_to_selection).then(|| {
+        let stem = file_name.rsplit_once('.').map_or(file_name, |(stem, _)| stem);
+        let mut collection = crate::core::project::Collection::new(stem.to_owned());
+        collection.collapsed = count > COLLAPSE_ABOVE;
+        history.track(Action::CollectionAdded { id: collection.id });
+        let id = collection.id;
+        project.collections.push(collection);
+        id
+    });
+    let mut added = Vec::new();
     for (i, part) in parts.into_iter().enumerate() {
         let name = part_name(file_name, part.name.as_deref(), i, count);
+        let name = unique_name(&name, project.models.iter().map(|m| m.name.as_str()));
         let mut model = Model::from_mesh(part.mesh)
             .with_name(name)
             .width_file(file.clone())
+            .with_collection(collection)
             .with_random_color();
         model.set_position(&platform, part.offset);
         info!("Loaded model `{}` with {} faces", model.name, model.mesh.face_count());
@@ -213,8 +279,10 @@ pub fn add_parts(
         history.track(Action::ModelAdded { id: model.id });
         // neu importierte Modelle gleich auswählen
         state.selected.model_clicked(model.id, add_to_selection || i > 0);
+        added.push(model.id);
         project.models.push(model);
     }
+    state.fit_focus = added;
     state.pending_view_all = true;
     tasks
 }
@@ -284,7 +352,7 @@ pub fn replace_parts(
 
 /// ORSA: Viele Objekte in einer Datei – zusammenführen oder einzeln laden? (modal, Knöpfe erst
 /// nach kurzer Zeit scharf, für Bedienungshilfen benannt)
-fn ask_merge(popup: &mut crate::interface::popup::PopupManager, file: Option<PathBuf>, file_name: String, parts: Vec<LoadedPart>) {
+fn ask_merge(popup: &mut crate::interface::popup::PopupManager, file: Option<PathBuf>, file_name: String, parts: Vec<LoadedPart>, announce: bool) {
     let count = parts.len();
     let mut parts = Some(parts);
     let title = tr!("Many objects in one file");
@@ -314,6 +382,11 @@ fn ask_merge(popup: &mut crate::interface::popup::PopupManager, file: Option<Pat
             _ => return false,
         };
         if let Some(parts) = parts.take() {
+            if announce && choice != 0
+                && let Some(path) = &file
+            {
+                app.state.chat_notes.push((arrival_line(path, &file_name, Arrival::Opened), None));
+            }
             let sink = (&mut *app.project, &mut *app.history, &mut *app.state);
             let tasks = match choice {
                 1 => add_parts(sink, file.clone(), &file_name, parts, false),
@@ -337,12 +410,20 @@ impl Task for MeshLoad {
             watch.poll_hint(app.popup);
         }
         let failure = tr!("Failed to Load Model");
+        let announce = |state: &mut UiState, file: &Option<PathBuf>, name: &str, arrival: Arrival| {
+            if let Some(path) = file {
+                state.chat_notes.push((arrival_line(path, name, arrival), None));
+            }
+        };
         (self.handle.poll(app, failure)).into_poll_result(|parts| {
             let parts = match parts {
                 Ok(parts) => parts,
                 Err(body) => {
                     warn!("Cannot load `{}`: {body}", self.name);
                     app.popup.open(Popup::simple(failure, PopupIcon::Error, body));
+                    if self.announce {
+                        announce(app.state, &self.file, &self.name, Arrival::Failed);
+                    }
                     return PollResult::complete();
                 }
             };
@@ -352,11 +433,19 @@ impl Task for MeshLoad {
             }
             let name = mem::take(&mut self.name);
             let file = self.file.take();
+            let replacing = match &self.mode {
+                LoadMode::Replace(ids) => ids.iter().any(|id| app.project.models.iter().any(|m| m.id == *id)),
+                LoadMode::New => false,
+            };
+            let arrival = if replacing { Arrival::Replaced } else { Arrival::Opened };
+            if self.announce && !(matches!(self.mode, LoadMode::New) && parts.len() > MERGE_ASK_ABOVE) {
+                announce(app.state, &file, &name, arrival);
+            }
             let sink = (&mut *app.project, &mut *app.history, &mut *app.state);
             let tasks = match &self.mode {
                 LoadMode::Replace(ids) => replace_parts(sink, ids, file, &name, parts),
                 LoadMode::New if parts.len() > MERGE_ASK_ABOVE => {
-                    ask_merge(app.popup, file, name, parts);
+                    ask_merge(app.popup, file, name, parts, self.announce);
                     Vec::new()
                 }
                 LoadMode::New => add_parts(sink, file, &name, parts, false),
@@ -563,5 +652,41 @@ mod tests {
         assert_eq!(history.history.len(), steps + 1);
         assert!(history.undo_in(&mut project));
         assert_eq!(project.models[0].mesh.face_count(), 4);
+    }
+
+    #[test]
+    fn duplicate_names_are_numbered() {
+        let taken = ["Outer.3mf", "Outer.3mf (2)", "x.3mf"];
+        assert_eq!(unique_name("Outer.3mf", taken.iter().copied()), "Outer.3mf (3)");
+        assert_eq!(unique_name("x.3mf", taken.iter().copied()), "x.3mf (2)");
+        assert_eq!(unique_name("neu.3mf", taken.iter().copied()), "neu.3mf");
+    }
+
+    /// Neu geöffnete Modelle landen neben vorhandenen, mehrere Teile als zugeklappte Sammlung
+    /// mit eindeutigen Namen; die Kamera rahmt nur die neuen ein.
+    #[test]
+    fn new_parts_go_to_free_space_as_group() {
+        use crate::core::{history::History, state::UiState};
+        let mut project = Project::default();
+        let (mut history, mut state) = (History::default(), UiState::default());
+        let sink = |p: &mut Project, h: &mut History, s: &mut UiState, parts| {
+            add_parts((p, h, s), Some("/tmp/a.3mf".into()), "a.3mf", parts, false);
+        };
+        sink(&mut project, &mut history, &mut state, center_parts(vec![named(None, [0.0, 0.0, 0.0], 30.0)]));
+        let first = project.models[0].bounds.clone();
+        let parts = (0..6).map(|i| named(Some("Teil"), [i as f32 * 12.0, 0.0, 0.0], 10.0)).collect();
+        sink(&mut project, &mut history, &mut state, center_parts(parts));
+        assert_eq!(project.models.len(), 7);
+        let overlaps = |a: &Bounds3D, b: &Bounds3D| a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y;
+        for m in &project.models[1..] {
+            assert!(!overlaps(&m.bounds, &first), "{} liegt im ersten Modell", m.name);
+        }
+        assert_eq!(project.models[1].name, "Teil");
+        assert_eq!(project.models[2].name, "Teil (2)");
+        assert_eq!(project.collections.len(), 1);
+        assert!(project.collections[0].collapsed, "6 Teile: zugeklappt");
+        assert!(project.models[1..].iter().all(|m| m.collection == Some(project.collections[0].id)));
+        assert_eq!(state.fit_focus.len(), 6);
+        assert!(state.chat_notes.is_empty(), "Platz war frei");
     }
 }

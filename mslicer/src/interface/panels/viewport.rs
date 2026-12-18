@@ -54,6 +54,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let refit = match app.state.auto_fit {
         Some(fit) if user_recent || fit.at.elapsed() > AUTO_FIT_WINDOW => {
             app.state.auto_fit = None;
+            // ORSA: Einrahmen der eben geöffneten Modelle ist vorbei
+            app.state.fit_focus.clear();
             false
         }
         Some(fit) => fit.rect != rect || fit.bounds != basis,
@@ -61,6 +63,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     };
     if app.state.pending_view_all && user_recent && !app.state.view_all_manual {
         app.state.pending_view_all = false;
+        app.state.fit_focus.clear();
     }
     if app.state.pending_view_all || refit {
         let before = app.camera.clone();

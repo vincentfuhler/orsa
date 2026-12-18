@@ -637,7 +637,9 @@ pub(crate) fn assistant_supports(app: &App) -> Option<usize> {
 /// `bottom`: frei zu lassender Abstand unten (Rand, ggf. Assistent-Bereich samt Lücke).
 fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Style, bottom: f32) {
     let pos = viewport.min + vec2(MARGIN, MARGIN);
-    let max_h = viewport.height() - MARGIN - bottom - CARD_HEAD;
+    // ORSA: höchstens etwa die halbe Ansicht hoch, darüber scrollt die Liste (viele Teile
+    // würden sonst die Szene verdecken)
+    let max_h = (viewport.height() - MARGIN - bottom - CARD_HEAD).min((viewport.height() * 0.5).max(220.0));
     let st = *st;
     card(ctx, "mslicer_ai_objects", pos, LEFT_WIDTH, max_h, &st, tr!("Objects"), |ui| {
         ui.add_space(6.0);
@@ -659,7 +661,8 @@ fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &St
             let coll = &app.project.collections[c];
             let (cid, collapsed) = (coll.id, coll.collapsed);
             let members: Vec<usize> = (0..app.project.models.len()).filter(|&i| app.project.models[i].collection == Some(cid)).collect();
-            collection_row(app, ui, &st, c, members.len());
+            let ids: Vec<ModelId> = members.iter().map(|&i| app.project.models[i].id).collect();
+            collection_row(app, ui, &st, c, &ids);
             if !collapsed {
                 for i in members {
                     model_entry(app, ui, &st, i, 26.0, focus, tab, &mut delete);
@@ -690,20 +693,40 @@ fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &St
     });
 }
 
-fn collection_row(app: &mut App, ui: &mut Ui, st: &Style, c: usize, count: usize) {
+/// Kopfzeile einer Sammlung: Pfeil klappt auf/zu, Klick auf den Namen wählt alle Teile
+/// (⇧: zur Auswahl dazu).
+fn collection_row(app: &mut App, ui: &mut Ui, st: &Style, c: usize, members: &[ModelId]) {
+    let count = members.len();
+    let all_selected = count > 0 && members.iter().all(|id| app.state.selected.contains_model(*id));
     let coll = &mut app.project.collections[c];
     let (rect, resp) = ui.allocate_exact_size(vec2(LEFT_WIDTH, 26.0), Sense::click());
-    if resp.hovered() {
+    let caret = Rect::from_min_max(rect.min, pos2(rect.left() + 28.0, rect.bottom()));
+    let caret_resp = ui.interact(caret, resp.id.with("caret"), Sense::click());
+    let label = format!("{} ({count})", coll.name);
+    let toggle_name = if coll.collapsed { tr!("Expand group") } else { tr!("Collapse group") };
+    caret_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{toggle_name}: {label}")));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    if all_selected {
+        ui.painter().rect_filled(rect, 0.0, st.head_bg);
+        ui.painter().vline(rect.left() + 1.0, rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
+    } else if resp.hovered() || caret_resp.hovered() {
         ui.painter().rect_filled(rect, 0.0, st.head_bg.gamma_multiply(0.6));
     }
     let arrow = if coll.collapsed { egui_phosphor::regular::CARET_RIGHT } else { egui_phosphor::regular::CARET_DOWN };
     let p = ui.painter();
     p.text(rect.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, format!("{arrow} {}", coll.name), egui::FontId::proportional(12.5), st.value);
     p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, crate::i18n::thousands(count), egui::FontId::proportional(12.0), st.weak);
-    if resp.clicked() {
+    if caret_resp.on_hover_text(toggle_name).clicked() {
         coll.collapsed ^= true;
+    } else if resp.clicked() {
+        let shift = ui.input(|x| x.modifiers.shift);
+        if !shift {
+            app.state.selected.clear();
+        }
+        members.iter().for_each(|id| app.state.selected.select_model(*id));
     }
-    let id = coll.id;
+    let resp = resp.on_hover_text(tr!("Click selects all parts · arrow expands or collapses"));
+    let id = app.project.collections[c].id;
     resp.context_menu(|ui| {
         ui.set_min_width(220.0);
         crate::interface::panels::models::collection_properties(app, ui, id);
@@ -775,9 +798,15 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         let galley = ui.painter().layout_no_wrap(short.clone(), font, color);
         let y = name_rect.center().y - galley.size().y / 2.0;
         ui.painter().with_clip_rect(name_rect).galley(pos2(name_rect.left(), y), galley, color);
+        // ORSA: voller Name (falls gekürzt) und Quelldatei im Tooltip
+        let mut tip = Vec::new();
         if short != name {
-            tooltip = Some(name);
+            tip.push(name);
         }
+        if let Some(file) = &model.file {
+            tip.push(file.display().to_string());
+        }
+        tooltip = (!tip.is_empty()).then(|| tip.join("\n"));
     } else {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name_rect.shrink2(vec2(0.0, 3.0))));
         let text_edit = TextEdit::singleline(&mut model.name).desired_width(name_rect.width()).show(&mut child);

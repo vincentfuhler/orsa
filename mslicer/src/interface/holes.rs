@@ -549,8 +549,17 @@ pub enum CursorState {
 
 impl HoleToolState {
     /// Fertige Prüfungen ablegen (ersetzt die alten des Modells).
+    /// Eine Prüfung zu einem älteren Stand, die erst nach einer neueren fertig wird, ersetzt diese
+    /// nicht (sonst würde die neuere gleich wieder gebaut – Klicks in der Zwischenzeit setzen nichts).
     pub fn store_probes(&mut self, model: ModelId, key: ProbeKey, probes: Probes) {
-        self.building.retain(|(m, k)| !(*m == model && *k == key));
+        let pos = self.building.iter().position(|(m, k)| *m == model && *k == key);
+        let newer = pos.is_some_and(|p| self.building[p + 1..].iter().any(|(m, _)| *m == model));
+        if let Some(p) = pos {
+            self.building.remove(p);
+        }
+        if newer {
+            return;
+        }
         self.probes.retain(|(m, _, _)| *m != model);
         self.probes.push((model, key, std::sync::Arc::new(probes)));
     }
@@ -616,15 +625,33 @@ pub struct HoleDrag {
     pub moved: bool,
 }
 
-/// Erster Klick auf eine Sichtfläche (Weltlage).
+/// Erster Klick auf eine Sichtfläche (Weltlage und Bildschirmpunkt).
 #[derive(Clone, Copy, Debug)]
 pub struct HoleConfirm {
     pub model: ModelId,
     pub at: Vector3<f32>,
+    pub screen: Pos2,
 }
 
-/// So nah (mm) muss der zweite Klick auf einer Sichtfläche am ersten liegen.
+/// So nah (mm) muss der zweite Klick auf einer Sichtfläche am ersten liegen …
 pub const CONFIRM_RADIUS_MM: f32 = 5.0;
+/// … oder so nah (px) auf dem Bildschirm (bei kleiner Ansicht sind 5 mm nur wenige Pixel; eine
+/// leichte Handbewegung zwischen den Klicks hob die Bestätigung sonst auf).
+pub const CONFIRM_PX: f32 = 24.0;
+
+impl HoleConfirm {
+    /// Gilt die Bestätigung noch für den Zeiger bei `pos` mit Treffer `hit`? Ohne Zeit-Grenze:
+    /// nur der Abstand zählt (Weltlage oder Bildschirm); ohne Zeigerposition (über einer Karte)
+    /// bleibt sie.
+    pub fn holds(&self, hit: Option<&SurfaceHit>, pos: Option<Pos2>) -> bool {
+        let Some(pos) = pos else { return true };
+        let near_screen = pos.distance(self.screen) <= CONFIRM_PX;
+        match hit {
+            Some(h) if h.model == self.model => near_screen || (h.world - self.at).norm() <= CONFIRM_RADIUS_MM,
+            _ => near_screen,
+        }
+    }
+}
 
 /// Zielradius (px) um die Öffnung eines Lochs für Klick und Zug, mindestens.
 const PICK_PX: f32 = 8.0;
@@ -801,7 +828,8 @@ pub fn viewport_hover(app: &mut App, response: &egui::Response, rect: Rect) {
     if app.state.hole_tool.drag.is_some() {
         return;
     }
-    let hit = response.hover_pos().and_then(|p| hit_at(app, rect, p));
+    let pos = response.hover_pos();
+    let hit = pos.and_then(|p| hit_at(app, rect, p));
     app.state.hole_tool.cursor = hit.map(|hit| {
         let state = match spot(app, &hit, app.state.hole_diameter.get(), 0) {
             None => CursorState::Preparing,
@@ -811,10 +839,11 @@ pub fn viewport_hover(app: &mut App, response: &egui::Response, rect: Rect) {
         };
         Cursor { hit, state }
     });
-    // Bestätigung gilt nur, solange der Zeiger in der Nähe bleibt
+    // Bestätigung gilt, solange der Zeiger in der Nähe bleibt (ohne Zeit-Grenze)
     if let Some(c) = app.state.hole_tool.confirm
-        && app.state.hole_tool.cursor.as_ref().is_none_or(|h| h.hit.model != c.model || (h.hit.world - c.at).norm() > CONFIRM_RADIUS_MM)
+        && !c.holds(hit.as_ref(), pos)
     {
+        tracing::debug!("Bestätigung für Loch auf Sichtfläche aufgehoben (Zeiger weg)");
         app.state.hole_tool.confirm = None;
     }
 }
@@ -854,16 +883,20 @@ fn place(app: &mut App, rect: Rect, pos: Pos2) {
     let id = manual::next_free_id(&app.project.models[i]);
     // A: die Engine prüft die Stelle; solange sie vorbereitet wird, setzt ein Klick nichts
     let hole = match spot(app, &hit, diameter, id) {
-        None => return,
+        None => {
+            tracing::info!("Loch setzen: Prüfung wird noch vorbereitet");
+            return;
+        }
         Some(manual::Spot::No(e)) => {
             tracing::info!("Kein Loch an der Stelle: {}", e.text());
             return;
         }
         Some(manual::Spot::Fits(h)) => h,
         Some(manual::Spot::Visible(h)) => {
-            let confirmed = app.state.hole_tool.confirm.is_some_and(|c| c.model == hit.model && (c.at - hit.world).norm() <= CONFIRM_RADIUS_MM);
+            let confirmed = app.state.hole_tool.confirm.is_some_and(|c| c.holds(Some(&hit), Some(pos)));
             if !confirmed {
-                app.state.hole_tool.confirm = Some(HoleConfirm { model: hit.model, at: hit.world });
+                tracing::info!("Loch auf Sichtfläche: auf Bestätigung warten");
+                app.state.hole_tool.confirm = Some(HoleConfirm { model: hit.model, at: hit.world, screen: pos });
                 return;
             }
             tracing::info!("Loch auf Sichtfläche bestätigt");
@@ -1667,6 +1700,24 @@ mod tests {
         assert_eq!(short, format!("1 · Ø 3 · {}", side_text(-Vector3::z())));
         assert!(!short.contains(purpose_text(HolePurpose::Drain)));
         assert!(hole_line(&model, &h, 0).contains(purpose_text(HolePurpose::Drain)), "Tooltip mit Zweck");
+    }
+
+    /// Bestätigung auf einer Sichtfläche: gilt ohne Zeit-Grenze, solange der Zeiger nahe bleibt –
+    /// in Weltlage (5 mm) oder auf dem Bildschirm (24 px, bei kleiner Ansicht sind 5 mm nur wenige
+    /// Pixel); ohne Zeigerposition (über einer Karte) bleibt sie, anderes Modell oder weit weg hebt
+    /// sie auf.
+    #[test]
+    fn confirm_holds_near_pointer() {
+        let model = ModelId::from_raw(1);
+        let c = HoleConfirm { model, at: Vector3::new(0.0, 0.0, 0.0), screen: pos2(100.0, 100.0) };
+        let hit = |x: f32, m: ModelId| SurfaceHit { model: m, world: Vector3::new(x, 0.0, 0.0), normal: Vector3::z(), face: 0, distance: 10.0 };
+        assert!(c.holds(Some(&hit(4.0, model)), Some(pos2(160.0, 100.0))), "in 5 mm");
+        assert!(c.holds(Some(&hit(30.0, model)), Some(pos2(115.0, 110.0))), "in 24 px (kleine Ansicht)");
+        assert!(!c.holds(Some(&hit(30.0, model)), Some(pos2(160.0, 100.0))), "weit weg");
+        assert!(!c.holds(Some(&hit(1.0, ModelId::from_raw(2))), Some(pos2(160.0, 100.0))), "anderes Modell");
+        assert!(c.holds(None, Some(pos2(110.0, 100.0))), "kurz neben dem Modell");
+        assert!(!c.holds(None, Some(pos2(200.0, 100.0))));
+        assert!(c.holds(None, None), "Zeiger über einer Karte");
     }
 
     /// B: ⌘⌫/Entf gehören den Löchern im Modus „Loch setzen“, mit gewähltem Loch oder offener

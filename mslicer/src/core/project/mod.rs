@@ -16,6 +16,7 @@ use supportgen::{Preset, SupportParams};
 
 pub mod holes;
 pub mod model;
+pub mod placement;
 pub mod replace;
 pub mod risk_overlay;
 pub mod storage;

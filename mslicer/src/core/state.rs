@@ -125,6 +125,9 @@ pub struct UiState {
     /// mslicer-ai: im nächsten Frame „Alles anzeigen“ (nach Import, Projekt laden oder neuer
     /// Live-Szene mit anderem Modell); erst dann ist die Seitenverhältnis-Angabe aktuell.
     pub pending_view_all: bool,
+    /// ORSA: „Alles anzeigen“ rahmt nur diese Modelle ein (eben geöffnete), solange sie da sind;
+    /// leer = alle sichtbaren
+    pub fit_focus: Vec<crate::core::project::model::ModelId>,
     /// mslicer-ai: das anstehende „Alles anzeigen“ kam vom Nutzer (Knopf) und gilt auch dann,
     /// wenn er die Kamera gerade bewegt hat.
     pub view_all_manual: bool,

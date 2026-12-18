@@ -34,8 +34,33 @@ pub fn loaded_from<'a>(
 }
 
 /// `.`/`..` auflösen und `/private/var` bzw. `/private/tmp` (macOS) wie `/var`, `/tmp`
-/// behandeln – dieselbe Datei kommt je nach Absender mit oder ohne `/private`.
+/// behandeln – dieselbe Datei kommt je nach Absender mit oder ohne `/private`. Fusions Export
+/// (`…/T/Neutron/Teil (2).3mf`) bekommt bei jedem Senden eine neue Nummer: die zählt nicht.
 fn normalize(path: &Path) -> PathBuf {
+    let path = lexical(path);
+    if crate::system::open_files::is_fusion_export(&path)
+        && let (Some(stem), Some(ext)) = (path.file_stem(), path.extension())
+    {
+        let stem = stem.to_string_lossy();
+        let base = strip_copy_number(&stem);
+        return path.with_file_name(format!("{base}.{}", ext.to_string_lossy()));
+    }
+    path
+}
+
+/// „Teil (12)“ → „Teil“
+fn strip_copy_number(stem: &str) -> &str {
+    if let Some(open) = stem.rfind(" (")
+        && let Some(num) = stem[open + 2..].strip_suffix(')')
+        && !num.is_empty()
+        && num.chars().all(|c| c.is_ascii_digit())
+    {
+        return &stem[..open];
+    }
+    stem
+}
+
+fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
@@ -178,6 +203,14 @@ mod tests {
         assert_eq!(loaded_from(models, Path::new("/var/folders/x/T/./teil.3mf")), vec![a]);
         assert_eq!(loaded_from(models, Path::new("/Users/v/sub/../teil.3mf")), vec![b]);
         assert!(loaded_from(models, Path::new("/Users/v/anderes.3mf")).is_empty());
+
+        // Fusion nummeriert erneute Exporte durch: gleiche Quelle
+        let fusion = PathBuf::from("/private/var/folders/1g/x/T/Neutron/Halter.3mf");
+        let models = [(a, Some(fusion.as_path()))];
+        assert_eq!(loaded_from(models, Path::new("/var/folders/1g/x/T/Neutron/Halter (3).3mf")), vec![a]);
+        assert!(loaded_from(models, Path::new("/var/folders/1g/x/T/Neutron/Halter v2.3mf")).is_empty());
+        assert_eq!(strip_copy_number("Teil (12)"), "Teil");
+        assert_eq!(strip_copy_number("Teil (v2)"), "Teil (v2)");
     }
 
     #[test]

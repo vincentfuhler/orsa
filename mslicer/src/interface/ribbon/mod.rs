@@ -1272,6 +1272,7 @@ fn export_note(holes: usize) -> String {
 /// Kamera so setzen, dass alle sichtbaren Modelle zu sehen sind.
 /// Ausgeführt wird es von der 3D-Ansicht ([`fit_view`]), sobald deren Größe bekannt ist.
 pub(crate) fn view_all(app: &mut App) {
+    app.state.fit_focus.clear();
     app.state.pending_view_all = true;
     app.state.view_all_manual = true;
 }
@@ -1280,7 +1281,11 @@ pub(crate) fn view_all(app: &mut App) {
 /// Vorschau-Lage (nicht in der Lage des Originals).
 pub(crate) fn fit_bounds(app: &App) -> Bounds3D {
     let mut bounds = Bounds3D::empty();
-    for model in app.project.models.iter().filter(|x| !x.hidden) {
+    // ORSA: eben geöffnete Modelle allein einrahmen (falls noch da)
+    let focus = &app.state.fit_focus;
+    let focused = app.project.models.iter().any(|m| focus.contains(&m.id));
+    let shown = |m: &&crate::core::project::model::Model| !m.hidden && (!focused || focus.contains(&m.id));
+    for model in app.project.models.iter().filter(shown) {
         match crate::system::live::preview_of(app, model.id) {
             Some(preview) => bounds.extend(&preview.bounds),
             None => bounds.extend(&model.bounds),
