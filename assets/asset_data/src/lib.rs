@@ -12,6 +12,9 @@ pub struct PrinterPreset {
     pub resolution: [u32; 2],
     pub volume: [f32; 3],
     pub validated: bool,
+    /// ORSA: Ausgabeformat (`goo`, `ctb`, `ctb-legacy`, `nanodlp`); `None` = unbekannt, dann gilt
+    /// der bisherige Standard (.goo).
+    pub format: Option<&'static str>,
 }
 
 pub struct Mesh {

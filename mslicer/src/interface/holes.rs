@@ -24,7 +24,10 @@ use crate::{
         App,
         project::{
             Project,
-            holes::{HoleBusy, PreviewJob, ZoneFilter},
+            holes::{
+                HoleBusy, PreviewJob, ZoneFilter,
+                manual::{self, HoleSel, ProbeKey, Probes, SurfaceHit},
+            },
             model::{Model, ModelId},
         },
         config::render::Projection,
@@ -98,6 +101,24 @@ pub fn hole_line(model: &Model, h: &Hole, index: usize) -> String {
     format!("{} · {} · Ø {} mm · {side}", index + 1, purpose_text(h.purpose), diameter_text(w.diameter_mm))
 }
 
+/// Kurze Zeile eines Lochs für die Objekte-Karte (E, einzeilig): „1 · Ø 3 · vorne“.
+pub fn hole_short(model: &Model, h: &Hole, index: usize) -> String {
+    let w = world(model, h);
+    let side = side_text(-Vector3::from(w.dir));
+    format!("{} · Ø {} · {side}", index + 1, diameter_text(w.diameter_mm))
+}
+
+/// Zeile ohne Seite (H: das Etikett „Sichtfläche“ steht an ihrer Stelle): „1 · Ablauf · Ø 3 mm“.
+pub fn hole_line_no_side(model: &Model, h: &Hole, index: usize) -> String {
+    let w = world(model, h);
+    format!("{} · {} · Ø {} mm", index + 1, purpose_text(h.purpose), diameter_text(w.diameter_mm))
+}
+
+/// Kurze Zeile ohne Seite: „1 · Ø 3“.
+pub fn hole_short_no_side(model: &Model, h: &Hole, index: usize) -> String {
+    format!("{} · Ø {}", index + 1, diameter_text(world(model, h).diameter_mm))
+}
+
 /// Art einer Mulde in der Oberflächensprache.
 pub fn pocket_name(kind: PocketKind) -> &'static str {
     match kind {
@@ -150,6 +171,25 @@ pub fn effect_parts(e: &ZoneEffect) -> [(String, Level); 2] {
     }
 }
 
+/// Wirkt das Loch gar nicht auf die Mulde (C)? Danach dieselbe Art mit (fast, ≤ 5 %) demselben
+/// Wert – und nicht, weil alle Löcher darin zu dünn sind (das ist „Loch zu klein?“, die Engine
+/// setzt dann den Wert von vorher). Dann liegt das Loch nicht in der Zone: kein „Ø vergrößern“,
+/// in der Vorschau „Keine Änderung … erwartet“.
+pub fn outside_zone(e: &ZoneEffect) -> bool {
+    let thin = !e.holes.is_empty() && e.diameter_mm < holes::MIN_DRAIN_DIAMETER_MM;
+    matches!(e.after, Some((k, w)) if k == e.kind && (w - e.before).abs() <= 0.05 * e.before.abs()) && !thin
+}
+
+/// „Loch liegt nicht in der Saugnapf-Zone“ (C).
+pub fn outside_text(e: &ZoneEffect) -> String {
+    let name = pocket_name(e.kind);
+    let name = match crate::i18n::language() {
+        crate::i18n::Language::English => name.to_lowercase(),
+        crate::i18n::Language::German => name.to_owned(),
+    };
+    tr!("Hole is not in the {zone} zone").replace("{zone}", &name)
+}
+
 /// Rückmeldung zu einer behobenen Mulde: „Harzfalle behoben – 1 Loch Ø 3 mm“.
 pub fn fixed_text(e: &ZoneEffect) -> String {
     let name = pocket_name(e.kind);
@@ -181,9 +221,157 @@ pub fn suggest(app: &mut App, index: usize, filter: Option<ZoneFilter>) {
     if model.holes.busy.is_some() {
         return;
     }
-    tracing::info!("Löcher vorschlagen für „{}“ ({filter:?})", model.name);
-    let task = HolePreviewTask::new_preview(model, PreviewJob::Suggest(filter));
+    let diameter = app.state.hole_diameter.get();
+    tracing::info!("Löcher vorschlagen für „{}“ ({filter:?}, Ø {diameter} mm)", model.name);
+    let task = HolePreviewTask::new_preview(model, PreviewJob::Suggest(filter, diameter));
     app.tasks.add(task);
+}
+
+/// Ø-Feld im Menüband (L1, L3): gewünschter Ø neuer Löcher (Weltlage, mm), Standard 3 mm,
+/// begrenzt auf 1,5–8 mm ([`crate::core::project::holes::RIBBON_DIAMETER`]). Mit ausgewähltem
+/// Loch zeigt und ändert das Feld dessen Ø ([`Self::bind`]). Ein geänderter Ø wirkt, sobald
+/// nichts mehr rechnet ([`apply_diameter`]): auf das ausgewählte Loch, sonst auf eine offene
+/// Vorschau.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoleDiameter {
+    /// Ø neuer Löcher (Vorschläge, „Loch setzen“)
+    value: f32,
+    /// Ø im Feld (der des ausgewählten Lochs bzw. `value`)
+    shown: f32,
+    /// Loch, an das das Feld gebunden ist
+    bound: Option<HoleSel>,
+    /// geändert, noch nicht angewandt
+    resize: bool,
+}
+
+impl Default for HoleDiameter {
+    fn default() -> Self {
+        Self { value: holes::DEFAULT_DIAMETER_MM, shown: holes::DEFAULT_DIAMETER_MM, bound: None, resize: false }
+    }
+}
+
+impl HoleDiameter {
+    /// Ø neuer Löcher.
+    pub fn get(self) -> f32 {
+        self.value
+    }
+
+    /// Ø im Feld.
+    pub fn shown(self) -> f32 {
+        self.shown
+    }
+
+    /// Loch, dessen Ø das Feld zeigt.
+    pub fn bound(self) -> Option<HoleSel> {
+        self.bound
+    }
+
+    /// Feld an das ausgewählte Loch (`sel` mit Ø `d`, Weltlage) binden bzw. lösen – bei einer
+    /// anderen Auswahl zeigt es deren Ø, ohne Auswahl wieder den für neue Löcher.
+    pub fn bind(&mut self, sel: Option<HoleSel>, d: Option<f32>) {
+        if self.bound == sel {
+            return;
+        }
+        self.bound = sel;
+        self.shown = d.filter(|_| sel.is_some()).unwrap_or(self.value);
+        self.resize = false;
+    }
+
+    /// Setzt den Ø im Feld (begrenzt); `true`, wenn er sich geändert hat – dann wird er
+    /// angewandt. Ohne Auswahl ist es zugleich der Ø neuer Löcher.
+    pub fn set(&mut self, d: f32) -> bool {
+        let d = crate::core::project::holes::clamp_diameter(d);
+        let changed = (d - self.shown).abs() > 1e-4;
+        self.shown = d;
+        if self.bound.is_none() {
+            self.value = d;
+        }
+        self.resize |= changed;
+        changed
+    }
+}
+
+/// Vorher/Nachher der Vorschau von Modell `index` im Hintergrund neu rechnen (nach einer
+/// Änderung der Löcher), falls nötig.
+pub fn refresh_effects(app: &mut App, index: usize) {
+    if let Some(model) = app.project.models.get(index)
+        && let Some(task) = HolePreviewTask::reselect(model)
+    {
+        app.tasks.add(task);
+    }
+}
+
+/// Jeden Frame (Menüband): Nach einer Änderung des Ø-Felds den Ø anwenden – erst, wenn keine
+/// Rechnung mehr läuft. Mit ausgewähltem Loch nur auf dieses (L3; ein gebohrtes kommt als Kopie
+/// in die Vorschau), sonst auf alle Löcher einer offenen Vorschau von Modell `index` (L1); ohne
+/// Vorschau ist nichts anzupassen (neue Löcher nehmen den Ø ohnehin).
+pub fn apply_diameter(app: &mut App, index: usize) {
+    if !app.state.hole_diameter.resize {
+        return;
+    }
+    let diameter = app.state.hole_diameter.shown();
+    if let Some(sel) = app.state.hole_diameter.bound {
+        let Some(i) = app.project.models.iter().position(|m| m.id == sel.model) else {
+            app.state.hole_diameter.resize = false;
+            return;
+        };
+        if app.project.models[i].holes.busy.is_some() {
+            return;
+        }
+        app.state.hole_diameter.resize = false;
+        if let Some(new) = manual::resize_selected(&mut app.project.models[i], sel, diameter) {
+            tracing::info!("Ø {diameter} mm für Loch {} von „{}“", sel.id, app.project.models[i].name);
+            app.state.hole_selection = Some(new);
+            app.state.hole_diameter.bound = Some(new);
+            refresh_effects(app, i);
+        }
+        return;
+    }
+    let Some(model) = app.project.models.get_mut(index) else { return };
+    if model.holes.busy.is_some() {
+        return; // eine Vorschau kann noch kommen
+    }
+    let Some(preview) = model.holes.preview.as_mut() else {
+        app.state.hole_diameter.resize = false;
+        return;
+    };
+    if preview.pending() {
+        return; // Vorher/Nachher der Auswahl rechnet noch
+    }
+    app.state.hole_diameter.resize = false;
+    let resized = crate::core::project::holes::resized(&model.mesh, &preview.holes, diameter);
+    if resized == preview.holes {
+        return;
+    }
+    tracing::info!("Loch-Vorschau für „{}“ mit Ø {diameter} mm", model.name);
+    // Löcher, Häkchen und „ersetzt gebohrtes Loch“ bleiben; nur Vorher/Nachher neu
+    preview.holes = resized;
+    manual::stale(preview);
+    refresh_effects(app, index);
+}
+
+/// „Alle entfernen“ (Menüband, L1) bzw. „Original wiederherstellen“ (Objekte-Karte, L6): alle
+/// Löcher weg, ursprüngliches Netz zurück – ein Verlaufsschritt. Ohne Rechnung im Hintergrund
+/// (das Original liegt vor).
+pub fn remove_all(app: &mut App, index: usize) {
+    let Some(id) = app.project.models.get(index).map(|m| m.id) else { return };
+    match crate::core::project::holes::remove_all(&mut app.project, &mut app.history, id) {
+        Ok(done) => {
+            tracing::info!("Alle Löcher entfernt: {}", done.reply);
+            if app.state.hole_focus.as_ref().is_some_and(|f| f.model == id) {
+                app.state.hole_focus = None;
+            }
+            app.state.chat_notes.push((tr!("All holes removed – the model is the original again").to_owned(), app.history.last_step()));
+            for task in done.tasks {
+                app.tasks.add_boxed(task);
+            }
+        }
+        Err(e) => {
+            if let Some(model) = app.project.models.get_mut(index) {
+                model.holes.note = Some(format!("{e:#}"));
+            }
+        }
+    }
 }
 
 /// „Ø vergrößern“ für den Rest `effect` nach dem Bohren: Vorschau mit denselben Löchern, Ø um
@@ -315,6 +503,483 @@ pub fn fallback_bar(app: &mut App, ctx: &Context, rect: Rect) {
         Some(true) => drill(app, i),
         Some(false) => discard(app, i),
         None => {}
+    }
+}
+
+// ---------------------------------------------------------------- Selbst setzen (L3)
+
+/// Zustand von „Loch setzen“ und vom Ziehen eines Lochs.
+#[derive(Clone, Debug, Default)]
+pub struct HoleToolState {
+    /// Loch wird gerade gezogen
+    pub drag: Option<HoleDrag>,
+    /// erster Klick auf eine Sichtfläche: ein zweiter in der Nähe setzt
+    pub confirm: Option<HoleConfirm>,
+    /// Treffer unter dem Mauszeiger im Modus „Loch setzen“ (Zylinder-Cursor) und was dort geht
+    pub cursor: Option<Cursor>,
+    /// Prüfungen der Engine je Modell (A), mit dem Stand, für den sie gebaut sind
+    probes: Vec<(ModelId, ProbeKey, std::sync::Arc<Probes>)>,
+    /// Prüfungen, die gerade gebaut werden
+    building: Vec<(ModelId, ProbeKey)>,
+    /// Netze, deren BVH schon angefordert ist (Treffer brauchen sie)
+    bvh_requested: Vec<MeshId>,
+    /// kurzer Hinweis unten in der 3D-Ansicht (Text, seit)
+    pub hint: Option<(String, Instant)>,
+}
+
+/// Zylinder-Cursor: Treffer und Urteil der Engine dort.
+#[derive(Clone, Debug)]
+pub struct Cursor {
+    pub hit: SurfaceHit,
+    pub state: CursorState,
+}
+
+/// Was an der Stelle unter dem Cursor geht.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CursorState {
+    /// Loch passt
+    Fits,
+    /// Sichtfläche – nur nach Bestätigung
+    Visible,
+    /// kein Loch hier (Grund)
+    No(&'static str),
+    /// Prüfung wird noch vorbereitet (grau, Klick setzt nichts)
+    Preparing,
+}
+
+impl HoleToolState {
+    /// Fertige Prüfungen ablegen (ersetzt die alten des Modells).
+    /// Eine Prüfung zu einem älteren Stand, die erst nach einer neueren fertig wird, ersetzt diese
+    /// nicht (sonst würde die neuere gleich wieder gebaut – Klicks in der Zwischenzeit setzen nichts).
+    pub fn store_probes(&mut self, model: ModelId, key: ProbeKey, probes: Probes) {
+        let pos = self.building.iter().position(|(m, k)| *m == model && *k == key);
+        let newer = pos.is_some_and(|p| self.building[p + 1..].iter().any(|(m, _)| *m == model));
+        if let Some(p) = pos {
+            self.building.remove(p);
+        }
+        if newer {
+            return;
+        }
+        self.probes.retain(|(m, _, _)| *m != model);
+        self.probes.push((model, key, std::sync::Arc::new(probes)));
+    }
+
+    /// Bau gescheitert: beim nächsten Bedarf neu versuchen.
+    pub fn probe_failed(&mut self, model: ModelId, key: &ProbeKey) {
+        self.building.retain(|(m, k)| !(*m == model && k == key));
+    }
+}
+
+/// Prüfungen für `model` zum jetzigen Stand (ungebohrtes Netz, Lage, Sichtflächen, Platte) –
+/// fehlen sie, werden sie im Hintergrund gebaut (`None` bis dahin).
+fn probes_for(app: &mut App, model: ModelId) -> Option<std::sync::Arc<Probes>> {
+    let m = app.project.models.iter().find(|m| m.id == model)?;
+    let key = manual::probe_input(m).key;
+    let ids: Vec<ModelId> = app.project.models.iter().map(|m| m.id).collect();
+    let tool = &mut app.state.hole_tool;
+    tool.probes.retain(|(id, _, _)| ids.contains(id)); // gelöschte Modelle
+    if let Some((_, _, p)) = tool.probes.iter().find(|(id, k, _)| *id == model && *k == key) {
+        return Some(p.clone());
+    }
+    if !tool.building.iter().any(|(id, k)| *id == model && *k == key) {
+        tool.building.push((model, key));
+        app.tasks.add(crate::task::BuildHoleProbes::new(m));
+    }
+    None
+}
+
+/// Urteil der Engine an `hit` mit Ø `diameter` (A); `None`, solange die Prüfung vorbereitet wird.
+fn spot(app: &mut App, hit: &SurfaceHit, diameter: f32, id: u32) -> Option<manual::Spot> {
+    let probes = probes_for(app, hit.model)?;
+    let m = app.project.models.iter().find(|m| m.id == hit.model)?;
+    Some(manual::spot_at(m, &probes, hit, diameter, id))
+}
+
+/// H: Je Loch von Modell `index` (Vorschau bzw. gebohrt): trifft seine Öffnung eine
+/// festgelegte Sichtfläche? Geprüft mit der Engine (wie beim Setzen); ohne Sichtflächen nichts
+/// zu prüfen, solange die Prüfung vorbereitet wird alles `false`. Folgt geänderten Sichtflächen
+/// (anderer Schlüssel der Prüfung).
+pub fn visible_face_flags(app: &mut App, index: usize, preview: bool) -> Vec<bool> {
+    let Some(m) = app.project.models.get(index) else { return Vec::new() };
+    let n = match preview {
+        true => m.holes.preview.as_ref().map_or(0, |p| p.holes.len()),
+        false => m.holes.count(),
+    };
+    if n == 0 || m.visible_faces.is_empty() {
+        return vec![false; n];
+    }
+    let Some(probes) = probes_for(app, m.id) else { return vec![false; n] };
+    let m = &app.project.models[index];
+    let list = match preview {
+        true => m.holes.preview.as_ref().map(|p| p.holes.as_slice()).unwrap_or(&[]),
+        false => m.holes.list(),
+    };
+    list.iter().map(|h| manual::on_visible_face(m, &probes, h)).collect()
+}
+
+/// Zug an einem Loch: es folgt der Oberfläche unter dem Mauszeiger.
+#[derive(Clone, Copy, Debug)]
+pub struct HoleDrag {
+    pub sel: HoleSel,
+    /// schon bewegt (danach Vorher/Nachher neu)
+    pub moved: bool,
+}
+
+/// Erster Klick auf eine Sichtfläche (Weltlage und Bildschirmpunkt).
+#[derive(Clone, Copy, Debug)]
+pub struct HoleConfirm {
+    pub model: ModelId,
+    pub at: Vector3<f32>,
+    pub screen: Pos2,
+}
+
+/// So nah (mm) muss der zweite Klick auf einer Sichtfläche am ersten liegen …
+pub const CONFIRM_RADIUS_MM: f32 = 5.0;
+/// … oder so nah (px) auf dem Bildschirm (bei kleiner Ansicht sind 5 mm nur wenige Pixel; eine
+/// leichte Handbewegung zwischen den Klicks hob die Bestätigung sonst auf).
+pub const CONFIRM_PX: f32 = 24.0;
+
+impl HoleConfirm {
+    /// Gilt die Bestätigung noch für den Zeiger bei `pos` mit Treffer `hit`? Ohne Zeit-Grenze:
+    /// nur der Abstand zählt (Weltlage oder Bildschirm); ohne Zeigerposition (über einer Karte)
+    /// bleibt sie.
+    pub fn holds(&self, hit: Option<&SurfaceHit>, pos: Option<Pos2>) -> bool {
+        let Some(pos) = pos else { return true };
+        let near_screen = pos.distance(self.screen) <= CONFIRM_PX;
+        match hit {
+            Some(h) if h.model == self.model => near_screen || (h.world - self.at).norm() <= CONFIRM_RADIUS_MM,
+            _ => near_screen,
+        }
+    }
+}
+
+/// Zielradius (px) um die Öffnung eines Lochs für Klick und Zug, mindestens.
+const PICK_PX: f32 = 8.0;
+
+/// Darf an den Löchern von `model` gerade etwas geändert werden (keine Rechnung)?
+fn editable(model: &Model) -> bool {
+    model.holes.busy.is_none()
+}
+
+/// Strahl (Weltlage) durch den Bildschirmpunkt `pos` der 3D-Ansicht `rect`.
+fn ray_at(app: &App, rect: Rect, pos: Pos2) -> Option<(Vector3<f32>, Vector3<f32>)> {
+    if !rect.contains(pos) || rect.width() < 1.0 || rect.height() < 1.0 {
+        return None;
+    }
+    let uv = Vector2::new((pos.x - rect.left()) / rect.width(), (pos.y - rect.top()) / rect.height());
+    Some(app.camera.hovered_ray(app.config.render.projection, rect.width() / rect.height(), uv))
+}
+
+/// BVH der sichtbaren Modelle anfordern, die keine haben (je Netz einmal).
+fn ensure_bvh(app: &mut App) {
+    let have: Vec<MeshId> = app.project.models.iter().filter(|m| m.bvh.is_some()).map(|m| m.mesh.mesh_id()).collect();
+    app.state.hole_tool.bvh_requested.retain(|id| !have.contains(id));
+    for m in app.project.models.iter().filter(|m| !m.hidden && m.bvh.is_none()) {
+        let id = m.mesh.mesh_id();
+        if !app.state.hole_tool.bvh_requested.contains(&id) {
+            app.state.hole_tool.bvh_requested.push(id);
+            app.tasks.add(crate::task::BuildAccelerationStructures::new(m));
+        }
+    }
+}
+
+/// Nächster Oberflächen-Treffer unter `pos` über alle sichtbaren Modelle.
+fn hit_at(app: &App, rect: Rect, pos: Pos2) -> Option<SurfaceHit> {
+    let (o, d) = ray_at(app, rect, pos)?;
+    (app.project.models.iter())
+        .filter(|m| !m.hidden)
+        .filter_map(|m| manual::surface_hit(m, o, d))
+        .min_by(|a, b| a.distance.total_cmp(&b.distance))
+}
+
+/// Loch unter dem Bildschirmpunkt `pos`: Öffnung (Weltlage) im Zielradius, nicht vom Modell
+/// verdeckt (die Oberfläche unter dem Punkt liegt nicht deutlich vor der Öffnung). Vorschau-Löcher
+/// vor gebohrten; ein gebohrtes mit Kopie in der Vorschau zählt nur als Kopie.
+pub fn pick_hole(app: &App, vp: &Matrix4<f32>, rect: Rect, pos: Pos2) -> Option<HoleSel> {
+    let ray = ray_at(app, rect, pos)?;
+    let surface = hit_at(app, rect, pos).map(|h| h.distance);
+    let mut best: Option<((bool, f32), HoleSel)> = None;
+    for m in app.project.models.iter().filter(|m| !m.hidden) {
+        let preview = m.holes.preview.as_ref();
+        let shadowed = |id: u32| preview.is_some_and(|p| p.holes.iter().any(|h| h.id == id));
+        let candidates = (preview.into_iter().flat_map(|p| p.holes.iter()).map(|h| (h, true)))
+            .chain(m.holes.list().iter().filter(|h| !shadowed(h.id)).map(|h| (h, false)));
+        for (h, is_preview) in candidates {
+            let w = world(m, h);
+            let at = Vector3::from(w.at_mm);
+            let Some(center) = project(vp, rect, at) else { continue };
+            let dir = Vector3::from(w.dir);
+            let r = w.diameter_mm * 0.5;
+            let edge = circle(at, dir, r, 8).iter().filter_map(|p| project(vp, rect, *p)).map(|p| p.distance(center)).fold(0.0, f32::max);
+            let dist = pos.distance(center);
+            if dist > edge.max(PICK_PX) + 3.0 {
+                continue;
+            }
+            let t_open = (at - ray.0).dot(&ray.1);
+            if surface.is_some_and(|t| t < t_open - (r + 1.0)) {
+                continue; // hinter dem Modell
+            }
+            let key = (!is_preview, dist);
+            if best.as_ref().is_none_or(|(k, _)| key < *k) {
+                best = Some((key, HoleSel { model: m.id, id: h.id, preview: is_preview }));
+            }
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+/// Loch auswählen (und sein Modell).
+pub fn select(app: &mut App, sel: Option<HoleSel>) {
+    app.state.hole_selection = sel;
+    if let Some(sel) = sel
+        && !app.state.selected.contains_model(sel.model)
+    {
+        app.state.selected.clear();
+        app.state.selected.model_clicked(sel.model, false);
+    }
+}
+
+/// Auswahl prüfen: ein Loch, das es nicht mehr gibt (⌘Z, Verwerfen, Bohren), ist nicht mehr
+/// ausgewählt; eine gebohrte Auswahl, deren Kopie in der Vorschau liegt, geht auf die Kopie.
+fn validate_selection(app: &mut App) {
+    let Some(mut sel) = app.state.hole_selection else { return };
+    let Some(m) = app.project.models.iter().find(|m| m.id == sel.model) else {
+        app.state.hole_selection = None;
+        return;
+    };
+    if !sel.preview && (HoleSel { preview: true, ..sel }).hole(m).is_some() {
+        sel.preview = true;
+    }
+    if sel.preview && sel.hole(m).is_none() && (HoleSel { preview: false, ..sel }).hole(m).is_some() {
+        sel.preview = false; // Vorschau gebohrt bzw. verworfen
+    }
+    app.state.hole_selection = sel.hole(m).is_some().then_some(sel);
+}
+
+/// 3D-Ansicht, vor der Kamera: Zug an einem Loch (Auswahl- und Loch-Modus). `true`, solange
+/// gezogen wird – dann bewegt sich die Kamera nicht.
+pub fn viewport_drag(app: &mut App, response: &egui::Response, ui: &Ui, rect: Rect, vp: &Matrix4<f32>) -> bool {
+    use crate::core::state::Tool;
+    if app.state.face_pick.is_some() || !matches!(app.state.tool, Tool::Select | Tool::Hole) {
+        app.state.hole_tool.drag = None;
+        return false;
+    }
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && !ui.input(|i| i.modifiers.shift)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        && let Some(sel) = pick_hole(app, vp, rect, origin)
+        && app.project.models.iter().find(|m| m.id == sel.model).is_some_and(editable)
+    {
+        select(app, Some(sel));
+        app.state.hole_tool.drag = Some(HoleDrag { sel, moved: false });
+        ensure_bvh(app);
+    }
+    let Some(mut drag) = app.state.hole_tool.drag else { return false };
+    if response.dragged_by(egui::PointerButton::Primary) {
+        let hit = response.interact_pointer_pos().and_then(|p| hit_at(app, rect, p)).filter(|h| h.model == drag.sel.model);
+        let probes = probes_for(app, drag.sel.model);
+        let mut state = CursorState::Preparing;
+        if let (Some(hit), Some(probes)) = (hit, probes)
+            && let Some(model) = app.project.models.iter_mut().find(|m| m.id == hit.model)
+            && editable(model)
+        {
+            // nur, wo die Engine ein Loch zulässt; sonst bleibt es an der letzten gültigen Stelle
+            state = match manual::move_selected(model, &probes, drag.sel, &hit) {
+                Ok(sel) => {
+                    drag = HoleDrag { sel, moved: true };
+                    app.state.hole_selection = Some(sel);
+                    CursorState::Fits
+                }
+                Err(e) => {
+                    tracing::debug!("Loch ziehen: {e:#}");
+                    let d = drag.sel.hole(model).map_or(app.state.hole_diameter.get(), |h| manual::world_diameter(model, h));
+                    match manual::spot_at(model, &probes, &hit, d, drag.sel.id) {
+                        manual::Spot::No(e) => CursorState::No(e.text()),
+                        _ => CursorState::Visible,
+                    }
+                }
+            };
+        }
+        app.state.hole_tool.cursor = hit.map(|hit| Cursor { hit, state });
+        app.state.hole_tool.drag = Some(drag);
+        return true;
+    }
+    // losgelassen
+    app.state.hole_tool.drag = None;
+    if drag.moved
+        && let Some(i) = app.project.models.iter().position(|m| m.id == drag.sel.model)
+    {
+        tracing::info!("Loch {} von „{}“ verschoben", drag.sel.id, app.project.models[i].name);
+        refresh_effects(app, i);
+    }
+    true
+}
+
+/// 3D-Ansicht: Mauszeiger im Modus „Loch setzen“ – Zylinder-Cursor an der Oberfläche (rot auf
+/// Sichtflächen); BVH bei Bedarf anfordern.
+pub fn viewport_hover(app: &mut App, response: &egui::Response, rect: Rect) {
+    use crate::core::state::Tool;
+    if app.state.tool != Tool::Hole || app.state.face_pick.is_some() {
+        app.state.hole_tool.cursor = None;
+        app.state.hole_tool.confirm = None;
+        return;
+    }
+    ensure_bvh(app);
+    if app.state.hole_tool.drag.is_some() {
+        return;
+    }
+    let pos = response.hover_pos();
+    let hit = pos.and_then(|p| hit_at(app, rect, p));
+    app.state.hole_tool.cursor = hit.map(|hit| {
+        let state = match spot(app, &hit, app.state.hole_diameter.get(), 0) {
+            None => CursorState::Preparing,
+            Some(manual::Spot::Fits(_)) => CursorState::Fits,
+            Some(manual::Spot::Visible(_)) => CursorState::Visible,
+            Some(manual::Spot::No(e)) => CursorState::No(e.text()),
+        };
+        Cursor { hit, state }
+    });
+    // Bestätigung gilt, solange der Zeiger in der Nähe bleibt (ohne Zeit-Grenze)
+    if let Some(c) = app.state.hole_tool.confirm
+        && !c.holds(hit.as_ref(), pos)
+    {
+        tracing::debug!("Bestätigung für Loch auf Sichtfläche aufgehoben (Zeiger weg)");
+        app.state.hole_tool.confirm = None;
+    }
+}
+
+/// 3D-Ansicht: Klick. Auf ein Loch: auswählen. Im Modus „Loch setzen“ sonst: Loch an die Stelle
+/// (Sichtfläche erst mit zweitem Klick). Im Auswahl-Modus hebt ein Klick daneben die
+/// Loch-Auswahl auf. `true`, wenn der Klick damit erledigt ist.
+pub fn viewport_click(app: &mut App, pos: Pos2, rect: Rect, vp: &Matrix4<f32>) -> bool {
+    use crate::core::state::Tool;
+    if app.state.face_pick.is_some() || !matches!(app.state.tool, Tool::Select | Tool::Hole) {
+        return false;
+    }
+    if let Some(sel) = pick_hole(app, vp, rect, pos) {
+        select(app, Some(sel));
+        return true;
+    }
+    if app.state.tool == Tool::Select {
+        app.state.hole_selection = None;
+        return false;
+    }
+    place(app, rect, pos);
+    true
+}
+
+/// Loch an den Bildschirmpunkt `pos` in die Vorschau setzen (L3) und auswählen.
+fn place(app: &mut App, rect: Rect, pos: Pos2) {
+    ensure_bvh(app);
+    let Some(hit) = hit_at(app, rect, pos) else { return };
+    if app.live.as_ref().and_then(|l| l.preview()).is_some() {
+        return; // erst die Lage übernehmen oder verwerfen
+    }
+    let diameter = app.state.hole_diameter.get();
+    let Some(i) = app.project.models.iter().position(|m| m.id == hit.model) else { return };
+    if !editable(&app.project.models[i]) {
+        return;
+    }
+    let id = manual::next_free_id(&app.project.models[i]);
+    // A: die Engine prüft die Stelle; solange sie vorbereitet wird, setzt ein Klick nichts
+    let hole = match spot(app, &hit, diameter, id) {
+        None => {
+            tracing::info!("Loch setzen: Prüfung wird noch vorbereitet");
+            return;
+        }
+        Some(manual::Spot::No(e)) => {
+            tracing::info!("Kein Loch an der Stelle: {}", e.text());
+            return;
+        }
+        Some(manual::Spot::Fits(h)) => h,
+        Some(manual::Spot::Visible(h)) => {
+            let confirmed = app.state.hole_tool.confirm.is_some_and(|c| c.holds(Some(&hit), Some(pos)));
+            if !confirmed {
+                tracing::info!("Loch auf Sichtfläche: auf Bestätigung warten");
+                app.state.hole_tool.confirm = Some(HoleConfirm { model: hit.model, at: hit.world, screen: pos });
+                return;
+            }
+            tracing::info!("Loch auf Sichtfläche bestätigt");
+            h
+        }
+    };
+    app.state.hole_tool.confirm = None;
+    let model = &mut app.project.models[i];
+    tracing::info!("Loch {id} gesetzt auf „{}“ (Ø {diameter} mm)", model.name);
+    manual::preview_add(model, hole, false);
+    select(app, Some(HoleSel { model: hit.model, id, preview: true }));
+    refresh_effects(app, i);
+}
+
+/// Gehören ⌘⌫ und Entf gerade den Löchern (B)? Im Modus „Loch setzen“, mit offener
+/// Loch-Vorschau oder gewähltem Loch – dann löschen sie nie ein Modell.
+pub fn delete_keys_for_holes(app: &App) -> bool {
+    holes_own_delete(&app.state.tool, app.state.hole_selection.is_some(), app.project.models.iter().any(|m| m.holes.preview.is_some()))
+}
+
+/// Regel zu [`delete_keys_for_holes`]: Modus „Loch setzen“, gewähltes Loch oder offene Vorschau.
+pub fn holes_own_delete(tool: &crate::core::state::Tool, selected: bool, preview: bool) -> bool {
+    *tool == crate::core::state::Tool::Hole || selected || preview
+}
+
+/// So lange steht ein Hinweis in der 3D-Ansicht (z. B. „Kein Loch gewählt“).
+pub const HINT_TIME: Duration = Duration::from_millis(2500);
+
+/// Kurzer Hinweis unten in der 3D-Ansicht.
+pub fn hint(app: &mut App, text: &str) {
+    app.state.hole_tool.hint = Some((text.to_owned(), Instant::now()));
+}
+
+/// Ausgewähltes Loch löschen (⌘⌫, Entf): Vorschau-Loch aus der Vorschau, gebohrtes als
+/// Verlaufsschritt „Loch entfernt“. Ohne Auswahl nur der Hinweis „Kein Loch gewählt“.
+pub fn delete_selected(app: &mut App) {
+    match app.state.hole_selection {
+        Some(sel) => delete(app, sel),
+        None => hint(app, tr!("No hole selected")),
+    }
+}
+
+/// Loch `sel` löschen (siehe [`delete_selected`], auch „×“). War es ausgewählt, ist danach das
+/// nächste Loch derselben Liste gewählt, beim letzten das vorige, sonst keines.
+pub fn delete(app: &mut App, sel: HoleSel) {
+    let Some(i) = app.project.models.iter().position(|m| m.id == sel.model) else { return };
+    let model = &mut app.project.models[i];
+    let ids: Vec<u32> = match sel.preview {
+        true => model.holes.preview.as_ref().map(|p| p.holes.iter().map(|h| h.id).collect()).unwrap_or_default(),
+        false => model.holes.list().iter().map(|h| h.id).collect(),
+    };
+    let next = manual::neighbor(&ids, sel.id).map(|id| HoleSel { id, ..sel });
+    if sel.preview {
+        if model.holes.busy == Some(HoleBusy::Drilling) || !manual::preview_remove(model, sel.id) {
+            return;
+        }
+        tracing::info!("Vorschau-Loch {} entfernt", sel.id);
+        refresh_effects(app, i);
+    } else {
+        // im Hintergrund wie das Bohren: ein Verlaufsschritt „Loch entfernt“, Stützen neu
+        let list = match manual::without_hole(model, sel.id) {
+            Ok(list) => list,
+            Err(e) => {
+                hint(app, &format!("{e:#}"));
+                return;
+            }
+        };
+        tracing::info!("Loch {} von „{}“ entfernen", sel.id, model.name);
+        let task = DrillHoles::start(model, list, true, Vec::new(), false, None);
+        app.tasks.add(task);
+        app.state.hole_focus = None;
+    }
+    if app.state.hole_selection.is_none_or(|s| s == sel) {
+        app.state.hole_selection = next;
+    }
+}
+
+/// Kann `sel` gerade gelöscht werden? Sonst der Grund.
+pub fn delete_blocked(model: &Model, sel: HoleSel) -> Option<&'static str> {
+    match (sel.preview, model.holes.busy) {
+        (_, Some(HoleBusy::Drilling)) | (false, Some(_)) => Some(tr!("Wait until the hole calculation has finished")),
+        (false, None) if model.holes.preview.is_some() => Some(tr!("Apply or discard the hole preview first")),
+        _ => None,
     }
 }
 
@@ -460,6 +1125,11 @@ pub fn hole_camera(
 pub fn update(app: &mut App, ctx: &Context, viewport: Rect, now: Instant) {
     use crate::interface::ribbon::{self, RibbonTab};
     app.state.show_hole_walls = matches!(ribbon::active_tab(ctx), RibbonTab::Orient | RibbonTab::Supports);
+    validate_selection(app);
+    // Löcher anklicken und ziehen braucht Treffer auf dem Netz (BVH; nach dem Bohren neu)
+    if app.project.models.iter().any(|m| !m.hidden && m.bvh.is_none() && (m.holes.count() > 0 || m.holes.preview.is_some())) {
+        ensure_bvh(app);
+    }
     refresh_visibility(app, ctx, now);
     let Some(mut focus) = app.state.hole_focus.clone() else { return };
     let Some(bounds) = app.project.models.iter().find(|m| m.id == focus.model).map(|m| m.bounds.clone()) else {
@@ -750,6 +1420,74 @@ fn paint_hole(painter: &Painter, rect: Rect, vp: &Matrix4<f32>, h: &Hole, number
     Some(b)
 }
 
+/// Rot für den Cursor über einer Sichtfläche (L3: geschützt, Bestätigung nötig).
+const VISIBLE_RED: Color32 = Color32::from_rgb(232, 72, 72);
+
+/// L3: Ring um das ausgewählte Loch (Akzentfarbe) und im Modus „Loch setzen“ der Zylinder-Cursor
+/// an der Oberfläche mit Ø und Richtung – rot mit Hinweis auf einer Sichtfläche.
+fn paint_selection_and_cursor(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>) {
+    // Hinweis („Kein Loch gewählt“) unten mittig, über dem Modus-Hinweis
+    if let Some((text, at)) = &app.state.hole_tool.hint
+        && at.elapsed() < HINT_TIME
+    {
+        let anchor = pos2(rect.center().x, rect.bottom() - 70.0);
+        label(painter, anchor, text, Color32::from_rgba_unmultiplied(22, 27, 33, 235), ACCENT);
+        painter.ctx().request_repaint_after(HINT_TIME.saturating_sub(at.elapsed()));
+    }
+    if let Some(sel) = app.state.hole_selection
+        && let Some(m) = app.project.models.iter().find(|m| m.id == sel.model && !m.hidden)
+        && let Some(h) = sel.hole(m)
+    {
+        let w = world(m, h);
+        let ring: Vec<Pos2> = circle(Vector3::from(w.at_mm), Vector3::from(w.dir), w.diameter_mm * 0.5 + 0.6, 32)
+            .iter()
+            .filter_map(|p| project(vp, rect, *p))
+            .collect();
+        if ring.len() == 32 {
+            painter.add(Shape::closed_line(ring.clone(), Stroke::new(4.0_f32, Color32::from_black_alpha(150))));
+            painter.add(Shape::closed_line(ring, Stroke::new(2.0_f32, ACCENT)));
+        }
+    }
+    let tool = &app.state.hole_tool;
+    let Some(Cursor { hit, state }) = tool.cursor.clone().filter(|_| app.state.tool == crate::core::state::Tool::Hole) else { return };
+    let d = match tool.drag {
+        Some(drag) => app.project.models.iter().find(|m| m.id == drag.sel.model).and_then(|m| Some(manual::world_diameter(m, drag.sel.hole(m)?))),
+        None => None,
+    }
+    .unwrap_or(app.state.hole_diameter.get());
+    // passt: Loch-Farbe; Sichtfläche oder kein Loch: rot; Prüfung noch in Vorbereitung: grau
+    let color = match state {
+        CursorState::Fits => HOLE_CYAN,
+        CursorState::Visible | CursorState::No(_) => VISIBLE_RED,
+        CursorState::Preparing => Color32::from_gray(150),
+    };
+    let (at, dir) = (hit.world, -hit.normal);
+    let r = d * 0.5;
+    let opening: Vec<Pos2> = circle(at, dir, r, 24).iter().filter_map(|p| project(vp, rect, *p)).collect();
+    let bottom: Vec<Pos2> = circle(at + dir * 2.0, dir, r, 24).iter().filter_map(|p| project(vp, rect, *p)).collect();
+    if opening.len() == 24 && bottom.len() == 24 {
+        painter.add(Shape::closed_line(bottom, Stroke::new(1.0_f32, color.gamma_multiply(0.6))));
+        painter.add(Shape::closed_line(opening.clone(), Stroke::new(3.5_f32, Color32::from_black_alpha(140))));
+        painter.add(Shape::closed_line(opening, Stroke::new(2.0_f32, color)));
+    }
+    if let (Some(a), Some(b)) = (project(vp, rect, at), project(vp, rect, at + hit.normal * (d * 1.5).max(3.0))) {
+        painter.line_segment([a, b], Stroke::new(3.5_f32, Color32::from_black_alpha(120)));
+        painter.line_segment([a, b], Stroke::new(1.5_f32, color));
+        let text = format!("Ø {} mm", diameter_text(d));
+        let text = match (&state, tool.confirm.is_some()) {
+            (CursorState::Visible, false) => format!("{text} · {}", tr!("Visible face – place anyway?")),
+            (CursorState::Visible, true) => format!("{text} · {}", tr!("Visible face – click again to place")),
+            (CursorState::No(why), _) => format!("{text} · {why}"),
+            (CursorState::Preparing, _) => format!("{text} · {}", tr!("Preparing hole check …")),
+            (CursorState::Fits, _) => text,
+        };
+        label(painter, b + vec2(0.0, -6.0), &text, Color32::from_rgba_unmultiplied(22, 27, 33, 230), color);
+        if state == CursorState::Preparing {
+            painter.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+    }
+}
+
 /// Vorschau-Löcher und Puls-Ring eines gezeigten Lochs über der 3D-Ansicht.
 pub fn paint(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>) {
     let painter = painter.with_clip_rect(rect);
@@ -775,6 +1513,7 @@ pub fn paint(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>) {
             label(&painter, anchor, &tr!("Preview").to_uppercase(), Color32::from_rgba_unmultiplied(0, 52, 47, 235), HOLE_CYAN);
         }
     }
+    paint_selection_and_cursor(app, &painter, rect, vp);
     // „Zeigen“: Ring um die Öffnung
     let now = Instant::now();
     if let Some((focus, level)) = app.state.hole_focus.as_ref().and_then(|f| f.pulse(now).map(|p| (f, p)))
@@ -911,6 +1650,115 @@ mod tests {
             let (a, b) = (lum(hole_color(dark)), lum(fill));
             let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
             assert!(ratio >= 3.0, "Kontrast {ratio} (dunkel: {dark})");
+        }
+    }
+
+    /// L1: Ø-Feld – Standard 3 mm, begrenzt auf 1,5–8 mm; eine Änderung merkt die Anpassung einer
+    /// offenen Vorschau vor.
+    #[test]
+    fn hole_diameter_clamps_and_marks_resize() {
+        let mut d = HoleDiameter::default();
+        assert_eq!((d.get(), d.resize), (3.0, false));
+        assert!(!d.set(3.0) && !d.resize, "gleicher Wert: nichts");
+        assert!(d.set(0.5));
+        assert_eq!((d.get(), d.resize), (1.5, true));
+        d.resize = false;
+        assert!(!d.set(1.0), "unter 1,5 bleibt 1,5");
+        assert!(d.set(100.0));
+        assert_eq!(d.get(), 8.0);
+        assert!(d.set(f32::NAN));
+        assert_eq!(d.get(), 3.0);
+    }
+
+    /// L3: Mit ausgewähltem Loch zeigt das Ø-Feld dessen Ø; Änderungen wirken darauf (zum
+    /// Anwenden vorgemerkt), nicht auf den Ø neuer Löcher. Ohne Auswahl wieder der Ø neuer Löcher.
+    #[test]
+    fn hole_diameter_binds_to_selection() {
+        let sel = HoleSel { model: ModelId::from_raw(3), id: 2, preview: true };
+        let mut d = HoleDiameter::default();
+        assert!(d.set(4.0));
+        d.resize = false;
+        d.bind(Some(sel), Some(2.5));
+        assert_eq!((d.shown(), d.get(), d.bound()), (2.5, 4.0, Some(sel)));
+        assert!(d.set(6.0) && d.resize);
+        assert_eq!((d.shown(), d.get()), (6.0, 4.0), "Ø neuer Löcher bleibt");
+        d.bind(Some(sel), Some(2.5));
+        assert_eq!(d.shown(), 6.0, "gleiche Auswahl: Feld bleibt");
+        d.bind(None, None);
+        assert_eq!((d.shown(), d.get(), d.resize), (4.0, 4.0, false));
+        d.bind(Some(sel), None);
+        assert_eq!(d.shown(), 4.0, "ohne Ø: der für neue Löcher");
+    }
+
+    /// E: Zeile der Objekte-Karte kurz und einzeilig – Nummer, Ø, Seite (Zweck im Tooltip).
+    #[test]
+    fn short_hole_line() {
+        let tm = testmodels::cup();
+        let model = Model::from_mesh(slicer::geometry::mesh::Mesh::new(tm.vertices, tm.faces));
+        let h = Hole { id: 4, at_mm: [0.0, 0.0, 0.0], dir: [0.0, 0.0, 1.0], diameter_mm: 3.0, depth_mm: 3.0, purpose: HolePurpose::Drain };
+        let short = hole_short(&model, &h, 0);
+        assert_eq!(short, format!("1 · Ø 3 · {}", side_text(-Vector3::z())));
+        assert!(!short.contains(purpose_text(HolePurpose::Drain)));
+        assert!(hole_line(&model, &h, 0).contains(purpose_text(HolePurpose::Drain)), "Tooltip mit Zweck");
+    }
+
+    /// Bestätigung auf einer Sichtfläche: gilt ohne Zeit-Grenze, solange der Zeiger nahe bleibt –
+    /// in Weltlage (5 mm) oder auf dem Bildschirm (24 px, bei kleiner Ansicht sind 5 mm nur wenige
+    /// Pixel); ohne Zeigerposition (über einer Karte) bleibt sie, anderes Modell oder weit weg hebt
+    /// sie auf.
+    #[test]
+    fn confirm_holds_near_pointer() {
+        let model = ModelId::from_raw(1);
+        let c = HoleConfirm { model, at: Vector3::new(0.0, 0.0, 0.0), screen: pos2(100.0, 100.0) };
+        let hit = |x: f32, m: ModelId| SurfaceHit { model: m, world: Vector3::new(x, 0.0, 0.0), normal: Vector3::z(), face: 0, distance: 10.0 };
+        assert!(c.holds(Some(&hit(4.0, model)), Some(pos2(160.0, 100.0))), "in 5 mm");
+        assert!(c.holds(Some(&hit(30.0, model)), Some(pos2(115.0, 110.0))), "in 24 px (kleine Ansicht)");
+        assert!(!c.holds(Some(&hit(30.0, model)), Some(pos2(160.0, 100.0))), "weit weg");
+        assert!(!c.holds(Some(&hit(1.0, ModelId::from_raw(2))), Some(pos2(160.0, 100.0))), "anderes Modell");
+        assert!(c.holds(None, Some(pos2(110.0, 100.0))), "kurz neben dem Modell");
+        assert!(!c.holds(None, Some(pos2(200.0, 100.0))));
+        assert!(c.holds(None, None), "Zeiger über einer Karte");
+    }
+
+    /// B: ⌘⌫/Entf gehören den Löchern im Modus „Loch setzen“, mit gewähltem Loch oder offener
+    /// Vorschau – nur ohne all das löschen sie Modelle.
+    #[test]
+    fn delete_keys_belong_to_holes() {
+        use crate::core::state::Tool;
+        assert!(!holes_own_delete(&Tool::Select, false, false), "sonst Modell löschen");
+        for tool in [Tool::Select, Tool::Support, Tool::Orient, Tool::Hole] {
+            assert!(holes_own_delete(&tool, true, false));
+            assert!(holes_own_delete(&tool, false, true), "offene Vorschau ohne Auswahl");
+        }
+        assert!(holes_own_delete(&Tool::Hole, false, false), "Modus „Loch setzen“");
+    }
+
+    /// C: Ein Loch, das die Mulde nicht ändert, liegt nicht in der Zone (kein „zu klein?“) –
+    /// außer alle Löcher darin sind zu dünn (dann „Loch zu klein?“); teilweise kleiner oder
+    /// behoben ist es auch nicht.
+    #[test]
+    fn hole_outside_zone() {
+        let e = |after: Option<(PocketKind, f32)>, holes: Vec<u32>, d: f32| ZoneEffect {
+            kind: PocketKind::SuctionCup,
+            index: 0,
+            before: 313.0,
+            after,
+            holes,
+            diameter_mm: d,
+            preview_text: String::new(),
+            result_text: String::new(),
+        };
+        assert!(outside_zone(&e(Some((PocketKind::SuctionCup, 313.0)), vec![1], 3.0)), "313 → 313");
+        assert!(outside_zone(&e(Some((PocketKind::SuctionCup, 305.0)), vec![], 0.0)), "kaum geändert, ohne Loch");
+        assert!(!outside_zone(&e(Some((PocketKind::SuctionCup, 313.0)), vec![1], 0.5)), "zu dünn → zu klein?");
+        assert!(!outside_zone(&e(Some((PocketKind::SuctionCup, 120.0)), vec![1], 3.0)), "Rest → zu klein?");
+        assert!(!outside_zone(&e(None, vec![1], 3.0)), "behoben");
+        assert!(!outside_zone(&e(Some((PocketKind::ClosedCavity, 313.0)), vec![1], 3.0)), "andere Art");
+        let text = outside_text(&e(Some((PocketKind::SuctionCup, 313.0)), vec![1], 3.0));
+        if crate::i18n::language() == crate::i18n::Language::German {
+            assert_eq!(text, "Loch liegt nicht in der Saugnapf-Zone");
+        } else {
+            assert_eq!(text, "Hole is not in the suction cup zone");
         }
     }
 

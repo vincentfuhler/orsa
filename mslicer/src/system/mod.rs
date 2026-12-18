@@ -33,14 +33,25 @@ const CONFIG_HOME_VAR: &str = "ORSA_CONFIG_HOME";
 /// kopiert (nicht verschoben). Zweiter Wert: `Some(Ok(mslicer-Ordner))` nach dem Kopieren,
 /// `Some(Err(..))` wenn das Kopieren scheiterte, `None` ohne Übernahme.
 pub fn config_dir() -> Result<(PathBuf, Option<Result<PathBuf>>)> {
-    let base = match std::env::var_os(CONFIG_HOME_VAR).filter(|v| !v.is_empty()) {
-        Some(base) => PathBuf::from(base),
-        None => dirs::config_dir().context("No config directory on this system")?,
-    };
+    let base = config_base()?;
     let dir = base.join(CONFIG_DIR_NAME);
     let legacy = base.join(LEGACY_CONFIG_DIR_NAME);
     let migrated = migrate_legacy(&legacy, &dir).map(|r| r.map(|()| legacy));
     Ok((dir, migrated))
+}
+
+/// Systemordner für Konfigurationen (bzw. `ORSA_CONFIG_HOME`).
+fn config_base() -> Result<PathBuf> {
+    match std::env::var_os(CONFIG_HOME_VAR).filter(|v| !v.is_empty()) {
+        Some(base) => Ok(PathBuf::from(base)),
+        None => dirs::config_dir().context("No config directory on this system"),
+    }
+}
+
+/// ORSA: Gibt es neben dem ORSA-Ordner einen von mslicer (die Konfiguration stammt dann von dort;
+/// Text der Rückfrage „Aus mslicer übernommen: …“)?
+pub fn legacy_config_exists() -> bool {
+    config_base().is_ok_and(|base| base.join(LEGACY_CONFIG_DIR_NAME).is_dir())
 }
 
 /// Kopiert `legacy` nach `dir`, wenn `dir` fehlt und `legacy` ein Ordner ist. Das Design wird

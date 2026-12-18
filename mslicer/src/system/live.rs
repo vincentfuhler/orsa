@@ -34,6 +34,14 @@
 //! `{"label":"Elegoo Grau","action":{"select_resin":"elegoo-grau"}}` sein: beim Klick setzt die App
 //! das Harz selbst und schickt das Label als Antwort.
 //!
+//! Drucker (ORSA, D6): `list_printers` liefert den gewählten Drucker (`printer`: Name, `confirmed`,
+//! Maße, Pixel, `format`) und die Vorlagen (geprüfte zuerst); `select_printer` (`name`) wählt einen
+//! (nur der Besitzer, nur nach ausdrücklicher Wahl des Nutzers). Auswahlblöcke können Optionen
+//! `{"label":"Saturn 4 Ultra 16K","action":{"select_printer":"Elegoo Saturn 4 Ultra 16K"}}` und
+//! `{"label":"Anderer …","action":"choose_printer"}` (öffnet die Auswahl) tragen. Ist der Drucker
+//! nicht bestätigt (`confirmed: false`, auch in `list_models` und `current.toml`), fragt Claude vor
+//! dem ersten Slicen so nach.
+//!
 //! Anfragen an den Zustand der App beantwortet die UI im nächsten Frame mit `ok <json>`:
 //! `list_models`, `export_model` (`name` optional; schreibt das Modell als STL ins Temp-Verzeichnis,
 //! liefert `id` und `visible_faces`), `list_resins`, `select_resin` (`name`), `visible_faces`
@@ -207,6 +215,12 @@ enum Command {
     },
     ListResins,
     SelectResin {
+        name: String,
+    },
+    /// ORSA (D6): gewählter Drucker (bestätigt?) und Vorlagen (lesend)
+    ListPrinters,
+    /// ORSA (D6): Drucker wählen – nur nach ausdrücklicher Wahl des Nutzers (schreibend)
+    SelectPrinter {
         name: String,
     },
     /// Chat-Block „Sichtflächen wählen“ (schreibend, Antwort sofort)
@@ -954,6 +968,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
             | Command::ExportModel { .. }
             | Command::Supports { .. }
             | Command::ListResins
+            | Command::ListPrinters
             | Command::VisibleFaces { .. } => None,
             _ => Some(c.check_write(conn.id)),
         }
@@ -994,6 +1009,8 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         Command::Supports { id, ref name } => Some(Query::Supports { id, name: name.clone() }),
         Command::ListResins => Some(Query::ListResins),
         Command::SelectResin { ref name } => Some(Query::SelectResin { name: name.clone() }),
+        Command::ListPrinters => Some(Query::ListPrinters),
+        Command::SelectPrinter { ref name } => Some(Query::SelectPrinter { name: name.clone() }),
         Command::PickVisibleFaces { ref question, ref name } => Some(Query::PickVisibleFaces {
             question: question.clone(),
             name: name.clone(),
@@ -1033,6 +1050,8 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         | Command::Supports { .. }
         | Command::ListResins
         | Command::SelectResin { .. }
+        | Command::ListPrinters
+        | Command::SelectPrinter { .. }
         | Command::PickVisibleFaces { .. }
         | Command::VisibleFaces { .. }
         | Command::ApplyPreview
@@ -2215,6 +2234,7 @@ mod tests {
                                 Ok(Reply::Json(serde_json::json!({"holes": 1})))
                             }
                             Query::DiscardHolePreview { .. } => Err("Keine Loch-Vorschau offen".to_owned()),
+                            Query::ListPrinters | Query::SelectPrinter { .. } => Err("nicht im Test".to_owned()),
                         };
                         reply.send(r).unwrap();
                     }

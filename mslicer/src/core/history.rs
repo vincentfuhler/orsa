@@ -100,6 +100,14 @@ pub enum Action {
         state: Box<ModelState>,
         merge_until: Option<Instant>,
     },
+    /// ORSA: Modelle durch eine neu geladene Fassung ihrer Datei ersetzt (gleiche Id).
+    /// `models` sind die jeweils anderen Fassungen (Rückgängig tauscht sie zurück). Stützen, die
+    /// für `regen` danach neu erzeugt werden, gehen im selben Schritt auf (bis `merge_until`).
+    ModelsReplaced {
+        models: Vec<Model>,
+        regen: Vec<ModelId>,
+        merge_until: Option<Instant>,
+    },
 }
 
 /// ORSA: Anlass eines [`Action::ModelState`] (Beschriftung im Verlauf).
@@ -113,7 +121,8 @@ pub enum StateChange {
     Assistant(AssistantChange),
     /// Löcher gebohrt bzw. entfernt (`assistant`: über den Live-Kanal); danach neu erzeugte
     /// Stützen gehen im selben Schritt auf
-    Holes { kind: HoleChange, assistant: bool },
+    /// `one`: genau ein Loch betroffen („Loch gebohrt“ statt „Löcher gebohrt“, L3)
+    Holes { kind: HoleChange, assistant: bool, one: bool },
 }
 
 /// ORSA: Art einer Loch-Änderung (Verlauf).
@@ -203,6 +212,8 @@ impl ModelState {
 #[derive(Clone, PartialEq)]
 pub enum SliceConfigAction {
     Mode(SliceMode),
+    /// ORSA: Druckerwechsel – Auflösung und Bauraum zusammen (ein ⌘Z)
+    Platform(Vector2<u32>, Vector3<Milimeters>),
     PlatformResolution(Vector2<u32>),
     PlatformSize(Vector3<Milimeters>),
     SliceHeight(Milimeters),
@@ -312,9 +323,13 @@ impl History {
     }
 
     pub fn track(&mut self, action: Action) {
-        if let Action::ModelRemoved { model, .. } = &action
-            && (model.mesh.memory_size() / B_PER_MIB) as u32 > self.max_mesh_size
-        {
+        let too_big = |m: &Model| (m.mesh.memory_size() / B_PER_MIB) as u32 > self.max_mesh_size;
+        let skip = match &action {
+            Action::ModelRemoved { model, .. } => too_big(model),
+            Action::ModelsReplaced { models, .. } => models.iter().any(too_big),
+            _ => false,
+        };
+        if skip {
             self.invalidate_marks();
             return;
         }
@@ -341,6 +356,20 @@ impl History {
     /// Schritt geschlossen). `mergeable`: Änderungen des Assistenten dürfen sich noch
     /// [`MERGE_WINDOW`] lang anschließen.
     pub fn track_state(&mut self, id: ModelId, change: StateChange, before: ModelState, mergeable: bool) {
+        // nach dem Ersetzen neu erzeugte Stützen gehören zum Schritt des Ersetzens
+        if change == StateChange::GenerateSupports
+            && let Some(Action::ModelsReplaced { regen, merge_until, .. }) = self.history.back_mut()
+            && regen.contains(&id)
+            && merge_until.is_some_and(|t| Instant::now() < t)
+        {
+            regen.retain(|r| *r != id);
+            let mark = self.fresh_mark();
+            match self.marks.back_mut() {
+                Some(m) => *m = mark,
+                None => self.base_mark = mark,
+            }
+            return;
+        }
         // nach dem Bohren neu erzeugte Stützen gehören zum Schritt der Löcher
         let after_holes = change == StateChange::GenerateSupports
             && matches!(self.history.back(), Some(Action::ModelState { change: StateChange::Holes { .. }, .. }));
@@ -395,10 +424,15 @@ impl History {
     pub fn memory_size(&self, loaded_models: &HashMap<MeshId, usize>) -> usize {
         let mut models = 0;
         for action in self.history.iter().chain(self.future.iter()) {
-            if let Action::ModelRemoved { model, .. } = action
-                && !loaded_models.contains_key(&model.mesh.mesh_id())
-            {
-                models += model.mesh_memory_size();
+            let held: &[Model] = match action {
+                Action::ModelRemoved { model, .. } => std::slice::from_ref(&**model),
+                Action::ModelsReplaced { models, .. } => models,
+                _ => &[],
+            };
+            for model in held {
+                if !loaded_models.contains_key(&model.mesh.mesh_id()) {
+                    models += model.mesh_memory_size();
+                }
             }
         }
 
@@ -406,11 +440,41 @@ impl History {
     }
 }
 
+/// ORSA: Modell, das ⌘Z auf `action` wiederherstellt (gelöschtes Modell) – es wird danach
+/// ausgewählt.
+pub fn restored_by_undo(action: Option<&Action>) -> Option<ModelId> {
+    match action {
+        Some(Action::ModelRemoved { model, .. }) => Some(model.id),
+        _ => None,
+    }
+}
+
+/// ORSA: Ändert `action` die Plattform (Druckerwechsel, eigene Maße)?
+fn is_platform_change(action: Option<&Action>) -> bool {
+    matches!(
+        action,
+        Some(Action::SliceConfig(
+            SliceConfigAction::Platform(..) | SliceConfigAction::PlatformSize(_) | SliceConfigAction::PlatformResolution(_)
+        ))
+    )
+}
+
 impl<'a> HistoryRef<'a> {
     pub fn undo(&mut self) {
         let stand = matches!(self.history.back(), Some(Action::ModelState { .. }));
+        // ORSA: ein wiederhergestelltes Modell ist danach ausgewählt (wie vor dem Löschen)
+        let restored = restored_by_undo(self.history.back());
+        let platform = is_platform_change(self.history.back());
         let app = &mut *self.app;
         app.history.undo_in(&mut app.project);
+        if platform {
+            crate::interface::printer_select::sync_after_history(app);
+        }
+        if let Some(id) = restored
+            && app.project.models.iter().any(|m| m.id == id)
+        {
+            app.state.selected.select_model(id);
+        }
         // ORSA: Stützen-IDs der Auswahl gehören evtl. nicht mehr zum Stand, die Halt-Karte des
         // Assistenten ebenso nicht (sonst stünde nach ⌘Z noch die alte Anzahl da)
         if stand {
@@ -423,8 +487,12 @@ impl<'a> HistoryRef<'a> {
 
     pub fn redo(&mut self) {
         let stand = matches!(self.future.back(), Some(Action::ModelState { .. }));
+        let platform = is_platform_change(self.future.back());
         let app = &mut *self.app;
         app.history.redo_in(&mut app.project);
+        if platform {
+            crate::interface::printer_select::sync_after_history(app);
+        }
         if stand {
             app.state.selected_supports.clear();
             if let Some(live) = app.live.as_mut() {
@@ -471,6 +539,10 @@ impl Action {
             Self::ModelRemoved { model, .. } => {
                 ActionDescription::new(tr!("Removed Model")).with_extra(model.name.clone())
             }
+            Self::ModelsReplaced { models, .. } => {
+                let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+                ActionDescription::new(tr!("Replaced Model")).with_extra(names.join(", "))
+            }
             Self::CollectionAdded { .. } => ActionDescription::new(tr!("Created Collection")),
             Self::CollectionRemoved { collection, .. } => {
                 ActionDescription::new(tr!("Removed Collection")).with_extra(collection.name.clone())
@@ -487,7 +559,12 @@ impl Action {
                     AssistantChange::SupportsRemoved => tr!("Removed Supports (Assistant)"),
                     AssistantChange::Other => tr!("Changed by Assistant"),
                 },
-                StateChange::Holes { kind, assistant } => match (kind, assistant) {
+                StateChange::Holes { kind, assistant: false, one: true } => match kind {
+                    HoleChange::Drilled => tr!("Drilled Hole"),
+                    HoleChange::Removed => tr!("Removed Hole"),
+                    HoleChange::Changed => tr!("Changed Hole"),
+                },
+                StateChange::Holes { kind, assistant, .. } => match (kind, assistant) {
                     (HoleChange::Drilled, false) => tr!("Drilled Holes"),
                     (HoleChange::Removed, false) => tr!("Removed Holes"),
                     (HoleChange::Changed, false) => tr!("Changed Holes"),
@@ -511,6 +588,16 @@ impl Action {
                 let current = ModelState::of(model);
                 state.apply(model, &platform);
                 Some(Self::ModelState { id, change, state: Box::new(current), merge_until: None })
+            }
+            Self::ModelsReplaced { models, .. } => {
+                // jede Fassung behält ihre Lage, Stützen und Analyse – nur tauschen
+                let mut other = Vec::new();
+                for model in models {
+                    if let Some(slot) = app.models.iter_mut().find(|m| m.id == model.id) {
+                        other.push(mem::replace(slot, model));
+                    }
+                }
+                (!other.is_empty()).then_some(Self::ModelsReplaced { models: other, regen: Vec::new(), merge_until: None })
             }
             Self::ModelAdded { id } => {
                 let index = app.models.iter().position(|x| x.id == id)?;
@@ -543,6 +630,7 @@ impl SliceConfigAction {
     pub fn description(&self) -> ActionDescription {
         match self {
             Self::Mode(_) => ActionDescription::new(tr!("Changed Slice Mode")),
+            Self::Platform(..) => ActionDescription::new(tr!("Changed Printer")),
             Self::PlatformResolution(_) => ActionDescription::new(tr!("Changed Platform Resolution")),
             Self::PlatformSize(_) => ActionDescription::new(tr!("Changed Platform Size")),
             Self::SliceHeight(_) => ActionDescription::new(tr!("Changed Slice Height")),
@@ -563,6 +651,15 @@ impl SliceConfigAction {
 
         Some(match self {
             Self::Mode(mode) => Self::Mode(mem::replace(&mut slice_config.mode, mode)),
+            Self::Platform(resolution, size) => {
+                let old = Self::Platform(
+                    mem::replace(&mut slice_config.platform_resolution, resolution),
+                    mem::replace(&mut slice_config.platform_size, size),
+                );
+                // ORSA: „außerhalb des Bauraums“ passend zur zurückgeholten Platte
+                (app.models.iter_mut()).for_each(|m| m.update_oob(&size));
+                old
+            }
             Self::PlatformResolution(resolution) => Self::PlatformResolution(mem::replace(
                 &mut slice_config.platform_resolution,
                 resolution,
@@ -744,5 +841,35 @@ mod tests {
         let applied = history.last_step().unwrap();
         history.track_state(model.id, StateChange::Assistant(AssistantChange::SupportsCreated), state, false);
         assert_eq!(history.last_step(), Some(applied));
+    }
+
+    /// ORSA: Ersetzen ist EIN Schritt; die danach neu erzeugten Stützen gehen darin auf
+    /// (einmal je Modell), Rückgängig/Wiederholen tauschen die Fassungen.
+    #[test]
+    fn replace_is_one_step_with_regenerated_supports() {
+        let tri = |x: f32| slicer::geometry::mesh::Mesh::new(vec![nalgebra::Vector3::new(x, 0.0, 0.0); 3], vec![[0, 1, 2]]);
+        let mut project = Project::default();
+        let old = Model::from_mesh(tri(1.0)).with_name("alt".into());
+        let id = old.id;
+        let mut new = Model::from_mesh(tri(2.0)).with_name("neu".into());
+        new.id = id;
+        project.models.push(new);
+        let mut history = History::default();
+        let until = Some(Instant::now() + MERGE_WINDOW);
+        history.track(Action::ModelsReplaced { models: vec![old], regen: vec![id], merge_until: until });
+        let step = history.last_step();
+        let state = ModelState::of(&project.models[0]);
+        history.track_state(id, StateChange::GenerateSupports, state.clone(), false);
+        assert_eq!(history.history.len(), 1, "Stützen gehören zum Ersetzen");
+        assert_eq!(history.last_step(), step);
+        history.track_state(id, StateChange::GenerateSupports, state, false);
+        assert_eq!(history.history.len(), 2, "späteres Erzeugen ist ein eigener Schritt");
+
+        assert!(history.undo_in(&mut project));
+        assert!(history.undo_in(&mut project));
+        assert_eq!(project.models[0].name, "alt");
+        assert_eq!(project.models[0].id, id);
+        assert!(history.redo_in(&mut project));
+        assert_eq!(project.models[0].name, "neu");
     }
 }

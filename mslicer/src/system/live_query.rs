@@ -64,6 +64,10 @@ pub enum Query {
     Supports { id: Option<u32>, name: Option<String> },
     ListResins,
     SelectResin { name: String },
+    /// ORSA (D6): gewählter Drucker und Vorlagen
+    ListPrinters,
+    /// ORSA (D6): Drucker wählen (Name der Vorlage oder eines eigenen Druckers)
+    SelectPrinter { name: String },
     /// Chat-Block „Sichtflächen wählen“ zeigen (Antwort sofort; das Ergebnis kommt mit „Fertig“
     /// als Chat-Nachricht bzw. über `visible_faces`)
     PickVisibleFaces { question: Option<String>, name: Option<String> },
@@ -104,6 +108,10 @@ pub enum TipAction {
     ApplyHolePreview,
     /// Loch-Vorschau verwerfen (`"action":"discard_hole_preview"`)
     DiscardHolePreview,
+    /// ORSA (D6): Drucker wählen (`"action":{"select_printer":"Elegoo Saturn 4 Ultra 16K"}`)
+    SelectPrinter(String),
+    /// ORSA (D6): Druckerauswahl öffnen („Anderer …“, `"action":"choose_printer"`)
+    ChoosePrinter,
 }
 
 static CTX: OnceLock<Context> = OnceLock::new();
@@ -514,7 +522,12 @@ pub fn select_resin(app: &mut App, query: &str) -> Result<(String, Resin), Strin
 /// In der UI: beantwortet eine Anfrage.
 pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
     match query {
-        Query::ListModels => Ok(Reply::Json(json!({"models": models(app)}))),
+        Query::ListModels => Ok(Reply::Json(json!({
+            "models": models(app),
+            "printer": crate::interface::printer_select::printer_json(app),
+        }))),
+        Query::ListPrinters => Ok(Reply::Json(list_printers(app))),
+        Query::SelectPrinter { name } => select_printer(app, &name).map(Reply::Json),
         Query::ExportModel { name, id } => export(app, name.as_deref(), id),
         Query::Supports { id, name } => supports(app, id, name.as_deref()).map(Reply::Json),
         Query::ListResins => Ok(Reply::Json(list_resins(app))),
@@ -590,7 +603,56 @@ pub fn run_action(app: &mut App, action: TipAction) {
                 tracing::warn!("Loch-Vorschau verwerfen: {err}");
             }
         }
+        // Klick des Nutzers = bewusste Wahl (Chip danach neutral, Systemzeile im Chat)
+        TipAction::SelectPrinter(name) => {
+            if let Err(err) = select_printer(app, &name) {
+                app.assistant_chat.push_system(err);
+            }
+        }
+        TipAction::ChoosePrinter => crate::interface::printer_select::open_chooser(app, false),
     }
+}
+
+/// ORSA (D6): gewählter Drucker und alle Vorlagen (geprüfte zuerst).
+fn list_printers(app: &App) -> Value {
+    use crate::core::{config::printers::{format_key, resolve, search_presets}, selected::SelectedPrinter};
+    // Format als Schlüssel wie in printers.toml (`ctb-legacy` bleibt v4); `null` = unbekannt
+    let presets: Vec<Value> = search_presets("")
+        .into_iter()
+        .filter_map(|(i, j)| {
+            let brand = asset_data::DEFAULT_PRINTERS[i].0;
+            let p = resolve(&app.config, SelectedPrinter::Preset(i, j))?;
+            Some(json!({
+                "name": format!("{brand} {}", p.name),
+                "validated": p.validated,
+                "resolution_px": [p.resolution.x, p.resolution.y],
+                "size_mm": [p.volume.x.raw(), p.volume.y.raw(), p.volume.z.raw()],
+                "format": p.format.map(format_key),
+                "extension": p.format.map(|f| f.extension().to_owned()),
+            }))
+        })
+        .collect();
+    let own: Vec<Value> = (app.config.printers.iter())
+        .map(|p| json!({
+            "name": p.name,
+            "own": true,
+            "resolution_px": [p.resolution.x, p.resolution.y],
+            "format": p.format.map(format_key),
+        }))
+        .collect();
+    json!({
+        "printer": crate::interface::printer_select::printer_json(app),
+        "own": own,
+        "presets": presets,
+    })
+}
+
+/// ORSA (D6): Drucker nach Namen wählen (wie Übernehmen in der Auswahl).
+fn select_printer(app: &mut App, name: &str) -> Result<Value, String> {
+    let selected = crate::interface::printer_select::find_by_name(&app.config, name)
+        .ok_or_else(|| tr!("Unknown printer: {name}").replace("{name}", name))?;
+    crate::interface::printer_select::switch_printer(app, selected);
+    Ok(crate::interface::printer_select::printer_json(app))
 }
 
 /// Lage beim letzten Export (Rahmen von Claudes Koordinaten), sonst die aktuelle.
@@ -932,5 +994,10 @@ mod tests {
         assert_eq!(a, TipAction::ApplyPreview);
         let a: TipAction = serde_json::from_str(r#""discard_preview""#).unwrap();
         assert_eq!(a, TipAction::DiscardPreview);
+        // ORSA (D6): Druckerwahl im Auswahlblock
+        let a: TipAction = serde_json::from_str(r#"{"select_printer":"Elegoo Saturn 4 Ultra 16K"}"#).unwrap();
+        assert_eq!(a, TipAction::SelectPrinter("Elegoo Saturn 4 Ultra 16K".into()));
+        let a: TipAction = serde_json::from_str(r#""choose_printer""#).unwrap();
+        assert_eq!(a, TipAction::ChoosePrinter);
     }
 }

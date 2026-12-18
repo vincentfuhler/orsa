@@ -14,7 +14,7 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::{SocketAddr, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
 };
@@ -33,6 +33,48 @@ pub fn push(path: PathBuf) {
 /// Vorgemerkte Dateien abholen.
 pub fn take() -> Vec<PathBuf> {
     std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// ORSA: Absender einer von außen geöffneten Datei (nur für die Chat-Zeile).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender {
+    Fusion,
+    SolidCraft,
+    Unknown,
+}
+
+/// Absender nach dem Pfad – nur, wo er sicher erkennbar ist, sonst [`Sender::Unknown`]:
+/// - Fusion exportiert für „3D-Druck“ → Druckprogramm nach `$TMPDIR/Neutron/<Entwurf>.<3mf|stl|obj>`
+///   (macOS: `/var/folders/…/T/Neutron/`, gefunden in den Zuletzt-Listen von Bambu Studio und
+///   ELEGOO SatelLite); wiederholtes Senden hängt „ (1)“, „ (2)“ … an den Namen.
+/// - SolidCraft: nur Dateien in seinen eigenen Ordnern (`~/Library/Application Support/SolidCraft`,
+///   `~/Library/Caches/SolidCraft`) – sein Slicer-Ordner ist sonst nicht bekannt.
+pub fn sender_of(path: &Path) -> Sender {
+    if is_fusion_export(path) {
+        return Sender::Fusion;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let solidcraft = home.iter().flat_map(|h| {
+        [h.join("Library/Application Support/SolidCraft"), h.join("Library/Caches/SolidCraft")]
+    });
+    if solidcraft.into_iter().any(|dir| path.starts_with(dir)) {
+        return Sender::SolidCraft;
+    }
+    Sender::Unknown
+}
+
+/// Datei aus Fusions Export-Ordner `<temp>/Neutron/` (3D-Modell)?
+pub fn is_fusion_export(path: &Path) -> bool {
+    let model = (path.extension())
+        .is_some_and(|e| mesh_format::Format::from_extension(&e.to_string_lossy()).is_some());
+    let Some(dir) = path.parent() else { return false };
+    let in_neutron = dir.file_name().is_some_and(|n| n == "Neutron");
+    let Some(temp) = dir.parent() else { return false };
+    let system_temp = std::env::temp_dir();
+    let is_temp = temp == system_temp.as_path()
+        || temp.starts_with("/var/folders") && temp.ends_with("T")
+        || temp.starts_with("/private/var/folders") && temp.ends_with("T");
+    model && in_neutron && is_temp
 }
 
 /// Übergibt `paths` an eine laufende ORSA-Instanz am Live-Port. `true`, wenn sie alle Dateien
@@ -175,5 +217,27 @@ mod apple_events {
             // so lange wie die App.
             std::mem::forget(handler);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sender_by_path() {
+        let s = |p: &str| sender_of(Path::new(p));
+        let t = "/private/var/folders/1g/drxtxvz10795_fgs23x0384m0000gn/T";
+        assert_eq!(s(&format!("{t}/Neutron/HalterungKondensator (1).3mf")), Sender::Fusion);
+        assert_eq!(s("/var/folders/1g/abc/T/Neutron/Knopf S.stl"), Sender::Fusion);
+        // irgendein temporärer Ordner ist nicht Fusion
+        assert_eq!(s(&format!("{t}/Halter.3mf")), Sender::Unknown);
+        assert_eq!(s("/private/tmp/x.3mf"), Sender::Unknown);
+        assert_eq!(s("/tmp/Neutron/x.3mf"), Sender::Unknown);
+        assert_eq!(s("/var/folders/1g/abc/T/Neutron/notiz.txt"), Sender::Unknown);
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(s(&format!("{home}/Library/Application Support/SolidCraft/x/Halter.3mf")), Sender::SolidCraft);
+        assert_eq!(s(&format!("{home}/SolidCraft-Test/x.3mf")), Sender::Unknown);
+        assert_eq!(s("/Users/v/Downloads/Halter.3mf"), Sender::Unknown);
     }
 }

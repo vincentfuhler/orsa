@@ -11,6 +11,7 @@ members = [
     "format/goo_format",
     "format/mesh_format",
     "format/nanodlp_format",
+    "integrations",
     "mslicer",
     "remote_print",
     "slicer",
@@ -24,6 +25,7 @@ common = { path = "common" }
 ctb_format = { path = "format/ctb_format" }
 experimental = { path = "experimental" }
 goo_format = { path = "format/goo_format" }
+integrations = { path = "integrations" }
 mesh_format = { path = "format/mesh_format" }
 nanodlp_format = { path = "format/nanodlp_format" }
 remote_print = { path = "remote_print" }

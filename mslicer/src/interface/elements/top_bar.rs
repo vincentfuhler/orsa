@@ -29,12 +29,14 @@ use crate::{interface::popup::confirm_unsaved, system::windows::launch_install};
 
 const LINK_WEBSITE: &str = "https://mslicer.com";
 const LINK_ZULIP: &str = "https://mslicer.zulipchat.com";
+const LINK_ORSA_SOURCE: &str = "https://github.com/vincentfuhler/orsa";
+const LINK_ORSA_ISSUES: &str = "https://github.com/vincentfuhler/orsa/issues";
 const LINK_SOURCE_CODE: &str = "https://github.com/connorslade/mslicer";
 
 /// mslicer-ai: Titelzeile (ersetzt die klassische Menüzeile). Enthält nur, was nicht ins
 /// Menüband gehört: Datei-Menü (Projekt), Rückgängig/Wiederholen, Projektname,
 /// Hintergrundaufgaben, Hilfe, Einstellungen sowie rechts „Slicen“ (aus
-/// jedem Reiter erreichbar). Alles andere, auch die Druckerwahl (Slicen › Drucker), steht im
+/// jedem Reiter erreichbar) mit dem Drucker-Chip links daneben. Alles andere steht im
 /// Menüband. Den Assistent-Status zeigt allein der Kopf der Chat-Leiste.
 pub fn ui(app: &mut App, ctx: &Context) {
     shortcuts::handle(app, ctx);
@@ -65,6 +67,8 @@ pub fn ui(app: &mut App, ctx: &Context) {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     slice_button(app, ui, ctx);
+                    // ORSA (D3): Drucker-Chip links neben „Slicen“, in jedem Reiter
+                    crate::interface::printer_select::chip(app, ui);
                     ui.separator();
                     let tip = format!("{} ({})", tr!("Settings"), ctx.format_shortcut(&crate::interface::settings::SHORTCUT));
                     ui.button(egui_phosphor::regular::GEAR_SIX)
@@ -95,7 +99,11 @@ fn slice_button(app: &mut App, ui: &mut Ui, ctx: &Context) {
     if enabled {
         button = button.fill(ACCENT).stroke(Stroke::NONE);
     }
-    let response = ui.add_enabled(enabled, button);
+    let mut response = ui.add_enabled(enabled, button);
+    // ORSA (D2): ohne bewusst gewählten Drucker
+    if let Some(hint) = crate::interface::printer_select::slice_hint(app) {
+        response = response.on_hover_text(hint);
+    }
     let response = if app.is_slicing() {
         response.on_disabled_hover_text(tr!("Slicing…"))
     } else {
@@ -219,13 +227,31 @@ fn accessible_name(response: egui::Response, name: &str) -> egui::Response {
 
 fn help_menu(app: &mut App, ui: &mut Ui) {
     ui.menu_button(tr!("Help"), |ui| {
-        // ORSA: Verweise auf die Basis mslicer (Fehler in ORSA gehören nicht in deren Tracker)
-        link_button(ui, tr!("mslicer Homepage"), LINK_WEBSITE);
-        link_button(ui, tr!("mslicer Zulip Chat"), LINK_ZULIP);
-        link_button(ui, tr!("mslicer Source Code"), LINK_SOURCE_CODE);
+        // ORSA: jeder Eintrag schließt das Menü (sonst bliebe es hinter dem Dialog offen)
+        // ORSA-Einträge zuerst; Fehler in ORSA gehören in den ORSA-Tracker, nicht zu mslicer
+        let mut chosen = link_button(
+            ui,
+            tr!("Getting started with ORSA"),
+            super::welcome::getting_started_url(),
+        );
+        chosen |= link_button(ui, tr!("ORSA on GitHub"), LINK_ORSA_SOURCE);
+        chosen |= link_button(ui, tr!("Report a Problem"), LINK_ORSA_ISSUES);
 
         ui.separator();
-        app.config.ui.about |= ui.button(tr!("About ORSA")).clicked();
+        // Herkunft: ORSA basiert auf mslicer
+        ui.label(egui::RichText::new(tr!("Based on mslicer")).weak().small());
+        chosen |= link_button(ui, tr!("mslicer Homepage"), LINK_WEBSITE);
+        chosen |= link_button(ui, tr!("mslicer Zulip Chat"), LINK_ZULIP);
+        chosen |= link_button(ui, tr!("mslicer Source Code"), LINK_SOURCE_CODE);
+
+        ui.separator();
+        if ui.button(tr!("About ORSA")).clicked() {
+            app.config.ui.about = true;
+            chosen = true;
+        }
+        if chosen {
+            ui.close();
+        }
     });
 }
 

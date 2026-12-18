@@ -16,10 +16,14 @@ pub const ARROW_RIGHT: &str = egui_phosphor::regular::ARROW_RIGHT;
 pub const SHIFT: &str = egui_phosphor::regular::ARROW_FAT_UP;
 pub const OPTION: &str = egui_phosphor::regular::OPTION;
 
-/// Setzt Symbole in einen übersetzten Text ein: `{arrow}` → Pfeil, `{shift}` → ⇧, `{option}` → ⌥
-/// (als Phosphor-Symbol; so bleiben Schlüssel und Übersetzung im Katalog darstellbar).
+/// Rückschritt-Taste „⌫“ als Phosphor-Symbol (fehlt in der Standardschrift).
+pub const BACKSPACE: &str = egui_phosphor::regular::BACKSPACE;
+
+/// Setzt Symbole in einen übersetzten Text ein: `{arrow}` → Pfeil, `{shift}` → ⇧, `{option}` → ⌥,
+/// `{backspace}` → ⌫ (als Phosphor-Symbol; so bleiben Schlüssel und Übersetzung im Katalog
+/// darstellbar).
 pub fn symbols(text: &str) -> String {
-    text.replace("{arrow}", ARROW_RIGHT).replace("{shift}", SHIFT).replace("{option}", OPTION)
+    text.replace("{arrow}", ARROW_RIGHT).replace("{shift}", SHIFT).replace("{option}", OPTION).replace("{backspace}", BACKSPACE)
 }
 
 /// Schriften von ORSA: egui-Standard (Ubuntu, Emoji) plus Phosphor-Symbole.

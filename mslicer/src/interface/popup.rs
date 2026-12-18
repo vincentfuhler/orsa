@@ -311,6 +311,10 @@ fn drop_blocked_accesskit_actions(ctx: &Context) {
     });
 }
 
+/// ORSA: Mindesthöhe der Dialogknöpfe (Text senkrecht mittig) – gilt für alle Dialoge mit
+/// [`dialog_button`], [`dialog_buttons`] und [`armed_dialog_buttons`].
+pub const DIALOG_BUTTON_HEIGHT: f32 = 32.0;
+
 /// ORSA: Knopf eines Dialogs. `primary` = hervorgehobene Aktion: Return im obersten Dialog löst
 /// sie aus (siehe [`PopupManager::show`]). `true`, wenn geklickt bzw. ausgelöst.
 pub fn dialog_button(ui: &mut Ui, label: &str, primary: bool, min_size: egui::Vec2) -> bool {
@@ -320,6 +324,7 @@ pub fn dialog_button(ui: &mut Ui, label: &str, primary: bool, min_size: egui::Ve
     } else {
         Button::new(label)
     };
+    let min_size = vec2(min_size.x, min_size.y.max(DIALOG_BUTTON_HEIGHT));
     let clicked = ui.add(button.min_size(min_size)).clicked();
     let confirmed = primary
         && ui.ctx().data_mut(|d| d.remove_temp::<bool>(confirm_id())).unwrap_or(false)
@@ -327,7 +332,7 @@ pub fn dialog_button(ui: &mut Ui, label: &str, primary: bool, min_size: egui::Ve
     clicked || confirmed
 }
 
-/// ORSA: gleich breite Knopfreihe eines Dialogs (wie `components::button_row`); `primary` ist der
+/// ORSA: gleich breite Knopfreihe eines Dialogs; `primary` ist der
 /// Index der hervorgehobenen Aktion (Return), Esc schließt den Dialog ohne Aktion.
 pub fn dialog_buttons<const N: usize>(
     ui: &mut Ui,
@@ -343,6 +348,60 @@ pub fn dialog_buttons<const N: usize>(
                 callback();
             }
         }
+    });
+}
+
+/// ORSA: Knopfreihe eines Entscheidungsdialogs (Ersetzen?, Zusammenführen?, Einrichten?):
+/// Knopf-Ids fest aus `key` ([`crate::interface::chat::keyed`]), ein Klick zählt erst, wenn der
+/// Knopf [`crate::interface::chat::ARM_DELAY`] lang zu sehen war
+/// ([`crate::interface::chat::armed_click`], `what` benennt ihn im Log), Name für
+/// Bedienungshilfen = Beschriftung. Return löst `primary` aus, Esc schließt ohne Aktion.
+pub fn armed_dialog_buttons<const N: usize>(
+    ui: &mut Ui,
+    key: impl std::hash::Hash,
+    buttons: [(&str, &str, &mut dyn FnMut()); N],
+    primary: usize,
+) {
+    armed_dialog_buttons_enabled(ui, key, buttons, primary, [true; N]);
+}
+
+/// ORSA: wie [`armed_dialog_buttons`], einzelne Knöpfe gesperrt (`enabled[i] == false`: grau,
+/// kein Klick, kein Return, für Bedienungshilfen als gesperrt gemeldet).
+pub fn armed_dialog_buttons_enabled<const N: usize>(
+    ui: &mut Ui,
+    key: impl std::hash::Hash,
+    mut buttons: [(&str, &str, &mut dyn FnMut()); N],
+    primary: usize,
+    enabled: [bool; N],
+) {
+    use crate::interface::chat;
+    chat::keyed(ui, key, move |ui| {
+        ui.horizontal(move |ui| {
+            let spacing = ui.style().spacing.item_spacing.x;
+            let count = buttons.len() as f32;
+            let size = vec2((ui.available_width() - spacing * (count - 1.0)) / count, 0.0);
+            for (i, (label, what, callback)) in buttons.iter_mut().enumerate() {
+                let is_primary = i == primary;
+                let on = enabled[i];
+                let button = if is_primary && on {
+                    let visuals = &ui.visuals().selection;
+                    Button::new(RichText::new(*label).color(visuals.stroke.color)).fill(visuals.bg_fill)
+                } else {
+                    Button::new(*label)
+                };
+                let resp = ui.add_enabled(on, button.min_size(vec2(size.x, DIALOG_BUTTON_HEIGHT)));
+                let name = label.to_string();
+                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, on, &name));
+                let clicked = chat::armed_click(ui, &resp, what).is_some();
+                let confirmed = is_primary
+                    && on
+                    && ui.ctx().data_mut(|d| d.remove_temp::<bool>(confirm_id())).unwrap_or(false)
+                    && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+                if clicked || confirmed {
+                    callback();
+                }
+            }
+        });
     });
 }
 

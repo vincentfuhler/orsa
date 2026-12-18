@@ -336,6 +336,10 @@ fn card_with_footer<T>(
             // Eine Area begrenzt ihren Inhalt sonst auf die Größe des vorigen Frames – die Karte
             // könnte dann nie wachsen (z. B. beim Reiterwechsel).
             ui.set_max_size(vec2(width + 2.0, scroll_h + footer_h + 48.0));
+            // ORSA (M): nie breiter zeichnen als die Karte – ein zu breiter Inhalt (z. B. eine
+            // lange Zeile der Loch-Vorschau) schob sie sonst über den Chat
+            let clip = Rect::from_min_size(pos - vec2(1.0, 1.0), vec2(width + 4.0, f32::INFINITY));
+            ui.set_clip_rect(ui.clip_rect().intersect(clip));
             Frame::new()
                 .fill(st.fill)
                 .stroke(Stroke::new(1.0_f32, st.line))
@@ -637,7 +641,9 @@ pub(crate) fn assistant_supports(app: &App) -> Option<usize> {
 /// `bottom`: frei zu lassender Abstand unten (Rand, ggf. Assistent-Bereich samt Lücke).
 fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Style, bottom: f32) {
     let pos = viewport.min + vec2(MARGIN, MARGIN);
-    let max_h = viewport.height() - MARGIN - bottom - CARD_HEAD;
+    // ORSA: höchstens etwa die halbe Ansicht hoch, darüber scrollt die Liste (viele Teile
+    // würden sonst die Szene verdecken)
+    let max_h = (viewport.height() - MARGIN - bottom - CARD_HEAD).min((viewport.height() * 0.5).max(220.0));
     let st = *st;
     card(ctx, "mslicer_ai_objects", pos, LEFT_WIDTH, max_h, &st, tr!("Objects"), |ui| {
         ui.add_space(6.0);
@@ -651,24 +657,28 @@ fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &St
         let focus = focus_model(app);
         let mut delete = None;
 
-        // Sammlungen mit ihren Modellen, danach die übrigen
-        for c in 0..app.project.collections.len() {
-            if c >= app.project.collections.len() {
-                break;
-            }
-            let coll = &app.project.collections[c];
-            let (cid, collapsed) = (coll.id, coll.collapsed);
-            let members: Vec<usize> = (0..app.project.models.len()).filter(|&i| app.project.models[i].collection == Some(cid)).collect();
-            collection_row(app, ui, &st, c, members.len());
-            if !collapsed {
-                for i in members {
-                    model_entry(app, ui, &st, i, 26.0, focus, tab, &mut delete);
+        // ORSA: in der Reihenfolge der Modelle – eine Sammlung steht dort, wo ihr erstes Modell
+        // steht (neue Modelle und Gruppen also immer unten); leere Sammlungen am Ende
+        for entry in object_order(&app.project.models.iter().map(|m| m.collection).collect::<Vec<_>>(), &app.project.collections.iter().map(|c| c.id).collect::<Vec<_>>()) {
+            match entry {
+                ObjectEntry::Model(i) => {
+                    if app.project.models.get(i).is_some() {
+                        model_entry(app, ui, &st, i, 12.0, focus, tab, &mut delete);
+                    }
                 }
-            }
-        }
-        for i in 0..app.project.models.len() {
-            if app.project.models.get(i).is_some_and(|m| m.collection.is_none()) {
-                model_entry(app, ui, &st, i, 12.0, focus, tab, &mut delete);
+                ObjectEntry::Collection(c, members) => {
+                    if c >= app.project.collections.len() || members.iter().any(|&i| i >= app.project.models.len()) {
+                        continue;
+                    }
+                    let ids: Vec<ModelId> = members.iter().map(|&i| app.project.models[i].id).collect();
+                    let collapsed = app.project.collections[c].collapsed;
+                    collection_row(app, ui, &st, c, &ids);
+                    if !collapsed {
+                        for i in members {
+                            model_entry(app, ui, &st, i, 26.0, focus, tab, &mut delete);
+                        }
+                    }
+                }
             }
         }
         ui.add_space(6.0);
@@ -690,20 +700,69 @@ fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &St
     });
 }
 
-fn collection_row(app: &mut App, ui: &mut Ui, st: &Style, c: usize, count: usize) {
+/// Kopfzeile einer Sammlung: Pfeil klappt auf/zu, Klick auf den Namen wählt alle Teile
+/// (⇧: zur Auswahl dazu).
+/// ORSA: Eintrag der Objekte-Karte.
+#[derive(Debug, PartialEq)]
+enum ObjectEntry {
+    Model(usize),
+    /// Sammlung (Index) mit den Indizes ihrer Modelle
+    Collection(usize, Vec<usize>),
+}
+
+/// ORSA: Reihenfolge der Objekte-Karte aus der Sammlung jedes Modells (`models`) und den
+/// Sammlungen: Modelle in Projektreihenfolge, eine Sammlung beim ersten ihrer Modelle (mit allen
+/// Mitgliedern), leere Sammlungen am Ende. Modelle mit unbekannter Sammlung stehen für sich.
+fn object_order(models: &[Option<crate::core::project::CollectionId>], collections: &[crate::core::project::CollectionId]) -> Vec<ObjectEntry> {
+    let mut out = Vec::new();
+    let mut shown = vec![false; collections.len()];
+    for (i, coll) in models.iter().enumerate() {
+        match coll.and_then(|id| collections.iter().position(|c| *c == id)) {
+            Some(c) if shown[c] => {}
+            Some(c) => {
+                shown[c] = true;
+                let members = (0..models.len()).filter(|&j| models[j] == Some(collections[c])).collect();
+                out.push(ObjectEntry::Collection(c, members));
+            }
+            None => out.push(ObjectEntry::Model(i)),
+        }
+    }
+    (0..collections.len()).filter(|&c| !shown[c]).for_each(|c| out.push(ObjectEntry::Collection(c, Vec::new())));
+    out
+}
+
+fn collection_row(app: &mut App, ui: &mut Ui, st: &Style, c: usize, members: &[ModelId]) {
+    let count = members.len();
+    let all_selected = count > 0 && members.iter().all(|id| app.state.selected.contains_model(*id));
     let coll = &mut app.project.collections[c];
     let (rect, resp) = ui.allocate_exact_size(vec2(LEFT_WIDTH, 26.0), Sense::click());
-    if resp.hovered() {
+    let caret = Rect::from_min_max(rect.min, pos2(rect.left() + 28.0, rect.bottom()));
+    let caret_resp = ui.interact(caret, resp.id.with("caret"), Sense::click());
+    let label = format!("{} ({count})", coll.name);
+    let toggle_name = if coll.collapsed { tr!("Expand group") } else { tr!("Collapse group") };
+    caret_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{toggle_name}: {label}")));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    if all_selected {
+        ui.painter().rect_filled(rect, 0.0, st.head_bg);
+        ui.painter().vline(rect.left() + 1.0, rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
+    } else if resp.hovered() || caret_resp.hovered() {
         ui.painter().rect_filled(rect, 0.0, st.head_bg.gamma_multiply(0.6));
     }
     let arrow = if coll.collapsed { egui_phosphor::regular::CARET_RIGHT } else { egui_phosphor::regular::CARET_DOWN };
     let p = ui.painter();
     p.text(rect.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, format!("{arrow} {}", coll.name), egui::FontId::proportional(12.5), st.value);
     p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, crate::i18n::thousands(count), egui::FontId::proportional(12.0), st.weak);
-    if resp.clicked() {
+    if caret_resp.on_hover_text(toggle_name).clicked() {
         coll.collapsed ^= true;
+    } else if resp.clicked() {
+        let shift = ui.input(|x| x.modifiers.shift);
+        if !shift {
+            app.state.selected.clear();
+        }
+        members.iter().for_each(|id| app.state.selected.select_model(*id));
     }
-    let id = coll.id;
+    let resp = resp.on_hover_text(tr!("Click selects all parts · arrow expands or collapses"));
+    let id = app.project.collections[c].id;
     resp.context_menu(|ui| {
         ui.set_min_width(220.0);
         crate::interface::panels::models::collection_properties(app, ui, id);
@@ -752,7 +811,15 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
     let mut tooltip = None;
     let model = &mut app.project.models[i];
     let faces = crate::i18n::count(model.mesh.face_count(), tr!("triangle"), tr!("triangles"));
-    let right = p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, &faces, egui::FontId::proportional(11.5), st.weak);
+    let mut right = p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, &faces, egui::FontId::proportional(11.5), st.weak);
+    // ORSA (L6): gebohrtes Modell entspricht nicht mehr der Datei – Etikett „bearbeitet“
+    let mut tag_tip = None;
+    if model.holes.count() > 0 {
+        right = holes::edited_tag(ui, st, rect, right);
+        if resp.hover_pos().is_some_and(|q| right.contains(q)) {
+            tag_tip = Some(tr!("Holes drilled – the mesh differs from the original file. Restore Original removes them.").to_owned());
+        }
+    }
 
     let name_rect = Rect::from_min_max(pos2(rect.left() + left, rect.top()), pos2(right.left() - 8.0, rect.bottom()));
     if matches!(model.ui.rename, RenameState::None) {
@@ -767,9 +834,15 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         let galley = ui.painter().layout_no_wrap(short.clone(), font, color);
         let y = name_rect.center().y - galley.size().y / 2.0;
         ui.painter().with_clip_rect(name_rect).galley(pos2(name_rect.left(), y), galley, color);
+        // ORSA: voller Name (falls gekürzt) und Quelldatei im Tooltip
+        let mut tip = Vec::new();
         if short != name {
-            tooltip = Some(name);
+            tip.push(name);
         }
+        if let Some(file) = &model.file {
+            tip.push(file.display().to_string());
+        }
+        tooltip = (!tip.is_empty()).then(|| tip.join("\n"));
     } else {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name_rect.shrink2(vec2(0.0, 3.0))));
         let text_edit = TextEdit::singleline(&mut model.name).desired_width(name_rect.width()).show(&mut child);
@@ -785,7 +858,7 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         history_tracked_model((editing, &mut child, &mut app.history), (id, || ModelAction::Name(model.name.clone())));
     }
 
-    let resp = match tooltip {
+    let resp = match tag_tip.or(tooltip) {
         Some(name) => resp.on_hover_text(name),
         None => resp,
     };
@@ -915,7 +988,7 @@ fn model_menu(app: &mut App, ui: &mut Ui, i: usize, delete: &mut Option<ModelId>
     }
     if ui.button(tr!("Replace")).clicked() {
         let name = app.project.models[i].name.clone();
-        app.tasks.add(FileDialog::pick_file((tr!("Mesh"), &["stl", "obj"]), move |_app, path, tasks| {
+        app.tasks.add(FileDialog::pick_file((tr!("Mesh"), &mesh_format::Format::EXTENSIONS), move |_app, path, tasks| {
             tasks.push(Box::new(ReloadModel::new(id, name, path.to_path_buf())));
         }));
         ui.close();
@@ -938,6 +1011,17 @@ fn keybinds(app: &mut App, ctx: &Context) {
     // Texteingabe aktiv oder Stützen-Modus (dort löscht Entf die gewählten Stützen)
     if ctx.wants_keyboard_input() || app.state.tool == Tool::Support {
         return;
+    }
+    let kb = &app.config.keybinds;
+    // ORSA (L3): Im Modus „Loch setzen“, mit offener Loch-Vorschau oder gewähltem Loch löschen
+    // ⌘⌫ bzw. Entf ein Loch – nie das Modell; ohne gewähltes Loch nur ein Hinweis
+    if crate::interface::holes::delete_keys_for_holes(app) {
+        let delete = kb.consume(ctx, Keybind::Delete) || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+        if delete {
+            tracing::info!("Loch löschen über Tastatur");
+            crate::interface::holes::delete_selected(app);
+            return;
+        }
     }
     let kb = &app.config.keybinds;
     let selected: Vec<_> = app.state.selected.selected_models().collect();
@@ -1558,6 +1642,7 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
         }
         None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
     });
+    stale_slice_note(app, ui);
 }
 
 fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
@@ -1586,6 +1671,7 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
         }
         None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
     });
+    stale_slice_note(app, ui);
 
     fold(ui, st, "mslicer_ai_result_details", tr!("Details"), |ui| {
         let cfg = &app.project.slice_config;
@@ -1619,6 +1705,17 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
             });
         }
     });
+}
+
+/// ORSA (D5): Slice-Ergebnis passt nicht mehr zur Platte (Drucker gewechselt).
+fn stale_slice_note(app: &App, ui: &mut Ui) {
+    if let Some(text) = crate::interface::printer_select::stale_note(app) {
+        let color = crate::interface::theme::warn_text_for(ui.visuals());
+        Frame::new().inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+            ui.set_width(RIGHT_WIDTH - 24.0);
+            ui.add(Label::new(RichText::new(format!("{} {text}", egui_phosphor::regular::WARNING)).size(12.0).color(color)).wrap());
+        });
+    }
 }
 
 /// Einklappbarer Abschnitt der Ergebnis-Karte (Kopfzeile „▸ DETAILS“, anfangs zu).
@@ -1808,6 +1905,18 @@ fn view_result(app: &mut App, ui: &mut Ui, st: &Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ORSA (O): Gruppen stehen beim ersten ihrer Modelle – neu geöffnete also unten.
+    #[test]
+    fn object_order_appends_groups_where_they_were_added() {
+        use crate::core::project::CollectionId;
+        let (a, b) = (CollectionId::new(), CollectionId::new());
+        let order = object_order(&[None, Some(a), Some(a), None, Some(a)], &[b, a]);
+        assert_eq!(
+            order,
+            vec![ObjectEntry::Model(0), ObjectEntry::Collection(1, vec![1, 2, 4]), ObjectEntry::Model(3), ObjectEntry::Collection(0, vec![])]
+        );
+    }
     use crate::interface::theme::contrast;
 
     #[test]

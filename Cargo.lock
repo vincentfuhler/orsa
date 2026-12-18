@@ -2940,6 +2940,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "integrations"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "interpolate_name"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3358,6 +3367,8 @@ dependencies = [
  "anyhow",
  "common",
  "nalgebra 0.34.1",
+ "quick-xml 0.37.5",
+ "zip",
 ]
 
 [[package]]
@@ -3475,6 +3486,7 @@ dependencies = [
  "holes",
  "image",
  "imageproc",
+ "integrations",
  "itertools 0.14.0",
  "mesh_format",
  "meshkit",

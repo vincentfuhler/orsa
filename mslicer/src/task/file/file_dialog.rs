@@ -41,14 +41,39 @@ impl FileDialog {
     }
 
     pub fn save_file(
-        (name, extensions): (impl Into<String>, &[impl ToString]),
+        filter: (impl Into<String>, &[impl ToString]),
         callback: impl FnOnce(&mut TaskApp, &Path, &mut Vec<Box<dyn Task>>) + 'static,
     ) -> Self {
-        let file = AsyncFileDialog::new()
-            .add_filter(name, extensions)
-            .save_file();
-        Self::new(file, callback)
+        Self::save_file_with(filter, SaveOptions::default(), callback)
     }
+
+    /// ORSA: wie [`Self::save_file`], mit Titel (unter macOS als Hinweis im Dialog, z. B. „Netz
+    /// exportieren – inkl. 2 Löcher“), vorgeschlagenem Dateinamen und Startordner.
+    pub fn save_file_with(
+        (name, extensions): (impl Into<String>, &[impl ToString]),
+        options: SaveOptions,
+        callback: impl FnOnce(&mut TaskApp, &Path, &mut Vec<Box<dyn Task>>) + 'static,
+    ) -> Self {
+        let mut dialog = AsyncFileDialog::new().add_filter(name, extensions);
+        if let Some(title) = options.title {
+            dialog = dialog.set_title(title);
+        }
+        if let Some(file_name) = options.file_name {
+            dialog = dialog.set_file_name(file_name);
+        }
+        if let Some(directory) = options.directory {
+            dialog = dialog.set_directory(directory);
+        }
+        Self::new(dialog.save_file(), callback)
+    }
+}
+
+/// ORSA: Vorgaben für [`FileDialog::save_file_with`] (alles optional).
+#[derive(Clone, Debug, Default)]
+pub struct SaveOptions {
+    pub title: Option<String>,
+    pub file_name: Option<String>,
+    pub directory: Option<std::path::PathBuf>,
 }
 
 impl MultiFileDialog {

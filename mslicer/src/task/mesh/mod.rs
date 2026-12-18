@@ -11,7 +11,7 @@ mod split_bodies;
 pub use self::{
     acceleration_structures::BuildAccelerationStructures, analysis::MeshAnalysis,
     auto_layout::AutoLayout, flip_winding::FlipWinding, generate::GenerateMesh,
-    generate_supports::{GenerateSupports, stale_risk_checks}, holes::{DrillDone, DrillHoles, HolePreviewTask}, repair::MeshRepair, split_bodies::SplitBodies,
+    generate_supports::{GenerateSupports, stale_risk_checks}, holes::{BuildHoleProbes, DrillDone, DrillHoles, HolePreviewTask}, repair::MeshRepair, split_bodies::SplitBodies,
 };
 
 #[cfg(test)]

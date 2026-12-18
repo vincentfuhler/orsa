@@ -153,11 +153,13 @@ fn main() -> Result<()> {
             if args.live || app.config.ui.assistant {
                 crate::system::live::connect(&mut app);
             }
-            open.start(&mut app);
+            open.announced().start(&mut app);
             system::live_query::set_context(&cc.egui_ctx);
             if migrated {
                 app.assistant_chat.push_system(tr!("Settings taken over from mslicer"));
             }
+            // ORSA (D4): Text der einmaligen Druckerrückfrage
+            app.state.printer_ui.from_mslicer = migrated || system::legacy_config_exists();
 
             Ok(Box::new(app))
         }),

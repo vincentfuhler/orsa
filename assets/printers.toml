@@ -1,7 +1,10 @@
+# `format` (ORSA): Ausgabeformat des Druckers – `goo`, `ctb` (verschlüsselt, v5), `ctb-legacy`
+# (unverschlüsselt, v4) oder `nanodlp`. Nur eintragen, wo es sicher bekannt ist; ohne Eintrag gilt
+# der bisherige Standard (.goo).
 Elegoo = [
     { name = "Jupiter Se",         resolution = [ 5448, 3064], volume = [277.848, 156.264, 300.0] },
     { name = "Jupiter",            resolution = [ 5448, 3064], volume = [277.848, 156.264, 300.0] },
-    { name = "Mars 2 Pro",         resolution = [ 1620, 2560], volume = [ 82.620, 130.560, 160.0], validated = true },
+    { name = "Mars 2 Pro",         resolution = [ 1620, 2560], volume = [ 82.620, 130.560, 160.0], validated = true, format = "ctb-legacy" },
     { name = "Mars 2",             resolution = [ 1620, 2560], volume = [ 82.620, 130.560, 150.0] },
     { name = "Mars 3 Pro",         resolution = [ 4098, 2560], volume = [143.430,  89.600, 175.0] },
     { name = "Mars 3",             resolution = [ 4098, 2560], volume = [143.430,  89.600, 175.0] },
@@ -17,7 +20,7 @@ Elegoo = [
     { name = "Saturn 2",           resolution = [ 7680, 4320], volume = [218.880, 123.120, 250.0] },
     { name = "Saturn 3 Ultra",     resolution = [11520, 5120], volume = [218.880, 122.880, 260.0], validated = true },
     { name = "Saturn 3",           resolution = [11520, 5120], volume = [218.880, 122.880, 250.0] },
-    { name = "Saturn 4 Ultra 16K", resolution = [15120, 6230], volume = [211.680, 118.370, 220.0], validated = true },
+    { name = "Saturn 4 Ultra 16K", resolution = [15120, 6230], volume = [211.680, 118.370, 220.0], validated = true, format = "goo" },
     { name = "Saturn 4 Ultra",     resolution = [11520, 5120], volume = [218.880, 122.880, 220.0] },
     { name = "Saturn 4",           resolution = [11520, 5120], volume = [218.880, 122.880, 220.0] },
     { name = "Saturn 8K",          resolution = [ 7680, 4320], volume = [218.880, 123.120, 210.0] },

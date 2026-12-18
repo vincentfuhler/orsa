@@ -253,7 +253,7 @@ fn suggest_at_trap_zone_then_drill_as_task() {
     assert!(ZoneFilter::of_zone(&span).is_none(), "nur Saugnapf, Harzfalle, Hohlraum");
 
     // Klick 1: „Loch vorschlagen“ – im Hintergrund, danach Vorschau
-    let task = crate::task::HolePreviewTask::new_preview(model, PreviewJob::Suggest(Some(filter)));
+    let task = crate::task::HolePreviewTask::new_preview(model, PreviewJob::Suggest(Some(filter), holes::DEFAULT_DIAMETER_MM));
     assert_eq!(model.holes.busy, Some(HoleBusy::Suggesting));
     run(&mut project, &mut history, vec![Box::new(task)]);
     let model = project.model(id).unwrap();
@@ -287,7 +287,7 @@ fn suggest_at_trap_zone_then_drill_as_task() {
     let focus = state.hole_focus.expect("Kamera fährt zum Loch (H4)");
     assert!((focus.at - Vector3::from(world[0].at_mm)).norm() < 1e-3);
     let step = history.last_step();
-    assert_eq!(state.chat_notes, vec![(format!("{} 1", tr!("Holes drilled:")), step)]);
+    assert_eq!(state.chat_notes, vec![(tr!("Drilled Hole").to_owned(), step)], "Chat wie der Verlauf (D)");
     assert!(step.is_some());
     assert_eq!(history.history.len(), steps0 + 1, "Löcher und neue Stützen: ein Schritt");
     assert_eq!(history.last_step(), step, "neue Stützen gehören zum Schritt der Löcher");
@@ -303,7 +303,7 @@ fn suggest_at_trap_zone_then_drill_as_task() {
 fn too_small_hole_leaves_rest_and_enlarge_replaces() {
     let (mut project, id, mut history) = trap_project();
     let model = project.model(id).unwrap();
-    let PreviewOutcome { holes: suggested, .. } = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None)).unwrap();
+    let PreviewOutcome { holes: suggested, .. } = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None, holes::DEFAULT_DIAMETER_MM)).unwrap();
     let small = Hole { diameter_mm: 0.5, ..suggested.into_iter().find(|h| h.purpose == HolePurpose::Drain).expect("Ablauf") };
     let out = compute_preview(&model.mesh, &[], &[], &PreviewJob::Holes(vec![small.clone()])).unwrap();
     let rest = out.effects.iter().find(|e| e.kind == analyze::PocketKind::ResinTrap).expect("Harzfalle betroffen");
@@ -329,7 +329,7 @@ fn preview_discard_and_reselect() {
     let (mut project, id, mut history) = trap_project();
     let model = project.model(id).unwrap();
     let (inner0, steps0) = (model.mesh.inner().clone(), history.history.len());
-    let hole = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None)).unwrap();
+    let hole = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None, holes::DEFAULT_DIAMETER_MM)).unwrap();
     assert!(!hole.holes.is_empty());
     set_preview(model, hole.holes.clone(), hole.effects.clone(), true);
     assert!(Arc::ptr_eq(model.mesh.inner(), &inner0));
@@ -365,12 +365,18 @@ fn drill_origin_assistant_and_user() {
     for assistant in [true, false] {
         let (mut project, id, mut history) = trap_project();
         let model = project.model(id).unwrap();
-        let hole = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None)).unwrap();
+        let hole = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None, holes::DEFAULT_DIAMETER_MM)).unwrap();
+        let one = hole.holes.len() == 1;
         set_preview(model, hole.holes, hole.effects, true);
         let task = crate::task::DrillHoles::from_preview(model, assistant, None).unwrap();
         run(&mut project, &mut history, vec![Box::new(task)]);
         let expect = if assistant { Origin::Assistant } else { Origin::Ribbon };
-        let label = if assistant { tr!("Drilled Holes (Assistant)") } else { tr!("Drilled Holes") };
+        // L3: ein Loch heißt „Loch gebohrt“; der Assistent bleibt bei „Löcher gebohrt (Assistent)“
+        let label = match (assistant, one) {
+            (true, _) => tr!("Drilled Holes (Assistant)"),
+            (false, true) => tr!("Drilled Hole"),
+            (false, false) => tr!("Drilled Holes"),
+        };
         let check = |project: &mut Project, history: &History| {
             let model = project.model(id).unwrap();
             assert_eq!(model.supports.origin(), expect, "Herkunft (Assistent: {assistant})");
@@ -383,4 +389,163 @@ fn drill_origin_assistant_and_user() {
         assert!(history.redo_in(&mut project));
         check(&mut project, &history);
     }
+}
+
+// ---------------------------------------------------------------- Menüband L1, Export L6
+
+/// L1 „Alle entfernen“ / L6 „Original wiederherstellen“: EIN Verlaufsschritt („Löcher
+/// entfernt“); danach ist das Modell das Original (dasselbe Netz, ursprüngliche Dreiecksanzahl,
+/// kein gemerktes Original → kein „bearbeitet“), eine offene Vorschau ist zu. ⌘Z bringt alle
+/// Löcher zurück, ⇧⌘Z entfernt sie wieder. Ohne Löcher: Fehler, kein Schritt.
+#[test]
+fn remove_all_is_one_step_and_restores_original() {
+    use crate::core::history::{Action, HoleChange};
+    let (mut project, id) = cup_project();
+    let mut history = History::default();
+    let model = project.model(id).unwrap();
+    let (faces0, inner0) = (model.mesh.face_count(), model.mesh.inner().clone());
+    assert!(remove_all(&mut project, &mut history, id).is_err(), "ohne Löcher nichts zu entfernen");
+    assert_eq!(history.history.len(), 0);
+
+    let side = Hole { id: 2, at_mm: [12.0, 0.0, 10.0], dir: [-1.0, 0.0, 0.0], diameter_mm: 3.0, depth_mm: 3.0, purpose: HolePurpose::Drain };
+    drill_holes(&mut project, &mut history, id, vec![floor_hole(1), side], false, Vec::new(), false).unwrap();
+    let model = project.model(id).unwrap();
+    let (drilled, list) = (model.mesh.face_count(), model.holes.list().to_vec());
+    assert!(drilled > faces0 && list.len() == 2 && model.holes.original().is_some());
+    set_preview(model, vec![floor_hole(3)], Vec::new(), false);
+
+    let done = remove_all(&mut project, &mut history, id).unwrap();
+    assert_eq!((done.reply["holes"].as_u64(), done.reply["triangles"].as_u64()), (Some(0), Some(faces0 as u64)));
+    assert_eq!(history.history.len(), 2, "Bohren + Entfernen");
+    assert!(
+        matches!(history.history.back(), Some(Action::ModelState { change: StateChange::Holes { kind: HoleChange::Removed, assistant: false, .. }, .. })),
+        "ein Schritt „Löcher entfernt“"
+    );
+    let original = |m: &Model| {
+        assert_eq!((m.holes.count(), m.mesh.face_count()), (0, faces0), "ursprüngliche Dreiecksanzahl");
+        assert!(Arc::ptr_eq(m.mesh.inner(), &inner0), "dasselbe Netz wie vor dem Bohren");
+        assert!(m.holes.original().is_none() && m.holes.wall_ranges().is_empty(), "nicht mehr bearbeitet");
+    };
+    let model = project.model(id).unwrap();
+    original(model);
+    assert!(model.holes.preview.is_none() && model.holes.drilled_at.is_none(), "Vorschau zu, keine Rückmeldung „behoben“");
+    assert!(remove_all(&mut project, &mut history, id).is_err(), "zweimal geht nicht");
+    assert_eq!(history.history.len(), 2);
+
+    // ⌘Z: beide Löcher wieder da; ⇧⌘Z: wieder das Original
+    assert!(history.undo_in(&mut project));
+    let model = project.model(id).unwrap();
+    assert_eq!((model.holes.list(), model.mesh.face_count()), (&list[..], drilled));
+    assert!(model.holes.original().is_some_and(|o| Arc::ptr_eq(o, &inner0)));
+    assert!(history.redo_in(&mut project));
+    original(project.model(id).unwrap());
+    // ganz zurück: vor dem Bohren
+    assert!(history.undo_in(&mut project) && history.undo_in(&mut project));
+    original(project.model(id).unwrap());
+}
+
+/// L1: Ø-Feld 1,5–8 mm (1,5 = kleinster Ø, durch den Harz noch abläuft); Unsinn ergibt den
+/// Standard. Vorschläge bekommen den gewünschten Ø – außer die Engine musste kleiner werden.
+#[test]
+fn ribbon_diameter_clamp_and_suggestions() {
+    assert_eq!(RIBBON_DIAMETER, holes::MIN_DRAIN_DIAMETER_MM..=8.0);
+    assert_eq!(*RIBBON_DIAMETER.start(), 1.5);
+    for (d, want) in [(3.0, 3.0), (1.5, 1.5), (1.49, 1.5), (0.5, 1.5), (-2.0, 1.5), (8.0, 8.0), (12.0, 8.0), (5.25, 5.25)] {
+        assert_eq!(clamp_diameter(d), want, "{d}");
+    }
+    for d in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(clamp_diameter(d), holes::DEFAULT_DIAMETER_MM);
+    }
+    // Engine mit Standard-Ø: der gewünschte; Engine kleiner (passt nicht): höchstens ihr Ø
+    assert_eq!(suggested_diameter(3.0, 3.0), 3.0);
+    assert_eq!(suggested_diameter(3.0, 5.0), 5.0);
+    assert_eq!(suggested_diameter(3.0, 0.2), 1.5);
+    assert_eq!(suggested_diameter(2.5, 3.0), 2.5);
+    assert_eq!(suggested_diameter(2.5, 2.0), 2.0);
+    assert_eq!(suggested_diameter(2.0, 6.0), 2.0);
+
+    // „Löcher vorschlagen“ mit Ø 4: gleiche Orte, Ø nach der Regel (Weltlage)
+    let (project, id, _) = trap_project();
+    let model = &project.models[project.models.iter().position(|m| m.id == id).unwrap()];
+    let base = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None, holes::DEFAULT_DIAMETER_MM)).unwrap();
+    let big = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None, 4.0)).unwrap();
+    assert!(!base.holes.is_empty() && base.holes.len() == big.holes.len());
+    for (a, b) in base.holes.iter().zip(&big.holes) {
+        assert_eq!(a.at_mm, b.at_mm);
+        let (wa, wb) = (to_world(&model.mesh, std::slice::from_ref(a)), to_world(&model.mesh, std::slice::from_ref(b)));
+        assert!((wb[0].diameter_mm - suggested_diameter(wa[0].diameter_mm, 4.0)).abs() < 1e-3, "{} → {}", wa[0].diameter_mm, wb[0].diameter_mm);
+    }
+    assert!(!big.effects.is_empty(), "Vorher/Nachher mit dem neuen Ø");
+}
+
+/// L1: Ø-Feld bei offener Vorschau – Löcher mit dem Ø in Weltlage (bei skaliertem Modell im Netz
+/// entsprechend kleiner), Ort und Richtung bleiben.
+#[test]
+fn resized_preview_holes_follow_scale() {
+    let (mut project, id) = cup_project();
+    let platform = project.slice_config.platform_size;
+    let model = project.model(id).unwrap();
+    model.set_scale(&platform, Vector3::repeat(2.0));
+    let list = vec![floor_hole(1), Hole { id: 2, diameter_mm: 2.0, ..floor_hole(2) }];
+    let out = resized(&model.mesh, &list, 5.0);
+    assert_eq!(out.len(), 2);
+    for (a, b) in list.iter().zip(&out) {
+        assert_eq!((a.id, a.at_mm, a.dir, a.depth_mm), (b.id, b.at_mm, b.dir, b.depth_mm));
+        assert!((b.diameter_mm - 2.5).abs() < 1e-4, "Netz: 5 mm / Skalierung 2");
+        assert!((to_world(&model.mesh, std::slice::from_ref(b))[0].diameter_mm - 5.0).abs() < 1e-3);
+    }
+    assert!(resized(&model.mesh, &list, 20.0).iter().all(|h| (h.diameter_mm - 4.0).abs() < 1e-4), "begrenzt auf 8 mm");
+}
+
+/// L1/L6 mit Stützen: „Alle entfernen“ erzeugt die Stützen mit denselben Einstellungen neu (wie
+/// das Bohren) – ein Verlaufsschritt. Danach dieselben Stützen und Risiken wie vor dem Bohren
+/// (keine Lücke, wo das Loch war); ⌘Z bringt Löcher und die Stützen des gebohrten Modells zurück.
+#[test]
+fn remove_all_regenerates_supports_in_one_step() {
+    let (mut project, id, mut history) = trap_project();
+    let zones = |m: &Model| {
+        let mut z: Vec<String> = m.supports.risks().expect("Risikokarte").zones.iter().map(|z| format!("{:?} {:?}", z.kind, z.level)).collect();
+        z.sort();
+        z
+    };
+    let model = project.model(id).unwrap();
+    let (supports0, zones0, params0) = (model.supports.snapshot(), zones(model), model.supports.active().unwrap().params.clone());
+    let out = compute_preview(&model.mesh, &[], &[], &PreviewJob::Suggest(None, holes::DEFAULT_DIAMETER_MM)).unwrap();
+    let task = crate::task::DrillHoles::start(model, out.holes, true, out.effects, false, None);
+    run(&mut project, &mut history, vec![Box::new(task)]);
+    let model = project.model(id).unwrap();
+    assert!(model.holes.count() > 0 && model.supports.count() > 0);
+    let (drilled_supports, drilled_faces, steps) = (model.supports.snapshot(), model.mesh.face_count(), history.history.len());
+    assert!(!drilled_supports.same_set(&supports0), "Stützen zum gebohrten Netz");
+
+    let done = remove_all(&mut project, &mut history, id).unwrap();
+    assert_eq!(done.reply["regenerating_supports"], true, "{}", done.reply);
+    assert_eq!(done.tasks.len(), 2, "Netz-Analyse + Stützen generieren");
+    run(&mut project, &mut history, done.tasks);
+    assert_eq!(history.history.len(), steps + 1, "Entfernen und neue Stützen: ein Schritt");
+    let model = project.model(id).unwrap();
+    assert_eq!(model.holes.count(), 0);
+    assert_eq!(format!("{:?}", model.supports.active().unwrap().params), format!("{params0:?}"), "dieselben Einstellungen");
+    assert!(model.supports.snapshot().same_set(&supports0), "Stützen wie vor dem Bohren");
+    assert_eq!(zones(model), zones0, "nur die ursprünglichen Risiken (kein freier Überhang)");
+
+    assert!(history.undo_in(&mut project));
+    let model = project.model(id).unwrap();
+    assert!(model.holes.count() > 0 && model.mesh.face_count() == drilled_faces);
+    assert!(model.supports.snapshot().same_set(&drilled_supports), "Löcher und vorige Stützen zusammen zurück");
+    assert!(history.redo_in(&mut project));
+    let model = project.model(id).unwrap();
+    assert!(model.holes.count() == 0 && model.supports.snapshot().same_set(&supports0));
+}
+
+/// D: Die Chat-Zeile lautet wie der Verlaufsschritt.
+#[test]
+fn change_note_matches_history() {
+    use crate::core::history::HoleChange as C;
+    assert_eq!(change_note(C::Drilled, true, 1), tr!("Drilled Hole"));
+    assert_eq!(change_note(C::Changed, true, 3), tr!("Changed Hole"));
+    assert_eq!(change_note(C::Removed, true, 2), tr!("Removed Hole"));
+    assert_eq!(change_note(C::Drilled, false, 2), format!("{} 2", tr!("Holes drilled:")));
+    assert_eq!(change_note(C::Removed, false, 0), tr!("Removed Holes"));
+    assert_eq!(change_note(C::Changed, false, 2), tr!("Changed Holes"));
 }

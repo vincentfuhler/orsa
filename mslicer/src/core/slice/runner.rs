@@ -25,7 +25,16 @@ use slicer::{
 };
 
 impl App {
+    /// Slicen (⌘R, Knöpfe). ORSA (D2): ohne bewusst gewählten Drucker erst einmal „Slicen für
+    /// …?“ fragen ([`crate::interface::printer_select::may_slice`]).
     pub fn slice(&mut self) {
+        if crate::interface::printer_select::may_slice(self) {
+            self.slice_now();
+        }
+    }
+
+    /// Slicen ohne Rückfrage.
+    pub fn slice_now(&mut self) {
         let device = &self.render_state.device;
         let meshes = (self.project.models.iter_mut())
             .filter(|x| !x.hidden)

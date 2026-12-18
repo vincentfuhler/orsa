@@ -66,6 +66,7 @@ keybinds![
     (pointer, Pointer, tr!("Pointer")) => (Modifiers::COMMAND, Key::Num1),
     (support, Support, tr!("Support")) => (Modifiers::COMMAND, Key::Num2),
     (orient, Orient, tr!("Orient")) => (Modifiers::COMMAND, Key::Num3),
+    (hole_tool, HoleTool, tr!("Place Hole")) => (Modifiers::COMMAND, Key::Num4),
 
     (delete, Delete, tr!("Delete")) => (Modifiers::COMMAND, Key::Backspace),
     (collect, Collect, tr!("Collect")) => (Modifiers::COMMAND, Key::G),
@@ -215,7 +216,7 @@ impl Keybinds {
         self.shortcut_section(ui, tr!("General"), &[ImportModel, ImportSliced,
             LoadTeapot, SaveProject, SaveAsProject, NewProject, LoadProject,
             Quit, Slice, Undo, Redo, Layout, SelectAll, SelectNone]);
-        self.shortcut_section(ui, tr!("Tools"), &[Pointer, Support, Orient]);
+        self.shortcut_section(ui, tr!("Tools"), &[Pointer, Support, Orient, HoleTool]);
         self.shortcut_section(ui, tr!("Selection"), &[Delete, Collect, Duplicate,
             Rename, Hide, Select, Align, Split]);
     }

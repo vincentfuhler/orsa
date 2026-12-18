@@ -12,3 +12,6 @@ common.workspace = true
 
 anyhow.workspace = true
 nalgebra.workspace = true
+# 3MF: nur Deflate (zlib-rs), keine Verschlüsselung/bzip2/zstd …
+zip = { version = "7.2.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = "0.37.5"

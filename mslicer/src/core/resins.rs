@@ -57,6 +57,13 @@ pub struct Current {
     pub resin: Option<String>,
     /// true, wenn die Projektwerte vom Harzprofil abweichen.
     pub modified: bool,
+    /// ORSA: Drucker bewusst gewählt bzw. bestätigt? Sonst vor dem Slicen per Auswahlblock fragen.
+    #[serde(default)]
+    pub printer_confirmed: bool,
+    /// ORSA: Format, das der Drucker annimmt – Schlüssel wie in printers.toml (`goo`, `ctb` = v5,
+    /// `ctb-legacy` = v4, `nanodlp`); unbekannt: `goo` (Standard beim Speichern)
+    #[serde(default)]
+    pub output_format: Option<String>,
 }
 
 pub fn resin_dir(config_dir: &Path) -> PathBuf {

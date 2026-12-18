@@ -54,6 +54,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let refit = match app.state.auto_fit {
         Some(fit) if user_recent || fit.at.elapsed() > AUTO_FIT_WINDOW => {
             app.state.auto_fit = None;
+            // ORSA: Einrahmen der eben geöffneten Modelle ist vorbei
+            app.state.fit_focus.clear();
             false
         }
         Some(fit) => fit.rect != rect || fit.bounds != basis,
@@ -61,6 +63,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     };
     if app.state.pending_view_all && user_recent && !app.state.view_all_manual {
         app.state.pending_view_all = false;
+        app.state.fit_focus.clear();
     }
     if app.state.pending_view_all || refit {
         let before = app.camera.clone();
@@ -109,7 +112,10 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     }
 
     let dragging_area = app.state.select_start.is_some();
-    let camera_moved = !dragging_area && app.camera.handle_movement(&response, ui);
+    // ORSA (L3): Zug an einem Loch bewegt das Loch, nicht die Kamera
+    let hole_vp = app.camera.view_projection_matrix(app.config.render.projection, aspect);
+    let hole_drag = !dragging_area && crate::interface::holes::viewport_drag(app, &response, ui, rect, &hole_vp);
+    let camera_moved = !dragging_area && !hole_drag && app.camera.handle_movement(&response, ui);
 
     let focused = ui.input(|i| i.focused);
     let mut is_moving = app.spacenav().handle_movement(focused);
@@ -123,8 +129,9 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
         app.state.move_timeout -= 1;
         is_moving = true;
     }
-    is_moving |= response.dragged() && !dragging_area;
+    is_moving |= response.dragged() && !dragging_area && !hole_drag;
     app.state.workspace = WorkspaceHover::new(is_moving, aspect, uv);
+    crate::interface::holes::viewport_hover(app, &response, rect);
 
     if app.state.tool == Tool::Support {
         manual_support_placement(app, false)
@@ -134,9 +141,13 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
     // mslicer-ai: im Sichtflächen-Modus markieren Klicks Flächen (Kamera bleibt)
     crate::interface::face_pick::hover(app);
+    let hole_click = response.clicked()
+        && !is_moving
+        && app.state.face_pick.is_none()
+        && response.interact_pointer_pos().is_some_and(|p| crate::interface::holes::viewport_click(app, p, rect, &hole_vp));
     if response.clicked() && !is_moving && app.state.face_pick.is_some() {
         crate::interface::face_pick::click(app);
-    } else if response.clicked() && !is_moving {
+    } else if response.clicked() && !is_moving && !hole_click {
         match app.state.tool {
             Tool::Select => {
                 if let Some(hover) = app.state.hovered_geometry {
@@ -176,6 +187,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
                     model.align_to_bed();
                 }
             }
+            // ORSA (L3): erledigt `holes::viewport_click`
+            Tool::Hole => {}
         }
     }
 
@@ -248,6 +261,7 @@ fn tool_keys_and_hint(app: &mut App, ui: &Ui, rect: &Rect) {
         Tool::Select => return,
         Tool::Orient => tr!("Click a face to place it on the build plate · Esc ends"),
         Tool::Support => tr!("Click the model to place a support · Esc ends"),
+        Tool::Hole => tr!("Click the model to place a hole · drag a hole to move it · Esc ends"),
     };
     let painter = ui.painter_at(*rect);
     let font = egui::FontId::proportional(13.0);

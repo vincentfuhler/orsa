@@ -74,7 +74,7 @@ pub fn handle(app: &mut App, ctx: &Context) {
 
 fn import_model(app: &mut App, _ctx: &Context) {
     app.tasks.add(MultiFileDialog::pick_files(
-        (tr!("Mesh"), &["stl", "obj"]),
+        (tr!("Mesh"), &mesh_format::Format::EXTENSIONS),
         |_app, paths, tasks| {
             for path in paths {
                 let name = path.file_name().unwrap().to_str().unwrap().to_string();
