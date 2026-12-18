@@ -1022,6 +1022,13 @@ fn tools_tab(app: &mut App, ui: &mut Ui) {
 
     group(ui, tr!("Calibrate"), |ui| {
         tool_large!(ui, icon!("test"), exposure_test);
+        // ORSA: eigener Kalibrier-Testkörper (Konzept Kalibrierung K2)
+        let label = tr!("Calibration Test Body …");
+        let resp = large(ui, icon!("test"), label, true, false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        resp.on_hover_text(tr!("Inserts ORSA's exposure test body: one per firmware zone of the printer, as a reference print or as a single body."))
+            .clicked()
+            .then(|| crate::interface::calibration::open(app));
         ui.vertical(|ui| {
             tool_small!(ui, icon!("test"), internal_exposure_test);
             tool_small!(ui, icon!("pattern"), test_pattern);

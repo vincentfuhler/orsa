@@ -4,6 +4,7 @@ use egui::{CentralPanel, Context, Frame};
 
 use crate::core::App;
 
+pub mod calibration;
 pub mod cards;
 pub mod chat;
 pub mod components;

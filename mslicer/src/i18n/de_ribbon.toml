@@ -127,6 +127,7 @@
 "Exposure & Details" = "Belichtung & Details"
 "Search resin …" = "Harz suchen …"
 "No resin matches the search." = "Kein Harz passt zur Suche."
+"Default values (uncalibrated)" = "Standardwerte (unkalibriert)"
 "Quality" = "Qualität"
 "Post-Processing" = "Nachbearbeitung"
 "Custom Printer" = "Eigener Drucker"
@@ -597,3 +598,5 @@
 "Build volume Y (mm)" = "Bauraum Y (mm)"
 "Build volume Z (mm)" = "Bauraum Z (mm)"
 "Getting started with ORSA" = "Erste Schritte mit ORSA"
+"Calibration Test Body …" = "Kalibrier-Testkörper …"
+"Inserts ORSA's exposure test body: one per firmware zone of the printer, as a reference print or as a single body." = "Fügt ORSAs Testkörper für die Belichtung ein: je einen pro Firmware-Zone des Druckers, als Referenzdruck oder als einzelnen Körper."

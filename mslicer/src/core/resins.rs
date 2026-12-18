@@ -183,6 +183,21 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
 /// Stamm des Platzhalter-Profils (eingebaut, legt ORSA beim ersten Start an).
 pub const PLACEHOLDER_STEM: &str = "platzhalter";
 
+/// ORSA: Ist `resin` unter `stem` das mitgelieferte Platzhalter-Profil mit unverändertem Namen?
+/// Die Oberfläche zeigt es dann als „Standardwerte (unkalibriert)“; Datei, Kennung und
+/// gespeicherter Name bleiben, ein umbenanntes Profil behält seinen Namen.
+pub fn is_shipped_placeholder(stem: &str, resin: &Resin) -> bool {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    stem == PLACEHOLDER_STEM
+        && resin.name == *NAME.get_or_init(|| toml::from_str::<Resin>(PLACEHOLDER).map(|r| r.name).unwrap_or_default())
+}
+
+/// ORSA: Name für Oberfläche und Assistent – das mitgelieferte Platzhalter-Profil heißt
+/// „Standardwerte (unkalibriert)“ (in der Oberflächensprache), alle anderen wie gespeichert.
+pub fn display_name<'a>(stem: &str, resin: &'a Resin) -> &'a str {
+    if is_shipped_placeholder(stem, resin) { tr!("Default values (uncalibrated)") } else { &resin.name }
+}
+
 /// Ergebnis von [`save_user_profile`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Saved {

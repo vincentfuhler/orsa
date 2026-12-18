@@ -197,6 +197,7 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let plate = app.project.slice_config.platform_size.map(|x| x.raw());
     let vp = app.camera.view_projection_matrix(app.config.render.projection, aspect);
     crate::interface::theme::paint_build_plate(painter, rect, &vp, [plate.x, plate.y], app.state.theme());
+    crate::interface::calibration::paint_zones(app, painter, rect, &vp, ui.ctx().cumulative_pass_nr());
 
     let scale_factor = ui.ctx().pixels_per_point();
     let size = (Vector2::new(rect.width(), rect.height()) * scale_factor).map(|x| x.round() as u32);

@@ -479,13 +479,18 @@ pub fn find_resin(all: &[(String, Resin)], query: &str) -> Result<usize, String>
     if let Some(i) = all.iter().position(|(stem, _)| stem == q) {
         return Ok(i);
     }
-    if let Some(i) = all.iter().position(|(_, r)| r.name.to_lowercase() == lower) {
+    // ORSA: gespeicherter Name oder Anzeigename („Standardwerte (unkalibriert)“)
+    if let Some(i) = all
+        .iter()
+        .position(|(stem, r)| r.name.to_lowercase() == lower || resins::display_name(stem, r).to_lowercase() == lower)
+    {
         return Ok(i);
     }
     let words: Vec<&str> = lower.split_whitespace().collect();
     let hits: Vec<usize> = (0..all.len())
         .filter(|&i| {
-            let hay = format!("{} {}", all[i].0, all[i].1.name).to_lowercase();
+            let (stem, r) = &all[i];
+            let hay = format!("{stem} {} {}", r.name, resins::display_name(stem, r)).to_lowercase();
             !words.is_empty() && words.iter().all(|w| hay.contains(w))
         })
         .collect();
@@ -494,7 +499,8 @@ pub fn find_resin(all: &[(String, Resin)], query: &str) -> Result<usize, String>
     }
     // ORSA: mit der Elegoo-Tabelle kann die Liste lang sein – Treffer zuerst, höchstens 40
     let pool: Vec<usize> = if hits.is_empty() { (0..all.len()).collect() } else { hits };
-    let mut names: Vec<String> = pool.iter().take(40).map(|&i| crate::i18n::quoted(&all[i].1.name)).collect();
+    let mut names: Vec<String> =
+        pool.iter().take(40).map(|&i| crate::i18n::quoted(resins::display_name(&all[i].0, &all[i].1))).collect();
     if pool.len() > 40 {
         names.push("…".into());
     }
@@ -507,6 +513,9 @@ pub fn find_resin(all: &[(String, Resin)], query: &str) -> Result<usize, String>
 /// Quelle, Drucker und Spannen der Elegoo-Tabelle).
 pub(crate) fn resin_json(stem: &str, r: &Resin) -> Value {
     let mut v = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
+    // ORSA: Anzeigename wie in der Oberfläche (mitgeliefertes Platzhalter-Profil: „Standardwerte
+    // (unkalibriert)“); Kennung und Datei bleiben
+    v["name"] = json!(resins::display_name(stem, r));
     v["id"] = json!(stem);
     v["official"] = json!(official_resins::is_official(stem));
     if let Some(ranges) = official_resins::ranges(stem) {
@@ -596,7 +605,7 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
         Query::SaveResin { resin, id, overwrite } => save_resin(app, &resin, id.as_deref(), overwrite).map(Reply::Json),
         Query::SelectResin { name } => {
             let (stem, resin) = select_resin(app, &name)?;
-            let text = format!("{} {}", tr!("Resin selected:"), resin.name);
+            let text = format!("{} {}", tr!("Resin selected:"), resins::display_name(&stem, &resin));
             app.assistant_chat.push_system(text.clone());
             if let Some(live) = app.live.as_mut() {
                 live.note(text);
@@ -632,8 +641,8 @@ pub fn save_resin(app: &mut App, resin: &Value, id: Option<&str>, overwrite: boo
 pub fn run_action(app: &mut App, action: TipAction) {
     match action {
         TipAction::SelectResin(name) => match select_resin(app, &name) {
-            Ok((_, resin)) => {
-                let text = format!("{} {}", tr!("Resin selected:"), resin.name);
+            Ok((stem, resin)) => {
+                let text = format!("{} {}", tr!("Resin selected:"), resins::display_name(&stem, &resin));
                 app.assistant_chat.push_system(text);
             }
             Err(err) => {
@@ -981,7 +990,16 @@ mod tests {
         assert_eq!(v["id"], "platzhalter");
         assert_eq!(v["official"], false);
         assert!(v.get("source_url").is_none());
-        assert_eq!(strip(&v), own);
+        // mitgeliefertes Platzhalter-Profil: Anzeigename wie in der Oberfläche (Sprache je nach
+        // Oberfläche, andere Tests schalten sie um), sonst alle Felder wie gespeichert
+        let name = v["name"].as_str().unwrap().to_owned();
+        assert!(["Default values (uncalibrated)", "Standardwerte (unkalibriert)"].contains(&name.as_str()), "{name}");
+        assert_ne!(name, own.name);
+        assert_eq!(strip(&v), Resin { name, ..own.clone() });
+        // umbenannt: eigener Name bleibt; gleicher Name unter anderer Kennung ebenso
+        let renamed = Resin { name: "Mein Grau".into(), ..own.clone() };
+        assert_eq!(strip(&resin_json("platzhalter", &renamed)), renamed);
+        assert_eq!(strip(&resin_json("kopie", &own)), own);
 
         let id = "elegoo-official/saturn-4-ultra-16k/standard-1-0-grey";
         let official = official_resins::get(id).unwrap();

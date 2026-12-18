@@ -395,9 +395,21 @@ fn block_filled(ui: &mut Ui, st: &Style, head: &str, tag: &str, tag_tone: Tone, 
     let (head, tag) = (&*glyphs::shown(head), &*glyphs::shown(tag));
     block_body(ui, st, active, |ui| {
         ui.horizontal(|ui| {
-            ui.add(Label::new(RichText::new(head).size(12.0).strong().color(st.value)).wrap());
+            // ORSA: der Kopf bricht nur in der Breite neben der Markierung um – die Markierung
+            // („unkalibriert“) bleibt bei langen Harznamen ganz lesbar
+            let tag_width = if tag.is_empty() {
+                0.0
+            } else {
+                let galley = ui.painter().layout_no_wrap(tag.to_owned(), FontId::proportional(11.0), Color32::PLACEHOLDER);
+                galley.size().x + ui.spacing().item_spacing.x
+            };
+            let head_width = (ui.available_width() - tag_width).max(0.0);
+            ui.allocate_ui_with_layout(vec2(head_width, 0.0), Layout::top_down(Align::LEFT), |ui| {
+                ui.set_max_width(head_width);
+                ui.add(Label::new(RichText::new(head).size(12.0).strong().color(st.value)).wrap());
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                (!tag.is_empty()).then(|| ui.label(RichText::new(tag).size(11.0).color(tag_tone.color(st))));
+                (!tag.is_empty()).then(|| ui.add(Label::new(RichText::new(tag).size(11.0).color(tag_tone.color(st))).extend()));
             });
         });
         add(ui);
@@ -1631,9 +1643,9 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
     let cfg = &app.project.slice_config;
     let exposure = format!(
         "{} s · {} {} s",
-        de(cfg.exposure_config.exposure_time.raw(), 1),
+        slice_config::exposure_number(cfg.exposure_config.exposure_time.raw() as f64),
         tr!("bottom"),
-        de(cfg.first_exposure_config.exposure_time.raw(), 0)
+        slice_config::exposure_number(cfg.first_exposure_config.exposure_time.raw() as f64)
     );
     match &resin {
         Some((_, r)) => {
@@ -1706,9 +1718,9 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
         let cfg = &app.project.slice_config;
         let exposure = format!(
             "{} s · {} {} s",
-            de(cfg.exposure_config.exposure_time.raw(), 1),
+            slice_config::exposure_number(cfg.exposure_config.exposure_time.raw() as f64),
             tr!("bottom"),
-            de(cfg.first_exposure_config.exposure_time.raw(), 0)
+            slice_config::exposure_number(cfg.first_exposure_config.exposure_time.raw() as f64)
         );
         let (tag, tag_tone) = match &resin {
             Some((_, r)) if r.calibrated => (tr!("calibrated"), Tone::Ok),

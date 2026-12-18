@@ -54,7 +54,14 @@ pub(crate) fn invalidate(ctx: &egui::Context) {
 pub(crate) fn current(ui: &Ui, app: &App) -> Option<(String, Resin)> {
     let all = list(ui, app);
     let selected = app.project.resin.as_ref()?;
-    all.iter().find(|(k, _)| k == selected).cloned()
+    let (stem, mut resin) = all.iter().find(|(k, _)| k == selected).cloned()?;
+    resin.name = shown_name(&stem, &resin).to_owned();
+    Some((stem, resin))
+}
+
+/// ORSA: Name in der Oberfläche ([`resins::display_name`]).
+fn shown_name<'a>(stem: &str, resin: &'a Resin) -> &'a str {
+    resins::display_name(stem, resin)
 }
 
 /// Harz-Gruppe im Menüband, zwei Zeilen: Auswahl + „…“-Menü, darunter Status, Dichte und Preis.
@@ -70,7 +77,7 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            picker(app, ui, &all, selected.as_deref(), current.as_ref().map(|(_, r)| r.name.as_str()));
+            picker(app, ui, &all, selected.as_deref(), current.as_ref().map(|(k, r)| shown_name(k, r)));
             menu(app, ui, current.as_ref(), modified);
         });
 
@@ -161,7 +168,8 @@ fn picker(app: &mut App, ui: &mut Ui, all: &Resins, selected: Option<&str>, labe
     egui::Popup::menu(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_width(320.0);
+            // ORSA: breiter für Name und Belichtung der Elegoo-Tabelle in einer Zeile
+            ui.set_width(380.0);
             let mut query: String = ui.ctx().data(|d| d.get_temp(search_id)).unwrap_or_default();
             let field = ui.add(
                 TextEdit::singleline(&mut query)
@@ -180,7 +188,7 @@ fn picker(app: &mut App, ui: &mut Ui, all: &Resins, selected: Option<&str>, labe
                 ui.spacing_mut().button_padding.y = 4.0;
                 let mut official_header: Option<&str> = None;
                 for (stem, resin) in all.iter() {
-                    let hay = format!("{} {}", resin.name, resin.source).to_lowercase();
+                    let hay = format!("{} {} {}", resin.name, shown_name(stem, resin), resin.source).to_lowercase();
                     if !words.iter().all(|w| hay.contains(w)) {
                         continue;
                     }
@@ -196,18 +204,21 @@ fn picker(app: &mut App, ui: &mut Ui, all: &Resins, selected: Option<&str>, labe
                         official_group_header(ui, stem);
                     }
                     let on = selected == Some(stem.as_str());
-                    let label = match ranges {
+                    let r = match ranges {
+                        // ORSA: in der Gruppe ohne Zusatz „(Elegoo-Tabelle)“, Belichtung rechtsbündig
+                        // und schwach in derselben Zeile; ein langer Name wird gekürzt
                         Some(r) => {
-                            let mut label = format!("{}   {}", resin.name, range_label(resin.exposure_s, r.exposure_s));
+                            let mut name = official_resins::plain_name(stem).unwrap_or_else(|| resin.name.clone());
                             // gewähltes Profil eines anderen Druckers: Drucker dazuschreiben
                             if printer != official_header && let Some(p) = printer {
-                                label.push_str(&format!(" · Elegoo {p}"));
+                                name.push_str(&format!(" · Elegoo {p}"));
                             }
-                            label
+                            let value = RichText::new(range_label(resin.exposure_s, r.exposure_s)).weak();
+                            let button = egui::Button::selectable(on, RichText::new(&name)).right_text(value).truncate();
+                            ui.add(button).on_hover_text(format!("{name}\n{}", resin.source))
                         }
-                        None => resin.name.clone(),
+                        None => ui.selectable_label(on, RichText::new(shown_name(stem, resin))).on_hover_text(&resin.source),
                     };
-                    let r = ui.selectable_label(on, RichText::new(label)).on_hover_text(&resin.source);
                     if r.clicked() {
                         resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
                         app.project.resin = Some(stem.clone());
