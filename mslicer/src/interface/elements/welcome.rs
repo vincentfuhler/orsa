@@ -27,7 +27,7 @@ pub const ORSA_GETTING_STARTED: &str = "https://github.com/vincentfuhler/orsa/bl
 pub const ORSA_GETTING_STARTED_DE: &str = "https://github.com/vincentfuhler/orsa/blob/main/docs/getting-started.de.md";
 
 /// Anleitung in der Oberflächensprache.
-fn getting_started_url() -> &'static str {
+pub fn getting_started_url() -> &'static str {
     match crate::i18n::language() {
         crate::i18n::Language::German => ORSA_GETTING_STARTED_DE,
         _ => ORSA_GETTING_STARTED,

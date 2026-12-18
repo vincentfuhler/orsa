@@ -29,6 +29,8 @@ use crate::{interface::popup::confirm_unsaved, system::windows::launch_install};
 
 const LINK_WEBSITE: &str = "https://mslicer.com";
 const LINK_ZULIP: &str = "https://mslicer.zulipchat.com";
+const LINK_ORSA_SOURCE: &str = "https://github.com/vincentfuhler/orsa";
+const LINK_ORSA_ISSUES: &str = "https://github.com/vincentfuhler/orsa/issues";
 const LINK_SOURCE_CODE: &str = "https://github.com/connorslade/mslicer";
 
 /// mslicer-ai: Titelzeile (ersetzt die klassische Menüzeile). Enthält nur, was nicht ins
@@ -225,9 +227,20 @@ fn accessible_name(response: egui::Response, name: &str) -> egui::Response {
 
 fn help_menu(app: &mut App, ui: &mut Ui) {
     ui.menu_button(tr!("Help"), |ui| {
-        // ORSA: Verweise auf die Basis mslicer (Fehler in ORSA gehören nicht in deren Tracker)
         // ORSA: jeder Eintrag schließt das Menü (sonst bliebe es hinter dem Dialog offen)
-        let mut chosen = link_button(ui, tr!("mslicer Homepage"), LINK_WEBSITE);
+        // ORSA-Einträge zuerst; Fehler in ORSA gehören in den ORSA-Tracker, nicht zu mslicer
+        let mut chosen = link_button(
+            ui,
+            tr!("Getting started with ORSA"),
+            super::welcome::getting_started_url(),
+        );
+        chosen |= link_button(ui, tr!("ORSA on GitHub"), LINK_ORSA_SOURCE);
+        chosen |= link_button(ui, tr!("Report a Problem"), LINK_ORSA_ISSUES);
+
+        ui.separator();
+        // Herkunft: ORSA basiert auf mslicer
+        ui.label(egui::RichText::new(tr!("Based on mslicer")).weak().small());
+        chosen |= link_button(ui, tr!("mslicer Homepage"), LINK_WEBSITE);
         chosen |= link_button(ui, tr!("mslicer Zulip Chat"), LINK_ZULIP);
         chosen |= link_button(ui, tr!("mslicer Source Code"), LINK_SOURCE_CODE);
 
