@@ -22,8 +22,17 @@ const UPDATE_CHECK_TIP: &str =
 
 const GITHUB_LINK: &str = "https://github.com/connorslade/mslicer";
 const HOMEPAGE_LINK: &str = "https://mslicer.com";
-/// ORSA: „Erste Schritte mit ORSA“ (Begrüßung und „Über ORSA“) – das Ziel steht nur hier.
-pub const ORSA_GETTING_STARTED: &str = "https://github.com/vincentfuhler/orsa#how-it-works";
+/// ORSA: „Erste Schritte mit ORSA“ (Begrüßung und „Über ORSA“) – die Ziele stehen nur hier.
+pub const ORSA_GETTING_STARTED: &str = "https://github.com/vincentfuhler/orsa/blob/main/docs/getting-started.md";
+pub const ORSA_GETTING_STARTED_DE: &str = "https://github.com/vincentfuhler/orsa/blob/main/docs/getting-started.de.md";
+
+/// Anleitung in der Oberflächensprache.
+fn getting_started_url() -> &'static str {
+    match crate::i18n::language() {
+        crate::i18n::Language::German => ORSA_GETTING_STARTED_DE,
+        _ => ORSA_GETTING_STARTED,
+    }
+}
 
 /// Hauptknopf der ersten Seite: beim ersten Start (mit Druckerschritt) „Weiter“, sonst (Hilfe ›
 /// Über ORSA) „Schließen“.
@@ -121,7 +130,7 @@ pub fn ui(app: &mut App, ctx: &Context) {
                     [
                         (primary_label(false), "Über ORSA: Schließen", &mut || app.config.ui.about = false),
                         (tr!("Getting started with ORSA"), "Über ORSA: Erste Schritte", &mut || {
-                            let _ = open::that_detached(ORSA_GETTING_STARTED);
+                            let _ = open::that_detached(getting_started_url());
                         }),
                     ],
                     0,
@@ -130,7 +139,7 @@ pub fn ui(app: &mut App, ctx: &Context) {
             }
             // ORSA: mit Druckerschritt – Weiter (Return) und Später (Esc)
             // eigener Knopf-Eintrag für die Bedienungshilfe (der Link erschien dort nur als Text)
-            ui.hyperlink_to(tr!("Getting started with ORSA"), ORSA_GETTING_STARTED).widget_info(|| {
+            ui.hyperlink_to(tr!("Getting started with ORSA"), getting_started_url()).widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Getting started with ORSA"))
             });
             ui.add_space(5.0);
@@ -189,8 +198,11 @@ mod tests {
         assert!(!ORSA_GETTING_STARTED.contains("mslicer.com"));
         let src = include_str!("welcome.rs");
         assert!(!src.contains(concat!("mslicer.com/docs/", "getting-started")));
-        assert_eq!(src.matches(concat!("https://github.com/vincentfuhler/", "orsa")).count(), 1, "Ziel nur in der Konstante");
+        assert_eq!(src.matches(concat!("https://github.com/vincentfuhler/", "orsa")).count(), 2, "Ziele nur in den Konstanten");
+        crate::i18n::set_language(crate::i18n::Language::English);
+        assert_eq!(getting_started_url(), ORSA_GETTING_STARTED);
         crate::i18n::set_language(crate::i18n::Language::German);
+        assert_eq!(getting_started_url(), ORSA_GETTING_STARTED_DE);
         assert_eq!(crate::i18n::tr("Getting started with ORSA"), "Erste Schritte mit ORSA");
     }
 }
