@@ -17,18 +17,25 @@ use analyze::PocketKind;
 use holes::{Hole, HolePurpose, ZoneEffect};
 use supportgen::{RiskThresholds, risk::Level};
 use nalgebra::{Matrix4, Vector2, Vector3};
+use slicer::geometry::mesh::MeshId;
 
 use crate::{
     core::{
         App,
         project::{
+            Project,
             holes::{HoleBusy, PreviewJob, ZoneFilter},
             model::{Model, ModelId},
-            supports::ZoneWorld,
         },
-        state::UiState,
+        config::render::Projection,
+        state::{SeeThrough, UiState},
     },
-    interface::{chat, theme::ACCENT},
+    interface::{
+        chat,
+        risk_overlay::{Occluders, occluding},
+        theme::ACCENT,
+    },
+    render::camera::Camera,
     task::{DrillHoles, HolePreviewTask},
 };
 
@@ -313,7 +320,9 @@ pub fn fallback_bar(app: &mut App, ctx: &Context, rect: Rect) {
 
 // ---------------------------------------------------------------- „Zeigen“
 
-/// ORSA: „Zeigen“ eines Lochs: Kamera gleitet hin, ein Ring pulsiert [`HoleFocus::PULSE`] lang.
+/// ORSA: „Zeigen“ eines Lochs (auch nach dem Bohren): Kamera gleitet hin ([`hole_camera`]), ein
+/// Ring pulsiert [`HoleFocus::PULSE`] lang. Stützen und Raft im Blickweg bleiben durchscheinend,
+/// solange die Kamera dort steht.
 #[derive(Clone, Debug)]
 pub struct HoleFocus {
     pub model: ModelId,
@@ -326,6 +335,13 @@ pub struct HoleFocus {
     pub glide: bool,
     /// Loch der Vorschau (Verwerfen beendet das Zeigen)
     pub preview: bool,
+    /// Stützen, Streben und Raft im Blickweg der Zielkamera (durchscheinend gezeichnet)
+    pub see_through: SeeThrough,
+    /// Zielkamera (gesetzt beim Start des Gleitens): nach dem Puls bleibt das Durchscheinen, bis
+    /// die Kamera woanders steht
+    pub target: Option<Camera>,
+    /// Verdecker, zu denen [`Self::see_through`] bestimmt ist ([`occluder_key`])
+    occluders: Option<OccluderKey>,
 }
 
 impl HoleFocus {
@@ -336,6 +352,36 @@ impl HoleFocus {
         let t = now.saturating_duration_since(self.start).as_secs_f32();
         (t < Self::PULSE.as_secs_f32()).then(|| 0.5 - 0.5 * (t * 1.5 * std::f32::consts::TAU).cos())
     }
+
+    /// Durchscheinen (Stützen, Streben und Raft im Blickweg der Zielkamera) neu bestimmen, wenn
+    /// sich die Verdecker geändert haben – nach dem Bohren werden die Stützen erst danach im
+    /// Hintergrund neu erzeugt, zum Start des Gleitens gibt es sie noch nicht (U6). Modelle
+    /// bleiben voll (das Loch gehört dazu). `true`, wenn neu bestimmt.
+    pub fn refresh_see_through(&mut self, project: &mut Project, projection: Projection, show_braces: bool) -> bool {
+        let Some(cam) = self.target.as_ref() else { return false };
+        let key = occluder_key(project, show_braces);
+        if self.occluders.as_ref() == Some(&key) {
+            return false;
+        }
+        let occluders = Occluders::with_supports(project, show_braces);
+        let probes = opening_probes(self.at, -self.outward, self.radius);
+        let mut fade = occluding(&occluders, cam, projection, &probes, self.radius.clamp(0.5, 2.0));
+        fade.models.clear();
+        self.see_through = fade;
+        self.occluders = Some(key);
+        true
+    }
+}
+
+/// Stand der Verdecker (sichtbare Modelle: Netz, BVH vorhanden, Stützen-Netz; Streben gezeigt):
+/// ändert er sich, sind Sichtprüfung bzw. Durchscheinen neu zu bestimmen.
+type OccluderKey = (bool, Vec<(ModelId, MeshId, bool, Option<MeshId>)>);
+
+fn occluder_key(project: &mut Project, show_braces: bool) -> OccluderKey {
+    let models = (project.models.iter_mut().filter(|m| !m.hidden))
+        .map(|m| (m.id, m.mesh.mesh_id(), m.bvh.is_some(), m.supports.mesh().as_ref().map(|(mesh, _)| mesh.mesh_id())))
+        .collect();
+    (show_braces, models)
 }
 
 /// „Zeigen“ für Loch `h` (Netzkoordinaten) von `model`.
@@ -349,7 +395,65 @@ pub fn show(state: &mut UiState, model: &Model, h: &Hole, preview: bool) {
         start: Instant::now(),
         glide: true,
         preview,
+        see_through: SeeThrough::default(),
+        target: None,
+        occluders: None,
     });
+}
+
+/// Blick auf ein Loch: höchstens so weit unter bzw. über der Waagrechten (Grad). Ein Loch im
+/// Boden wird schräg von unten gezeigt (45° neben der Senkrechten), nicht senkrecht – so ist die
+/// Öffnung mit ihrer Wand als Loch zu lesen.
+const HOLE_VIEW_BELOW_DEG: f32 = 45.0;
+const HOLE_VIEW_ABOVE_DEG: f32 = 50.0;
+/// Bildmitte: so weit vom Mittelpunkt des Modells zum Loch hin (Anteil).
+const HOLE_VIEW_BIAS: f32 = 0.25;
+/// Das Loch füllt höchstens diesen Anteil des freien Bereichs (Durchmesser zur kürzeren Seite).
+const HOLE_VIEW_SHARE: f32 = 0.25;
+/// Kleinster Radius, auf den eingepasst wird (mm).
+const HOLE_VIEW_MIN_FIT: f32 = 6.0;
+
+/// Blickrichtung (Einheitsvektor vom Loch zur Kamera) auf die Öffnung `at` mit Richtung nach
+/// außen `outward`: von außen, leicht von oben, die Höhe begrenzt ([`HOLE_VIEW_BELOW_DEG`],
+/// [`HOLE_VIEW_ABOVE_DEG`]). Zeigt die Öffnung (fast) senkrecht, kommt die Seite vom
+/// Modell-Mittelpunkt `center` zum Loch, sonst die der aktuellen Kamera.
+fn hole_view_dir(camera: &Camera, at: Vector3<f32>, outward: Vector3<f32>, center: Vector3<f32>) -> Vector3<f32> {
+    let o = outward.try_normalize(1e-6).unwrap_or_else(Vector3::z);
+    let lifted = (o + Vector3::z() * 0.35).try_normalize(1e-6).unwrap_or(o);
+    let elevation = (lifted.z.clamp(-1.0, 1.0).asin())
+        .clamp(-HOLE_VIEW_BELOW_DEG.to_radians(), HOLE_VIEW_ABOVE_DEG.to_radians());
+    let side = [o.xy(), (at - center).xy(), camera.position(1.0).xy()]
+        .into_iter()
+        .zip([0.15, 1.0, 1e-4])
+        .find_map(|(v, min)| (v.norm() > min).then(|| v.normalize()))
+        .unwrap_or_else(|| Vector2::x());
+    Vector3::new(side.x, side.y, 0.0) * elevation.cos() + Vector3::z() * elevation.sin()
+}
+
+/// Kamera für „Zeigen“ eines Lochs (Öffnung `at`, Richtung nach außen `outward`, Radius `radius`)
+/// an einem Modell mit Hülle `bounds` (Weltlage) – nach dem Bohren und in der Objekte-Karte
+/// dieselbe: schräg auf die Öffnung ([`hole_view_dir`]), eingepasst auf das ganze Modell (die
+/// Bildmitte ein Stück zum Loch hin), das Loch höchstens [`HOLE_VIEW_SHARE`] groß. `free`: freier
+/// Bereich der Ansicht (normierte Koordinaten). `None`, wenn es (noch) nicht geht.
+#[allow(clippy::too_many_arguments)]
+pub fn hole_camera(
+    camera: &Camera,
+    projection: Projection,
+    aspect: f32,
+    free: [Vector2<f32>; 2],
+    at: Vector3<f32>,
+    outward: Vector3<f32>,
+    radius: f32,
+    bounds: &slicer::geometry::bounds::Bounds3D,
+) -> Option<Camera> {
+    // Kugel um die ganze Hülle (nicht nur XY); ohne Hülle nur das Loch
+    let (center, r) = if bounds.is_empty() { (at, 0.0) } else { (bounds.center(), (bounds.max - bounds.min).norm() / 2.0) };
+    let mut target = camera.clone();
+    target.angle = camera.angle_for(hole_view_dir(camera, at, outward, center))?;
+    // Mitte zum Loch hin verschoben, Radius um die Verschiebung größer: das Modell bleibt ganz im Bild
+    let shift = (at - center) * HOLE_VIEW_BIAS;
+    let fit = (r + shift.norm()).max(radius / HOLE_VIEW_SHARE).max(HOLE_VIEW_MIN_FIT);
+    target.fit_sphere(projection, aspect, center + shift, fit, free).then_some(target)
 }
 
 /// Je Frame in der 3D-Ansicht (vor `camera_fit.step`): Gleiten starten, Puls am Leben halten.
@@ -358,10 +462,17 @@ pub fn update(app: &mut App, ctx: &Context, viewport: Rect, now: Instant) {
     app.state.show_hole_walls = matches!(ribbon::active_tab(ctx), RibbonTab::Orient | RibbonTab::Supports);
     refresh_visibility(app, ctx, now);
     let Some(mut focus) = app.state.hole_focus.clone() else { return };
-    if focus.pulse(now).is_none() || !app.project.models.iter().any(|m| m.id == focus.model) {
+    let Some(bounds) = app.project.models.iter().find(|m| m.id == focus.model).map(|m| m.bounds.clone()) else {
+        app.state.hole_focus = None;
+        return;
+    };
+    let pulsing = focus.pulse(now).is_some();
+    // nach dem Puls: Durchscheinen nur, solange die Kamera am Ziel steht
+    if !pulsing && focus.target.as_ref().map(Camera::key) != Some(app.camera.key()) {
         app.state.hole_focus = None;
         return;
     }
+    let projection = app.config.render.projection;
     if focus.glide {
         let free = crate::interface::cards::free_area(app, viewport).shrink(24.0);
         let free = if free.width() > 40.0 && free.height() > 40.0 { free } else { viewport };
@@ -370,19 +481,19 @@ pub fn update(app: &mut App, ctx: &Context, viewport: Rect, now: Instant) {
         };
         let aspect = viewport.width() / viewport.height();
         let free = [ndc(free.left_bottom()), ndc(free.right_top())];
-        // von außen schräg auf die Öffnung (leicht von oben, damit der Boden nicht verdeckt)
-        let view = (focus.outward + Vector3::z() * 0.35).normalize();
-        let r = (focus.radius * 4.0).max(4.0);
-        let zone = ZoneWorld { anchor: focus.at, anchor_radius: focus.radius, center: focus.at, radius: r, view: Some(view) };
-        let projection = app.config.render.projection;
-        let samples = crate::interface::risk_overlay::ZoneSamples::default();
-        if let Some(cam) = crate::interface::risk_overlay::zone_camera(&app.camera, projection, aspect, free, &zone, &samples) {
+        if let Some(cam) = hole_camera(&app.camera, projection, aspect, free, focus.at, focus.outward, focus.radius, &bounds) {
             app.state.camera_fit.glide_view(&app.camera, cam.target, cam.distance, cam.angle, now);
+            focus.target = Some(cam);
         }
         focus.glide = false;
-        app.state.hole_focus = Some(focus);
     }
-    ctx.request_repaint();
+    // Stützen, Streben und Raft im Blickweg durchscheinend (ein Loch im Boden liegt von schräg
+    // unten meist hinter dem Raft) – neu, sobald die Stützen nach dem Bohren neu erzeugt sind
+    focus.refresh_see_through(&mut app.project, projection, app.config.ui.show_braces);
+    app.state.hole_focus = Some(focus);
+    if pulsing {
+        ctx.request_repaint();
+    }
 }
 
 // ---------------------------------------------------------------- Sichtbarkeit (U3)
@@ -391,8 +502,9 @@ pub fn update(app: &mut App, ctx: &Context, viewport: Rect, now: Instant) {
 pub const VISIBILITY_INTERVAL: Duration = Duration::from_millis(120);
 
 /// Sind die Vorschau-Löcher von der Kamera aus zu sehen (Strahl von der Öffnung zur Kamera trifft
-/// kein Modell)? Nur bei Kamerabewegung bzw. geänderter Vorschau neu bestimmt, höchstens alle
-/// [`VISIBILITY_INTERVAL`] – nicht in jedem Frame.
+/// weder Modell noch Stütze, Strebe oder Raft)? Nur bei Kamerabewegung bzw. geänderter Vorschau
+/// oder geänderten Verdeckern neu bestimmt, höchstens alle [`VISIBILITY_INTERVAL`] – nicht in
+/// jedem Frame.
 #[derive(Clone, Debug, Default)]
 pub struct HoleVisibility {
     /// Stand der letzten Bestimmung: Kamera, Projektion, Öffnungen (Weltlage) je Modell
@@ -400,6 +512,18 @@ pub struct HoleVisibility {
     at: Option<Instant>,
     /// je Modell und Vorschau-Loch (Reihenfolge der Vorschau): frei zu sehen
     visible: Vec<(ModelId, Vec<bool>)>,
+    /// Verdecker samt BVH der Stützen-Netze (gebaut nur bei geänderten Netzen)
+    occluders: Option<CachedOccluders>,
+}
+
+/// Verdecker zum Stand [`OccluderKey`].
+#[derive(Clone)]
+struct CachedOccluders(OccluderKey, std::sync::Arc<Occluders>);
+
+impl std::fmt::Debug for CachedOccluders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CachedOccluders").field(&self.0).finish_non_exhaustive()
+    }
 }
 
 impl HoleVisibility {
@@ -412,9 +536,12 @@ impl HoleVisibility {
 /// Stichpunkte einer Öffnung (Weltlage): Mitte und vier Punkte am Rand, ein Stück vor der
 /// Außenfläche (sonst träfe der Strahl die Fläche, auf der er beginnt).
 fn probes(h: &Hole) -> Vec<Vector3<f32>> {
-    let (at, dir) = (Vector3::from(h.at_mm), Vector3::from(h.dir));
+    opening_probes(Vector3::from(h.at_mm), Vector3::from(h.dir), h.diameter_mm * 0.5)
+}
+
+/// Wie [`probes`] für die Öffnung `at` mit Bohrrichtung `dir` (nach innen) und Radius `r`.
+fn opening_probes(at: Vector3<f32>, dir: Vector3<f32>, r: f32) -> Vec<Vector3<f32>> {
     let Some(dir) = dir.try_normalize(1e-6) else { return vec![at] };
-    let r = h.diameter_mm * 0.5;
     let front = at - dir * (0.2 + 0.1 * r);
     std::iter::once(front).chain(circle(front, dir, r * 0.8, 4)).collect()
 }
@@ -435,12 +562,12 @@ impl HoleVisibility {
 }
 
 /// Sichtbarkeit je Loch (Weltlage) von `camera` aus: frei, wenn von mindestens einem Stichpunkt
-/// der Öffnung der Strahl zur Kamera kein Modell trifft; ohne BVH unbekannt (sichtbar).
-fn visibility_of(project: &crate::core::project::Project, camera: &crate::render::camera::Camera, projection: crate::core::config::render::Projection, worlds: &[(ModelId, Vec<Hole>)]) -> Vec<(ModelId, Vec<bool>)> {
-    use crate::interface::risk_overlay::{Occluders, visible_share};
-    let occluders = Occluders::models(project);
+/// der Öffnung der Strahl zur Kamera keinen Verdecker (Modell, Stütze, Strebe, Raft) trifft; ohne
+/// BVH unbekannt (sichtbar).
+fn visibility_of(occluders: &Occluders, camera: &Camera, projection: Projection, worlds: &[(ModelId, Vec<Hole>)]) -> Vec<(ModelId, Vec<bool>)> {
+    use crate::interface::risk_overlay::visible_share;
     let none = crate::core::state::SeeThrough::default();
-    let free = |h: &Hole| visible_share(&occluders, camera, projection, &probes(h), &none).is_none_or(|s| s > 0.0);
+    let free = |h: &Hole| visible_share(occluders, camera, projection, &probes(h), &none).is_none_or(|s| s > 0.0);
     worlds.iter().map(|(id, hs)| (*id, hs.iter().map(free).collect())).collect()
 }
 
@@ -459,13 +586,24 @@ fn refresh_visibility(app: &mut App, ctx: &Context, now: Instant) {
     let openings = (worlds.iter())
         .map(|(id, hs)| (*id, hs.iter().map(|h| [h.at_mm[0], h.at_mm[1], h.at_mm[2], h.diameter_mm]).collect()))
         .collect();
-    let key = (app.camera.key(), projection == crate::core::config::render::Projection::Orthographic, openings);
+    let key = (app.camera.key(), projection == Projection::Orthographic, openings);
+    // Verdecker geändert (Netz gebohrt, Stützen neu, Streben umgeschaltet): neu bestimmen
+    let okey = occluder_key(&mut app.project, app.config.ui.show_braces);
+    let vis = &mut app.state.hole_visibility;
+    if vis.occluders.as_ref().is_none_or(|c| c.0 != okey) {
+        vis.occluders = None;
+        vis.key = None;
+    }
     match app.state.hole_visibility.due(&key, now) {
         None => {}
         Some(wait) if !wait.is_zero() => ctx.request_repaint_after(wait),
         Some(_) => {
-            let visible = visibility_of(&app.project, &app.camera, projection, &worlds);
-            app.state.hole_visibility = HoleVisibility { key: Some(key), at: Some(now), visible };
+            let cached = match app.state.hole_visibility.occluders.take() {
+                Some(c) => c,
+                None => CachedOccluders(okey, std::sync::Arc::new(Occluders::with_supports(&mut app.project, app.config.ui.show_braces))),
+            };
+            let visible = visibility_of(&cached.1, &app.camera, projection, &worlds);
+            app.state.hole_visibility = HoleVisibility { key: Some(key), at: Some(now), visible, occluders: Some(cached) };
         }
     }
 }
@@ -873,23 +1011,130 @@ mod tests {
         let standard = Camera { target, ..Camera::default() };
         let below = Camera { target, angle: Vector2::new(-std::f32::consts::FRAC_PI_2, -0.9), ..Camera::default() };
         for projection in [Projection::Perspective, Projection::Orthographic] {
-            assert_eq!(visibility_of(&project, &standard, projection, &worlds), vec![(id, vec![false])], "Standardansicht: verdeckt");
-            assert_eq!(visibility_of(&project, &below, projection, &worlds), vec![(id, vec![true])], "von unten: frei");
+            assert_eq!(visibility_of(&Occluders::models(&project), &standard, projection, &worlds), vec![(id, vec![false])], "Standardansicht: verdeckt");
+            assert_eq!(visibility_of(&Occluders::models(&project), &below, projection, &worlds), vec![(id, vec![true])], "von unten: frei");
         }
         project.models[0].bvh = None;
-        assert_eq!(visibility_of(&project, &standard, Projection::Perspective, &worlds), vec![(id, vec![true])], "ohne BVH: unbekannt");
+        assert_eq!(visibility_of(&Occluders::models(&project), &standard, Projection::Perspective, &worlds), vec![(id, vec![true])], "ohne BVH: unbekannt");
 
         // gedrosselt: gleicher Stand nie, geänderter erst nach dem Intervall
         let t0 = Instant::now();
         let key = |cam: &Camera| (cam.key(), false, vec![(id, vec![[0.0, 0.0, 0.0, 3.0]])]);
         let mut vis = HoleVisibility::default();
         assert_eq!(vis.due(&key(&standard), t0), Some(Duration::ZERO), "erstes Mal sofort");
-        vis = HoleVisibility { key: Some(key(&standard)), at: Some(t0), visible: vec![(id, vec![false])] };
+        vis = HoleVisibility { key: Some(key(&standard)), at: Some(t0), visible: vec![(id, vec![false])], occluders: None };
         assert_eq!(vis.due(&key(&standard), t0 + Duration::from_secs(5)), None, "Kamera steht: nichts zu tun");
         let wait = vis.due(&key(&below), t0 + Duration::from_millis(20)).expect("Kamera bewegt");
         assert!(wait > Duration::ZERO && wait <= VISIBILITY_INTERVAL, "{wait:?}");
         assert_eq!(vis.due(&key(&below), t0 + VISIBILITY_INTERVAL), Some(Duration::ZERO));
         assert!(!vis.visible(id, 0) && vis.visible(id, 1) && vis.visible(ModelId::from_raw(9999), 0));
+    }
+
+    /// U6: Kamera nach dem Bohren bzw. beim „Zeigen“ eines Lochs ([`hole_camera`]) – Loch im
+    /// Boden schräg von unten (30–60° unter der Waagrechten, nicht senkrecht), das ganze Modell
+    /// im Bild, das Loch höchstens ¼ der kürzeren Seite; Loch in der Seitenwand leicht von oben.
+    #[test]
+    fn hole_camera_frames_model_obliquely() {
+        use crate::core::config::render::Projection;
+        let platform = Vector3::repeat(common::units::Milimeters::new(500.0));
+        let tm = testmodels::cup();
+        let mut model = Model::from_mesh(slicer::geometry::mesh::Mesh::new(tm.vertices.clone(), tm.faces.clone()));
+        model.set_position(&platform, Vector3::new(30.0, -20.0, 0.0));
+        model.align_to_bed();
+        let floor = Hole { id: 1, at_mm: [0.0, 0.0, 0.0], dir: [0.0, 0.0, 1.0], diameter_mm: 3.0, depth_mm: 3.0, purpose: HolePurpose::Vent };
+        let w = world(&model, &floor);
+        let (at, outward) = (Vector3::from(w.at_mm), -Vector3::from(w.dir));
+        assert!(outward.z < -0.99, "Loch im Boden: {outward:?}");
+        let (lo, hi) = (model.bounds.min, model.bounds.max);
+        let free = [Vector2::new(-1.0, -1.0), Vector2::new(1.0, 1.0)];
+        let aspect = 1.5;
+        for projection in [Projection::Perspective, Projection::Orthographic] {
+            for radius in [w.diameter_mm * 0.5, 20.0] {
+                let cam = hole_camera(&Camera::default(), projection, aspect, free, at, outward, radius, &model.bounds).expect("Kamera");
+                let elevation = cam.angle.y.to_degrees();
+                assert!((-60.0..=-30.0).contains(&elevation), "schräg von unten: {elevation}°");
+                let vp = cam.view_projection_matrix(projection, aspect);
+                let ndc = |p: Vector3<f32>| {
+                    let c = vp * p.push(1.0);
+                    assert!(c.w > 0.0, "vor der Kamera");
+                    c.xy() / c.w
+                };
+                // ganze Hülle des Modells im Bild
+                for k in 0..8 {
+                    let corner = Vector3::new(
+                        if k & 1 == 0 { lo.x } else { hi.x },
+                        if k & 2 == 0 { lo.y } else { hi.y },
+                        if k & 4 == 0 { lo.z } else { hi.z },
+                    );
+                    let p = ndc(corner);
+                    assert!(p.x.abs() <= 1.0 && p.y.abs() <= 1.0, "{}: Ecke {corner:?} außerhalb ({p:?})", projection.name());
+                }
+                // Loch höchstens ¼ der kürzeren Seite (Höhe: 2 Einheiten; Breite × Seitenverhältnis)
+                let right = (-cam.position(1.0)).cross(&cam.up()).normalize();
+                let d = (ndc(at + right * radius) - ndc(at - right * radius)).norm() * aspect;
+                assert!(d <= 0.5 + 1e-3, "{}, r = {radius}: Loch {d} von 2", projection.name());
+                assert!(ndc(at).x.abs() < 1.0 && ndc(at).y.abs() < 1.0, "Loch im Bild");
+            }
+        }
+        // Seitenwand (nach +x): von außen, leicht von oben
+        let side = hole_camera(&Camera::default(), Projection::Perspective, aspect, free, at, Vector3::x(), 1.5, &model.bounds).unwrap();
+        let dir = side.position(1.0).normalize();
+        assert!(dir.x > 0.8 && (0.0..30.0).contains(&side.angle.y.to_degrees()), "{dir:?}");
+    }
+
+    /// U6 + U3: aufrechter Becher mit Stützen und Raft, Loch im Boden, Blick schräg von unten
+    /// ([`hole_camera`]): der Raft verdeckt das Loch – die Vorschau-Marke gilt als verdeckt
+    /// (gestrichelt), beim „Zeigen“ werden Stützen und Raft im Blickweg durchscheinend und das Loch
+    /// ist frei. Das Durchscheinen folgt neuen Stützen (nach dem Bohren entstehen sie erst danach).
+    #[test]
+    fn raft_hides_floor_hole_until_see_through() {
+        use crate::core::{config::render::Projection, history::{History, StateChange}, project::{Project, supports::EngineInput}};
+        use crate::interface::risk_overlay::visible_share;
+        let mut project = Project::default();
+        project.slice_config.platform_size = Vector3::repeat(common::units::Milimeters::new(500.0));
+        let platform = project.slice_config.platform_size;
+        let tm = testmodels::cup();
+        let mut model = Model::from_mesh(slicer::geometry::mesh::Mesh::new(tm.vertices.clone(), tm.faces.clone()));
+        model.set_position(&platform, Vector3::new(30.0, -20.0, 0.0));
+        model.align_to_bed();
+        let input = EngineInput::new(&model.mesh, &[], None);
+        let (set, report) = crate::task::run_generate(&input, None, &supportgen::SupportParams::default(), true);
+        crate::task::adopt_result(&mut model, &mut History::default(), StateChange::GenerateSupports, (set, &report, input.frame), &platform);
+        model.bvh = Some(std::sync::Arc::new(slicer::geometry::partitioning::Bvh::build(model.mesh.inner(), common::progress::Progress::new())));
+        let raft = model.supports.mesh().as_ref().and_then(|(_, r)| r.raft.clone()).expect("Raft");
+        let floor = Hole { id: 1, at_mm: [0.0, 0.0, 0.0], dir: [0.0, 0.0, 1.0], diameter_mm: 3.0, depth_mm: 3.0, purpose: HolePurpose::Vent };
+        let w = world(&model, &floor);
+        let (at, outward) = (Vector3::from(w.at_mm), -Vector3::from(w.dir));
+        let free = [Vector2::new(-1.0, -1.0), Vector2::new(1.0, 1.0)];
+        let projection = Projection::Perspective;
+        let cam = hole_camera(&Camera::default(), projection, 1.5, free, at, outward, 1.5, &model.bounds).expect("Kamera");
+        let mut state = UiState::default();
+        show(&mut state, &model, &floor, true);
+        let id = model.id;
+        project.models.push(model);
+        let worlds = vec![(id, vec![w])];
+
+        // Vorschau-Marke: nur Modelle – frei; mit Stützen und Raft – verdeckt
+        assert_eq!(visibility_of(&Occluders::models(&project), &cam, projection, &worlds), vec![(id, vec![true])]);
+        let all = Occluders::with_supports(&mut project, true);
+        assert_eq!(visibility_of(&all, &cam, projection, &worlds), vec![(id, vec![false])], "Raft vor dem Loch");
+
+        // „Zeigen“: Raft durchscheinend, Loch frei; gleiche Verdecker – nichts neu zu bestimmen
+        let mut focus = state.hole_focus.expect("Zeigen");
+        assert!(!focus.refresh_see_through(&mut project, projection, true), "ohne Zielkamera nichts");
+        focus.target = Some(cam.clone());
+        assert!(focus.refresh_see_through(&mut project, projection, true));
+        let faded = focus.see_through.support_ranges(id);
+        assert!(faded.iter().any(|r| r[0] <= raft.start && raft.end <= r[1]), "Raft durchscheinend: {faded:?}");
+        assert!(focus.see_through.models.is_empty(), "Modell bleibt voll");
+        let probes = opening_probes(at, -outward, 1.5);
+        assert!(visible_share(&all, &cam, projection, &probes, &focus.see_through).unwrap() > 0.5, "Loch frei");
+        assert!(!focus.refresh_see_through(&mut project, projection, true));
+
+        // Stützen neu (hier: entfernt) – Durchscheinen neu bestimmt
+        project.models[0].supports.clear();
+        assert!(focus.refresh_see_through(&mut project, projection, true));
+        assert!(focus.see_through.is_empty());
     }
 
     #[test]

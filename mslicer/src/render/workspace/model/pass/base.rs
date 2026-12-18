@@ -24,9 +24,6 @@ use crate::{
     },
 };
 
-/// ORSA: Stärke des Risiko-Overlays während einer offenen Loch-Vorschau (Rest: Modellfarbe).
-const HOLE_PREVIEW_RISK: f32 = 0.35;
-
 pub struct BasePass {
     pipeline: RenderPipeline,
     group_layout: BindGroupLayout,
@@ -76,8 +73,8 @@ struct Uniforms {
     /// ORSA: Wände gebohrter Löcher (start, length) und ihre Farbe (sRGB, Loch-Farbe)
     hole_wall: Vector2<u32>,
     hole_color: Vector3<f32>,
-    /// ORSA: Stärke des Risiko-Overlays (1 = voll; offene Loch-Vorschau: gedimmt Richtung
-    /// Modellfarbe). Die gezeigte Zone (`pulse`) bleibt immer voll in ihrer Stufenfarbe.
+    /// ORSA: Stärke des Risiko-Overlays (1 = voll, < 1 gedimmt Richtung Modellfarbe; derzeit
+    /// immer voll, auch bei offener Loch-Vorschau). Die gezeigte Zone (`pulse`) bleibt immer voll.
     risk_dim: f32,
 }
 
@@ -433,7 +430,9 @@ impl BaseResources {
         // solange sie pulsiert
         let see_through = (focus.as_ref())
             .filter(|(f, _)| !f.glide && !f.see_through.is_empty())
-            .map(|(f, _)| f.see_through.clone());
+            .map(|(f, _)| f.see_through.clone())
+            // ORSA: „Zeigen“ eines Lochs – Stützen und Raft im Blickweg (U6)
+            .or_else(|| (app.state.hole_focus.as_ref()).filter(|f| !f.glide && !f.see_through.is_empty()).map(|f| f.see_through.clone()));
         let show_braces = app.config.ui.show_braces;
         // Überhänge gedämpft, solange das Overlay etwas färbt (Farben nicht verwechselbar)
         let overhang_mix = if show_risks && crate::interface::risk_overlay::any_colored(app) { OVERHANG_DAMPED } else { 1.0 };
@@ -479,9 +478,10 @@ impl BaseResources {
                 fade: Vector2::zeros(),
                 hole_wall: Vector2::zeros(),
                 hole_color,
-                // ORSA: offene Loch-Vorschau – Risiko-Overlay der aktuellen Lage gedimmt (wie T6);
-                // im Shader, damit eine gezeigte Zone trotzdem in voller Stufenfarbe pulsiert
-                risk_dim: if model.holes.preview.is_some() { HOLE_PREVIEW_RISK } else { 1.0 },
+                // ORSA: auch bei offener Loch-Vorschau voll (P9a) – die Zonen, um die es in der
+                // Vorschau geht (z. B. Saugnapf), stehen dauerhaft in ihrer Stufenfarbe mit
+                // Punktraster, nicht blass Richtung Modellfarbe
+                risk_dim: 1.0,
             };
 
             // mslicer-ai: im Sichtflächen-Modus statt des Dreiecks die ganze Fläche als Vorschau

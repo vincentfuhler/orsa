@@ -14,8 +14,8 @@ const STRIPE_PX: f32 = 7.0;
 // Tönung der Vorschau (Fläche unter dem Zeiger im Wahlmodus), dezenter als die Markierung
 const PREVIEW_MIX: f32 = 0.45;
 // ORSA: Risiko-Overlay – Fläche getönt, darauf ein Punktraster im dunklen Ton (Abstand und Radius
-// in Pixeln); Stützen flächig. Gedimmt (`risk_dim` < 1, offene Loch-Vorschau) Richtung
-// Modellfarbe – die gezeigte (pulsierende) Zone nie.
+// in Pixeln); Stützen flächig. Gedimmt (`risk_dim` < 1) Richtung Modellfarbe – die gezeigte
+// (pulsierende) Zone nie. Bei offener Loch-Vorschau ungedimmt (P9a): Zonen bleiben voll rot.
 const RISK_MIX: f32 = 0.7;
 const RISK_DOT_PX: f32 = 7.0;
 const RISK_DOT_R: f32 = 1.6;

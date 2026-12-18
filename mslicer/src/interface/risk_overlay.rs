@@ -356,11 +356,20 @@ impl Occluders {
     /// Modelle und Stützen-Netze; die Stützen der Zone von `focus` verdecken nicht, ebenso wenig
     /// ausgeblendete Streben (`show_braces` aus).
     pub fn build(project: &mut Project, focus: &RiskFocus, show_braces: bool) -> Self {
+        Self::build_with(project, Some((focus.model, focus.zone)), show_braces)
+    }
+
+    /// Modelle und alle Stützen-Netze (keine Zone ausgenommen) – „Zeigen“ eines Lochs.
+    pub fn with_supports(project: &mut Project, show_braces: bool) -> Self {
+        Self::build_with(project, None, show_braces)
+    }
+
+    /// Wie [`Self::build`]; die Stützen der Zone `own` (Modell, Zone) verdecken nicht.
+    fn build_with(project: &mut Project, own: Option<(ModelId, u32)>, show_braces: bool) -> Self {
         let mut out = Self::models(project);
         for m in project.models.iter_mut().filter(|m| !m.hidden) {
-            let own: Vec<u32> = (m.id == focus.model)
-                .then(|| m.supports.risks().and_then(|r| r.zones.iter().find(|z| z.id == focus.zone)))
-                .flatten()
+            let own: Vec<u32> = (own.filter(|(model, _)| *model == m.id))
+                .and_then(|(_, zone)| m.supports.risks().and_then(|r| r.zones.iter().find(|z| z.id == zone)))
                 .map(|z| z.supports.clone())
                 .unwrap_or_default();
             let hidden = m.supports.hidden_faces(show_braces);
