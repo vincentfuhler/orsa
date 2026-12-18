@@ -183,9 +183,12 @@ pub(crate) fn resolve(app: &mut App, apply: bool) {
         tracing::warn!("Orientation preview: {err}");
         return;
     }
-    // Rückmeldung an Claude im eingebauten Chat (wie ein Klick auf die Antwort im Chat)
+    app.assistant_chat.set_preview_outcome(Some(apply));
+    // Rückmeldung an Claude im eingebauten Chat (wie ein Klick auf die Antwort im Chat) – auch
+    // während Claude noch arbeitet: dann als wartende Nachricht, die Claude beim nächsten
+    // Werkzeugaufruf sieht (sonst bot seine Schlussantwort an, was längst geschehen war)
     let own_chat = app.live.as_ref().and_then(|l| l.owner()).is_some_and(|o| o.starts_with(CHAT_CLIENT_PREFIX));
-    if own_chat && live::blocked(app).is_none() && app.assistant_chat.can_send() && !app.assistant_chat.is_busy() {
-        let _ = app.assistant_chat.send_with(&message, true);
+    if own_chat && live::blocked(app).is_none() && app.assistant_chat.can_send() {
+        let _ = app.assistant_chat.notify(&message);
     }
 }

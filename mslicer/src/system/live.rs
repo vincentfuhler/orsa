@@ -47,8 +47,8 @@
 //! liefert `id` und `visible_faces`), `list_resins`, `select_resin` (`name`), `visible_faces`
 //! (`name` optional) und `pick_visible_faces` (`question`, `name` optional: Chat-Block
 //! „Sichtflächen wählen“; das Ergebnis kommt mit „Fertig“ als Chat-Nachricht) – Einzelheiten in
-//! [`super::live_query`]. Lesen darf jeder Client, `select_resin` und `pick_visible_faces` nur der
-//! Besitzer. `supports` (`id` oder `name` optional) liefert die Stützen eines Modells (auch die im
+//! [`super::live_query`]. Lesen darf jeder Client, `select_resin`, `save_resin` (eigenes
+//! Harzprofil schreiben) und `pick_visible_faces` nur der Besitzer. `supports` (`id` oder `name` optional) liefert die Stützen eines Modells (auch die im
 //! Menüband erzeugten oder bearbeiteten) als `SupportSet` im Rahmen von `export_model` samt
 //! Kennung des Stands (`hash`, `rev`) – so kennt Claude sie beim nächsten Werkzeugaufruf.
 //!
@@ -216,6 +216,14 @@ enum Command {
     ListResins,
     SelectResin {
         name: String,
+    },
+    /// ORSA: eigenes Harzprofil schreiben (`resins/<id>.toml`, schreibend, siehe [`live_query`])
+    SaveResin {
+        resin: serde_json::Value,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        overwrite: bool,
     },
     /// ORSA (D6): gewählter Drucker (bestätigt?) und Vorlagen (lesend)
     ListPrinters,
@@ -608,6 +616,9 @@ pub struct Live {
     preview: Option<OrientPreview>,
     /// Drehung der zuletzt übernommenen Vorschau (Antwort auf ein spätes `apply_preview`)
     applied: Option<[f32; 3]>,
+    /// ORSA: Entscheidung über die letzte Lage-Vorschau (`true` übernommen, `false` verworfen);
+    /// `None`, sobald eine neue Vorschau offen ist (siehe [`Live::preview_state`])
+    last_preview: Option<bool>,
     /// Chat-Eintrag des Vorschlags mit „Übernehmen“ (Antwort wird beim Auflösen gesetzt)
     preview_tip: Option<usize>,
     /// Markierungen der aktuellen Szene
@@ -737,6 +748,7 @@ impl Live {
             placed: HashSet::new(),
             preview: None,
             applied: None,
+            last_preview: None,
             preview_tip: None,
             markers: Vec::new(),
             adopted: None,
@@ -746,6 +758,12 @@ impl Live {
     /// Offene Lage-Vorschau des Assistenten.
     pub fn preview(&self) -> Option<&OrientPreview> {
         self.preview.as_ref()
+    }
+
+    /// ORSA: Stand der Lage-Vorschau für die Werkzeuge (`list_models`): `pending` (offen),
+    /// `applied`/`discarded` (zuletzt so entschieden) oder `none`.
+    pub fn preview_state(&self) -> &'static str {
+        preview_state(self.preview.is_some(), self.last_preview)
     }
 
     /// Markierungen der aktuellen Szene (z. B. Inseln ohne Halt).
@@ -1009,6 +1027,11 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         Command::Supports { id, ref name } => Some(Query::Supports { id, name: name.clone() }),
         Command::ListResins => Some(Query::ListResins),
         Command::SelectResin { ref name } => Some(Query::SelectResin { name: name.clone() }),
+        Command::SaveResin { ref resin, ref id, overwrite } => Some(Query::SaveResin {
+            resin: resin.clone(),
+            id: id.clone(),
+            overwrite,
+        }),
         Command::ListPrinters => Some(Query::ListPrinters),
         Command::SelectPrinter { ref name } => Some(Query::SelectPrinter { name: name.clone() }),
         Command::PickVisibleFaces { ref question, ref name } => Some(Query::PickVisibleFaces {
@@ -1050,6 +1073,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         | Command::Supports { .. }
         | Command::ListResins
         | Command::SelectResin { .. }
+        | Command::SaveResin { .. }
         | Command::ListPrinters
         | Command::SelectPrinter { .. }
         | Command::PickVisibleFaces { .. }
@@ -1208,6 +1232,7 @@ pub fn process(app: &mut App, _ctx: &Context) {
             }
             Message::Clear { from } => {
                 remember_current(app.live.as_mut().unwrap());
+                app.live.as_mut().unwrap().last_preview = None;
                 app.live.as_mut().unwrap().cards.clear();
                 let mark = app.history.state();
                 tracked(app, &[], |app| remove_live_models(app, false));
@@ -1577,6 +1602,9 @@ fn apply_scene(app: &mut App, scene: SceneData) {
     live.roles = roles;
     live.markers = markers;
     live.preview = orient_preview;
+    if live.preview.is_some() {
+        live.last_preview = None; // neue Vorschau: noch nicht entschieden
+    }
     live.linked = linked.as_ref().map(|(id, _)| *id);
     let preview_changed = live.preview.as_ref().map(|p| bounds_key(&p.bounds)) != before_preview;
     let view_all = preview_changed
@@ -1719,6 +1747,7 @@ pub fn apply_preview(app: &mut App) -> Result<serde_json::Value, String> {
     }
     let rotation = preview.rotation_deg.unwrap_or_default();
     live.applied = Some(rotation);
+    live.last_preview = Some(true);
     // Karte „Lagevorschläge“: die übernommene Lage ist jetzt aktiv (sonst stünde bis zum
     // nächsten Senden des Assistenten weiter „Vorschau“ daran)
     if let Some(card) = live.cards.get_mut("orient") {
@@ -1730,6 +1759,8 @@ pub fn apply_preview(app: &mut App) -> Result<serde_json::Value, String> {
     let text = tr!("Placement applied");
     live.push_log_level(text, LogLevel::Ok);
     resolve_tip(app, tip, tr!("Apply"));
+    // auch übernommen per Werkzeug bzw. Antwort im Chat: spätere „Übernehmen“-Fragen gelten als erledigt
+    app.assistant_chat.set_preview_outcome(Some(true));
     app.assistant_chat.push_system_step(text, step_since(app, mark));
     Ok(serde_json::json!({"applied": true, "rotation_deg": rotation, "model": name}))
 }
@@ -1771,10 +1802,23 @@ pub fn discard_preview(app: &mut App) -> Result<serde_json::Value, String> {
     }
     app.state.pending_view_all = true;
     let text = tr!("Placement preview discarded");
-    app.live.as_mut().unwrap().push_log(text);
+    let live = app.live.as_mut().unwrap();
+    live.push_log(text);
+    live.last_preview = Some(false);
     resolve_tip(app, tip, tr!("Discard"));
+    app.assistant_chat.set_preview_outcome(Some(false));
     app.assistant_chat.push_system_step(text, step_since(app, mark));
     Ok(serde_json::json!({"discarded": true}))
+}
+
+/// ORSA: Stand der Lage-Vorschau aus „offen“ und letzter Entscheidung ([`Live::preview_state`]).
+pub(crate) fn preview_state(open: bool, last: Option<bool>) -> &'static str {
+    match (open, last) {
+        (true, _) => "pending",
+        (false, Some(true)) => "applied",
+        (false, Some(false)) => "discarded",
+        (false, None) => "none",
+    }
 }
 
 /// Antwort am Vorschlag `index` setzen, falls er noch offen ist (Klick in der Leiste statt im Chat).
@@ -2208,6 +2252,10 @@ mod tests {
                                 seen.push(format!("select {name}"));
                                 Ok(Reply::Json(serde_json::json!({"id": name})))
                             }
+                            Query::SaveResin { resin, id, overwrite } => {
+                                seen.push(format!("save_resin {} {id:?} {overwrite}", resin["name"]));
+                                Ok(Reply::Json(serde_json::json!({"ok": true, "id": "x", "created": true, "path": "/x"})))
+                            }
                             Query::PickVisibleFaces { question, name } => {
                                 seen.push(format!("pick {question:?} {name:?}"));
                                 Ok(Reply::Json(serde_json::json!({"model": "Hook", "regions": 0})))
@@ -2256,6 +2304,13 @@ mod tests {
         assert!(handle(r#"{"cmd":"select_resin","name":"x"}"#, &tx, &clients, &mut b).is_err());
         let sel = handle(r#"{"cmd":"select_resin","name":"grau"}"#, &tx, &clients, &mut a).unwrap().unwrap();
         assert!(sel.contains("grau"));
+        // ORSA: eigenes Harzprofil schreiben – nur der Besitzer, `id`/`overwrite` optional
+        let save = r#"{"cmd":"save_resin","resin":{"name":"Grau","source":"Test"},"id":"grau","overwrite":true}"#;
+        assert!(handle(save, &tx, &clients, &mut b).is_err());
+        let saved = handle(save, &tx, &clients, &mut a).unwrap().unwrap();
+        assert!(saved.contains("\"created\":true"), "{saved}");
+        let minimal = r#"{"cmd":"save_resin","resin":{"name":"Grau","source":"Test"}}"#;
+        assert!(handle(minimal, &tx, &clients, &mut a).unwrap().is_some());
         let tip = r#"{"cmd":"tip","tab":"slice","title":"Harz?","options":["Wie eingestellt",
             {"label":"Elegoo Grau","action":{"select_resin":"elegoo-grau"}},{"label":"Nur Text"}]}"#;
         assert_eq!(handle(tip, &tx, &clients, &mut a).unwrap(), None);
@@ -2292,18 +2347,20 @@ mod tests {
         assert_eq!(seen[0], "list_models");
         assert_eq!(seen[1], "export None");
         assert_eq!(seen[2], "select grau");
+        assert_eq!(seen[3], r#"save_resin "Grau" Some("grau") true"#);
+        assert_eq!(seen[4], r#"save_resin "Grau" None false"#);
         assert_eq!(
-            seen[3],
+            seen[5],
             r#"tip ["Wie eingestellt", "Elegoo Grau", "Nur Text"] [None, Some(SelectResin("elegoo-grau")), None]"#
         );
-        assert_eq!(seen[4], r#"pick Some("Welche Seiten sollen schön werden?") None"#);
-        assert_eq!(seen[5], r#"faces Some("Hook")"#);
-        assert_eq!(seen[6], "apply_preview");
-        assert_eq!(seen[7], "supports Some(7) None");
-        assert_eq!(seen[8], "set_holes 7 1 false 0");
-        assert_eq!(seen[9], "hole_preview 7 2 true");
-        assert_eq!(seen[10], "apply_hole_preview None");
-        assert_eq!(seen[11], r#"tip ["Bohren", "Verwerfen"] [Some(ApplyHolePreview), Some(DiscardHolePreview)]"#);
+        assert_eq!(seen[6], r#"pick Some("Welche Seiten sollen schön werden?") None"#);
+        assert_eq!(seen[7], r#"faces Some("Hook")"#);
+        assert_eq!(seen[8], "apply_preview");
+        assert_eq!(seen[9], "supports Some(7) None");
+        assert_eq!(seen[10], "set_holes 7 1 false 0");
+        assert_eq!(seen[11], "hole_preview 7 2 true");
+        assert_eq!(seen[12], "apply_hole_preview None");
+        assert_eq!(seen[13], r#"tip ["Bohren", "Verwerfen"] [Some(ApplyHolePreview), Some(DiscardHolePreview)]"#);
     }
 
     fn cube_mesh(size: f32) -> Mesh {

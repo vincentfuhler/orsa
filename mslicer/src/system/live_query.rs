@@ -7,7 +7,8 @@
 //! ```json
 //! {"cmd":"list_models"}
 //! → ok {"models":[{"name":"Hook","triangles":1200,"selected":true,"hidden":false,"origin":"file",
-//!        "file":"/x/hook.stl","size_mm":[20,10,30]}]}
+//!        "file":"/x/hook.stl","size_mm":[20,10,30],"preview":"pending"}],"preview":"pending",…}
+//!   (`preview` oben: `none|pending|applied|discarded`; am Modell nur, solange seine Vorschau offen ist)
 //! {"cmd":"export_model","name":"Hook"}      (name optional)
 //! → ok {"path":"/tmp/orsa-export/Hook.stl","name":"Hook","triangles":1200}
 //! {"cmd":"supports","id":7}                 (id bzw. name optional, sonst wie export_model)
@@ -16,8 +17,16 @@
 //! {"cmd":"list_resins"}
 //! → ok {"selected":"elegoo-grau","modified":false,"resins":[{"id":"elegoo-grau","name":"Elegoo Grau",…}]}
 //! {"cmd":"select_resin","name":"Elegoo Grau"}
-//! → ok {"id":"elegoo-grau","name":"Elegoo Grau","calibrated":false}
+//! → ok {"id":"elegoo-grau","name":"Elegoo Grau","calibrated":false,…}
+//! {"cmd":"save_resin","resin":{"name":"Elegoo Grau 8K","source":"Datenblatt",…},"id":"elegoo-grau-8k","overwrite":false}
+//! → ok {"ok":true,"id":"elegoo-grau-8k","created":true,"path":"/…/resins/elegoo-grau-8k.toml","defaulted":[…]}
 //! ```
+//! `list_resins`: jedes Profil mit allen Feldern von [`Resin`] plus `id`, `selected` und
+//! `official`; eingebaute Profile der Elegoo-Tabelle (Kennung `elegoo-official/…`, nur für den
+//! gewählten Elegoo-Drucker bzw. das gewählte) zusätzlich mit `source_url`, `printer`,
+//! `exposure_range_s` und `bottom_exposure_range_s` ([min, max]). `save_resin` schreibt ein eigenes
+//! Profil (siehe [`resins::save_user_profile`]; `name` und `source` Pflicht, fehlende Werte aus dem
+//! Platzhalter – stehen in `defaulted`), liest die Liste neu und wählt es nicht aus.
 //! `origin`: `file` (aus Datei importiert), `project` (aus dem Projekt geladen), `unsaved`
 //! (z. B. erzeugt oder eingefügt, ohne Datei) oder `assistant` (Live-Modell des Assistenten).
 //! Stützen und Marker des Assistenten erscheinen nicht. `export_model` wählt: das benannte
@@ -52,6 +61,7 @@ use super::live::{LiveRole, Placement};
 use crate::core::{
     App,
     project::{model::ModelId, supports::Frame},
+    official_resins,
     resins::{self, Resin},
     visible_faces,
 };
@@ -64,6 +74,8 @@ pub enum Query {
     Supports { id: Option<u32>, name: Option<String> },
     ListResins,
     SelectResin { name: String },
+    /// ORSA: eigenes Harzprofil schreiben (schreibend, nur der Besitzer)
+    SaveResin { resin: Value, id: Option<String>, overwrite: bool },
     /// ORSA (D6): gewählter Drucker und Vorlagen
     ListPrinters,
     /// ORSA (D6): Drucker wählen (Name der Vorlage oder eines eigenen Druckers)
@@ -142,6 +154,10 @@ pub struct ModelEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub size_mm: [f32; 3],
+    /// ORSA: `pending`, solange für dieses Modell eine Lage-Vorschau offen ist (sonst fehlt das
+    /// Feld; der Stand der letzten Vorschau steht oben in `list_models` unter `preview`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<&'static str>,
 }
 
 /// Modelle der Szene ohne Stützen/Marker des Assistenten.
@@ -173,6 +189,7 @@ pub fn models(app: &App) -> Vec<ModelEntry> {
             origin,
             file: m.file.as_ref().map(|p| p.display().to_string()),
             size_mm: [r2(size.x), r2(size.y), r2(size.z)],
+            preview: app.live.as_ref().and_then(|l| l.preview()).filter(|p| p.model == m.id).map(|_| "pending"),
         });
     }
     out
@@ -475,25 +492,41 @@ pub fn find_resin(all: &[(String, Resin)], query: &str) -> Result<usize, String>
     if let [i] = hits[..] {
         return Ok(i);
     }
-    let names: Vec<String> = all.iter().map(|(_, r)| crate::i18n::quoted(&r.name)).collect();
+    // ORSA: mit der Elegoo-Tabelle kann die Liste lang sein – Treffer zuerst, höchstens 40
+    let pool: Vec<usize> = if hits.is_empty() { (0..all.len()).collect() } else { hits };
+    let mut names: Vec<String> = pool.iter().take(40).map(|&i| crate::i18n::quoted(&all[i].1.name)).collect();
+    if pool.len() > 40 {
+        names.push("…".into());
+    }
     Err(tr!("No unique resin profile {query} – available: {names}")
         .replace("{query}", &crate::i18n::quoted(q))
         .replace("{names}", &names.join(", ")))
 }
 
-fn resin_json(stem: &str, r: &Resin) -> Value {
-    json!({
-        "id": stem,
-        "name": r.name,
-        "source": r.source,
-        "calibrated": r.calibrated,
-        "layer_height_mm": r.layer_height_mm,
-        "exposure_s": r.exposure_s,
-    })
+/// Profil als JSON: alle Felder von [`Resin`] plus `id` und `official` (eingebaute zusätzlich mit
+/// Quelle, Drucker und Spannen der Elegoo-Tabelle).
+pub(crate) fn resin_json(stem: &str, r: &Resin) -> Value {
+    let mut v = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
+    v["id"] = json!(stem);
+    v["official"] = json!(official_resins::is_official(stem));
+    if let Some(ranges) = official_resins::ranges(stem) {
+        v["source_url"] = json!(official_resins::source_url());
+        v["source_date"] = json!(official_resins::source_date());
+        v["printer"] = json!(official_resins::printer_of(stem).map(|p| format!("Elegoo {p}")));
+        v["exposure_range_s"] = json!(ranges.exposure_s);
+        v["bottom_exposure_range_s"] = json!(ranges.bottom_exposure_s);
+    }
+    v
+}
+
+/// Eigene Profile plus die eingebauten für den gewählten Elegoo-Drucker (wie die Harz-Auswahl).
+fn all_resins(app: &App) -> Vec<(String, Resin)> {
+    let printer = resins::official_printer(app.state.selected_printer);
+    resins::load_with_official(&app.config_dir, printer, app.project.resin.as_deref())
 }
 
 fn list_resins(app: &App) -> Value {
-    let all = resins::load_all(&app.config_dir);
+    let all = all_resins(app);
     let selected = app.project.resin.clone();
     let current = selected.as_ref().and_then(|s| all.iter().find(|(k, _)| k == s));
     let modified = current.is_none_or(|(_, r)| !r.matches(&app.project.slice_config, &app.config.sliced));
@@ -510,7 +543,7 @@ fn list_resins(app: &App) -> Value {
 
 /// Setzt das Harzprofil wie die Auswahl im Menüband (Werte übernehmen, Vorgabe für neue Projekte).
 pub fn select_resin(app: &mut App, query: &str) -> Result<(String, Resin), String> {
-    let all = resins::load_all(&app.config_dir);
+    let all = all_resins(app);
     let (stem, resin) = all[find_resin(&all, query)?].clone();
     resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
     app.project.resin = Some(stem.clone());
@@ -526,6 +559,9 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
     match query {
         Query::ListModels => Ok(Reply::Json(json!({
             "models": models(app),
+            // ORSA: Lage-Vorschau `none|pending|applied|discarded` – hat der Nutzer schon
+            // übernommen, während Claude noch arbeitete?
+            "preview": app.live.as_ref().map_or("none", |l| l.preview_state()),
             "printer": crate::interface::printer_select::printer_json(app),
             // Oberflächensprache („de“/„en“): in ihr schreibt der MCP-Server Karten und Texte
             "ui_language": app.config.ui.language.code(),
@@ -557,6 +593,7 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
             Ok(Reply::Json(done.reply))
         }
         Query::DiscardHolePreview { id } => discard_hole_preview(app, id).map(Reply::Json),
+        Query::SaveResin { resin, id, overwrite } => save_resin(app, &resin, id.as_deref(), overwrite).map(Reply::Json),
         Query::SelectResin { name } => {
             let (stem, resin) = select_resin(app, &name)?;
             let text = format!("{} {}", tr!("Resin selected:"), resin.name);
@@ -567,6 +604,28 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
             Ok(Reply::Json(resin_json(&stem, &resin)))
         }
     }
+}
+
+/// ORSA: `save_resin` – eigenes Profil schreiben, Liste neu lesen, Systemzeile im Chat; die
+/// Auswahl bleibt unverändert.
+pub fn save_resin(app: &mut App, resin: &Value, id: Option<&str>, overwrite: bool) -> Result<Value, String> {
+    let saved = resins::save_user_profile(&app.config_dir, resin, id, overwrite)?;
+    if let Some(ctx) = CTX.get() {
+        crate::interface::panels::resin::invalidate(ctx);
+    }
+    let text = format!("{} {}", tr!("Resin profile saved:"), saved.resin.name);
+    app.assistant_chat.push_system(text.clone());
+    if let Some(live) = app.live.as_mut() {
+        live.note(text);
+    }
+    Ok(json!({
+        "ok": true,
+        "id": saved.id,
+        "created": saved.created,
+        "path": saved.path,
+        "backup": saved.backup,
+        "defaulted": saved.defaulted,
+    }))
 }
 
 /// Führt die Aktion einer angeklickten Antwortoption aus (z. B. Harz wählen).
@@ -804,7 +863,26 @@ mod tests {
             origin,
             file: None,
             size_mm: [1.0; 3],
+            preview: None,
         }
+    }
+
+    /// ORSA: `list_models` meldet den Stand der Lage-Vorschau – am Modell nur, solange sie offen
+    /// ist; oben `none|pending|applied|discarded`, damit Claude sieht, dass der Nutzer schon
+    /// übernommen hat.
+    #[test]
+    fn list_models_reports_preview_state() {
+        use crate::system::live::preview_state;
+        let mut m = entry("Hook", true, "file");
+        assert!(serde_json::to_value(&m).unwrap().get("preview").is_none(), "ohne Vorschau kein Feld");
+        m.preview = Some("pending");
+        assert_eq!(serde_json::to_value(&m).unwrap()["preview"], "pending");
+
+        assert_eq!(preview_state(false, None), "none");
+        assert_eq!(preview_state(true, None), "pending");
+        assert_eq!(preview_state(true, Some(true)), "pending", "neue Vorschau offen");
+        assert_eq!(preview_state(false, Some(true)), "applied");
+        assert_eq!(preview_state(false, Some(false)), "discarded");
     }
 
     #[test]
@@ -881,6 +959,44 @@ mod tests {
         // Normale der ersten Fläche (Boden) zeigt nach unten
         assert!(f(84 + 8) < -0.99, "{}", f(84 + 8));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `list_resins` trägt jedes Profil vollständig (alle Felder von `Resin`), damit der
+    /// MCP-Server auch eingebaute Profile ohne Datei verwenden kann.
+    #[test]
+    fn resin_json_has_all_fields() {
+        let fields = |r: &Resin| serde_json::to_value(r).unwrap().as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let strip = |v: &Value| {
+            let mut v = v.clone();
+            for k in ["id", "official", "source_url", "source_date", "printer", "exposure_range_s", "bottom_exposure_range_s"] {
+                v.as_object_mut().unwrap().remove(k);
+            }
+            serde_json::from_value::<Resin>(v).unwrap()
+        };
+        let own: Resin = toml::from_str(resins::PLACEHOLDER).unwrap();
+        let v = resin_json("platzhalter", &own);
+        for k in fields(&own) {
+            assert!(v.get(&k).is_some(), "own profile lacks {k}");
+        }
+        assert_eq!(v["id"], "platzhalter");
+        assert_eq!(v["official"], false);
+        assert!(v.get("source_url").is_none());
+        assert_eq!(strip(&v), own);
+
+        let id = "elegoo-official/saturn-4-ultra-16k/standard-1-0-grey";
+        let official = official_resins::get(id).unwrap();
+        let v = resin_json(id, &official);
+        for k in fields(&official) {
+            assert!(v.get(&k).is_some(), "official profile lacks {k}");
+        }
+        assert_eq!(v["official"], true);
+        assert_eq!(v["source_url"], official_resins::source_url());
+        assert_eq!(v["printer"], "Elegoo Saturn 4 Ultra 16K");
+        let range = v["exposure_range_s"].as_array().unwrap();
+        assert_eq!(range.len(), 2);
+        assert!(range[0].as_f64().unwrap() <= v["exposure_s"].as_f64().unwrap());
+        assert!(v["bottom_exposure_range_s"].as_array().is_some());
+        assert_eq!(strip(&v), official);
     }
 
     #[test]

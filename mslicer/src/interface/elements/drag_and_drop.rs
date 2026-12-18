@@ -7,16 +7,19 @@ const HOVER_BACKGROUND: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200)
 
 pub fn update(app: &mut App, ctx: &Context) {
     let hovering = ctx.input(|x| x.raw.hovered_files.len());
-    ctx.input(|x| {
-        let mut open = OpenInto::default();
-        for file in x.raw.dropped_files.iter() {
-            if let Some(path) = &file.path {
-                open.insert(path.to_owned());
-            }
-        }
-
-        open.start(app);
-    });
+    let hovered: Vec<_> = ctx.input(|x| x.raw.hovered_files.iter().filter_map(|f| f.path.clone()).collect());
+    let to_chat = !hovered.is_empty() && crate::interface::chat::split_attachable(app, hovered).1.is_empty();
+    // ORSA: Datenblätter, Bilder und Tabellen gehen an den Chat (Anhang), Modelle wie bisher
+    let dropped: Vec<_> = ctx.input(|x| x.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+    let (attach, dropped) = crate::interface::chat::split_attachable(app, dropped);
+    if !attach.is_empty() {
+        crate::interface::chat::attach_files(app, attach);
+    }
+    let mut open = OpenInto::default();
+    for path in dropped {
+        open.insert(path);
+    }
+    open.start(app);
 
     if hovering > 0 {
         let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("drag_and_drop")));
@@ -36,7 +39,7 @@ pub fn update(app: &mut App, ctx: &Context) {
         painter.text(
             center,
             Align2::CENTER_CENTER,
-            tr!("Drop files to import"),
+            if to_chat { tr!("Drop to attach to the chat") } else { tr!("Drop files to import") },
             FontId::default(),
             Color32::WHITE,
         );

@@ -6,7 +6,7 @@ use egui::{Color32, Id, RichText, TextEdit, Ui};
 
 use crate::{
     core::{
-        App,
+        App, official_resins,
         resins::{self, Current, Resin},
     },
     interface::popup::Popup,
@@ -18,17 +18,26 @@ const LAST_CURRENT: &str = "mslicer_ai_current_written";
 const AMBER: Color32 = Color32::from_rgb(232, 200, 121);
 
 type Resins = Arc<Vec<(String, Resin)>>;
+/// ORSA: Liste samt Schlüssel (Drucker, Sprache, gewähltes eingebautes Profil) – ändert sich einer,
+/// wird neu aufgebaut.
+type Cached = Arc<(String, Resins)>;
 
 fn list(ui: &Ui, app: &App) -> Resins {
     list_in(ui.ctx(), app)
 }
 
+/// Eigene Profile und – für einen Elegoo-Drucker – die eingebauten aus der Elegoo-Tabelle.
 fn list_in(ctx: &egui::Context, app: &App) -> Resins {
-    if let Some(r) = ctx.data(|d| d.get_temp::<Resins>(Id::new(CACHE))) {
-        return r;
+    let printer = resins::official_printer(app.state.selected_printer);
+    let selected = app.project.resin.as_deref().filter(|id| official_resins::is_official(id));
+    let key = format!("{printer:?}|{}|{selected:?}", app.config.ui.language.code());
+    if let Some(c) = ctx.data(|d| d.get_temp::<Cached>(Id::new(CACHE)))
+        && c.0 == key
+    {
+        return c.1.clone();
     }
-    let r: Resins = Arc::new(resins::load_all(&app.config_dir));
-    ctx.data_mut(|d| d.insert_temp(Id::new(CACHE), r.clone()));
+    let r: Resins = Arc::new(resins::load_with_official(&app.config_dir, printer, selected));
+    ctx.data_mut(|d| d.insert_temp(Id::new(CACHE), Arc::new((key, r.clone()))));
     r
 }
 
@@ -38,7 +47,7 @@ fn reload(ui: &Ui) {
 
 /// Profilliste neu einlesen lassen (z. B. nachdem der Assistent ein Harz gewählt hat).
 pub(crate) fn invalidate(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<Resins>(Id::new(CACHE)));
+    ctx.data_mut(|d| d.remove::<Cached>(Id::new(CACHE)));
 }
 
 /// Gewähltes Harzprofil (Dateiname ohne Endung, Profil) – für die Ergebnis-Karte.
@@ -77,6 +86,12 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
                     } else {
                         (calibrated, warn)
                     };
+                    let official = current.as_ref().and_then(|(id, _)| official_resins::ranges(id));
+                    let (text, color) = match official {
+                        // eingebaut: Herkunft statt „nicht kalibriert“, solange nichts abweicht
+                        Some(_) if !modified => (tr!("Elegoo table"), ui.visuals().text_color()),
+                        _ => (text, color),
+                    };
                     ui.label(RichText::new(text).color(color).size(12.0))
                         .on_hover_text(format!("{calibrated} · {}", resin.source));
                 }
@@ -100,12 +115,24 @@ fn menu(app: &mut App, ui: &mut Ui, current: Option<&(String, Resin)>, modified:
     let resp = ui.add(button).on_hover_text(tr!("Manage resin profiles"));
     egui::Popup::menu(&resp).show(|ui| {
         ui.set_width(190.0);
+        let official = current.filter(|(id, _)| official_resins::is_official(id));
+        if let Some((id, resin)) = official {
+            official_info(ui, id, resin);
+            ui.separator();
+        }
         if ui.add_enabled(differs, egui::Button::new(tr!("Reset to Profile"))).clicked()
             && let Some((_, resin)) = current
         {
             resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
         }
-        if ui.add_enabled(differs, egui::Button::new(tr!("Save to Profile"))).clicked()
+        if let Some((id, resin)) = official {
+            // eingebaut: nie an Ort und Stelle ändern – Änderungen landen in einer eigenen Kopie
+            if ui.button(tr!("Save as Own Profile…")).on_hover_text(tr!("Built-in profiles are read-only. Saves the current values as your own profile.")).clicked() {
+                let name = official_resins::plain_name(id).unwrap_or_else(|| resin.name.clone());
+                let source = format!("{} {}", tr!("Own copy, based on:"), resin.source);
+                new_profile_with(app, Some(resin.clone()), name, Some(source));
+            }
+        } else if ui.add_enabled(differs, egui::Button::new(tr!("Save to Profile"))).clicked()
             && let Some((stem, resin)) = current
         {
             let updated = Resin::from_current(resin, &app.project.slice_config, &app.config.sliced);
@@ -151,15 +178,36 @@ fn picker(app: &mut App, ui: &mut Ui, all: &Resins, selected: Option<&str>, labe
             egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                 ui.spacing_mut().button_padding.y = 4.0;
+                let mut official_header: Option<&str> = None;
                 for (stem, resin) in all.iter() {
                     let hay = format!("{} {}", resin.name, resin.source).to_lowercase();
                     if !words.iter().all(|w| hay.contains(w)) {
                         continue;
                     }
                     shown += 1;
+                    let ranges = official_resins::ranges(stem);
+                    let printer = official_resins::printer_of(stem);
+                    if ranges.is_some() && official_header.is_none() {
+                        // ORSA: eingebaute Profile der Elegoo-Tabelle als eigene Gruppe
+                        official_header = printer;
+                        if shown > 1 {
+                            ui.separator();
+                        }
+                        official_group_header(ui, stem);
+                    }
                     let on = selected == Some(stem.as_str());
-                    let label = RichText::new(&resin.name);
-                    let r = ui.selectable_label(on, label).on_hover_text(&resin.source);
+                    let label = match ranges {
+                        Some(r) => {
+                            let mut label = format!("{}   {}", resin.name, range_label(resin.exposure_s, r.exposure_s));
+                            // gewähltes Profil eines anderen Druckers: Drucker dazuschreiben
+                            if printer != official_header && let Some(p) = printer {
+                                label.push_str(&format!(" · Elegoo {p}"));
+                            }
+                            label
+                        }
+                        None => resin.name.clone(),
+                    };
+                    let r = ui.selectable_label(on, RichText::new(label)).on_hover_text(&resin.source);
                     if r.clicked() {
                         resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
                         app.project.resin = Some(stem.clone());
@@ -194,9 +242,52 @@ fn density_price(app: &mut App, ui: &mut Ui) {
         });
 }
 
+/// ORSA: Kopfzeile der eingebauten Profile in der Auswahl („Elegoo-Tabelle · Saturn 4 Ultra 16K“)
+/// mit Link zur Quelle.
+fn official_group_header(ui: &mut Ui, id: &str) {
+    ui.horizontal(|ui| {
+        let printer = official_resins::printer_of(id).unwrap_or_default();
+        ui.label(RichText::new(format!("{} · Elegoo {printer}", tr!("Elegoo table"))).strong().size(12.0))
+            .on_hover_text(official_resins::attribution());
+        ui.hyperlink_to(RichText::new(tr!("Source")).size(12.0), official_resins::source_url())
+            .on_hover_text(official_resins::source_url());
+    });
+    ui.label(RichText::new(tr!("Read-only, values are the middle of Elegoo's range. Not calibrated.")).weak().size(11.0));
+}
+
+/// „2,55 s (2,3–2,8 s)“
+fn range_label(value: f32, range: [f32; 2]) -> String {
+    format!("{} s ({})", official_resins::num(value), official_resins::range_text(range))
+}
+
+/// ORSA: Angaben zum gewählten eingebauten Profil im „…“-Menü (Werte mit Spannen, Quelle als Link).
+fn official_info(ui: &mut Ui, id: &str, resin: &Resin) {
+    let Some(ranges) = official_resins::ranges(id) else { return };
+    ui.label(RichText::new(tr!("Elegoo table (read-only)")).strong().size(12.0));
+    ui.label(RichText::new(format!("{} {}", tr!("Exposure"), range_label(resin.exposure_s, ranges.exposure_s))).size(12.0));
+    ui.label(
+        RichText::new(format!("{} {}", tr!("Bottom exposure"), range_label(resin.bottom_exposure_s, ranges.bottom_exposure_s))).size(12.0),
+    );
+    ui.label(RichText::new(official_resins::attribution()).weak().size(11.0));
+    ui.hyperlink_to(RichText::new(tr!("Open source at elegoo.com")).size(12.0), official_resins::source_url())
+        .on_hover_text(official_resins::source_url());
+}
+
+/// ORSA: Spanne der Elegoo-Tabelle zur Belichtung im Menüband („2,3–2,8 s“), wenn ein eingebautes
+/// Profil gewählt ist.
+pub(crate) fn official_range(app: &App, bottom: bool) -> Option<String> {
+    let ranges = official_resins::ranges(app.project.resin.as_deref()?)?;
+    Some(official_resins::range_text(if bottom { ranges.bottom_exposure_s } else { ranges.exposure_s }))
+}
+
 fn new_profile(app: &mut App, base: Option<Resin>) {
+    new_profile_with(app, base, String::new(), None);
+}
+
+/// Dialog „Neues Harzprofil“: `name` vorbelegt, `source` (sonst „Eigene Werte …“) für Kopien.
+fn new_profile_with(app: &mut App, base: Option<Resin>, name: String, source: Option<String>) {
     let base = base.unwrap_or_else(|| toml::from_str(resins::PLACEHOLDER).unwrap());
-    let mut name = String::new();
+    let mut name = name;
     Popup::new(tr!("New Resin Profile"), move |app, ui| {
         ui.label(tr!("Name of the resin (e.g. brand, colour, version):"));
         ui.add(TextEdit::singleline(&mut name).desired_width(260.0));
@@ -205,13 +296,13 @@ fn new_profile(app: &mut App, base: Option<Resin>) {
             if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(tr!("Save"))).clicked() {
                 let mut r = Resin::from_current(&base, &app.project.slice_config, &app.config.sliced);
                 r.name = name.trim().to_owned();
-                r.source = tr!("Own values, saved from ORSA").to_owned();
+                r.source = source.clone().unwrap_or_else(|| tr!("Own values, saved from ORSA").to_owned());
                 r.calibrated = false;
                 let stem = resins::slug(&r.name);
                 if resins::save(&app.config_dir, &stem, &r).is_ok() {
                     app.project.resin = Some(stem.clone());
                     app.config.ui.resin = Some(stem);
-                    ui.ctx().data_mut(|d| d.remove::<Resins>(Id::new(CACHE)));
+                    invalidate(ui.ctx());
                 }
                 close = true;
             }
@@ -247,6 +338,12 @@ pub fn publish_current(app: &App, ctx: &egui::Context) {
     };
     let last = ctx.data(|d| d.get_temp::<Arc<Current>>(Id::new(LAST_CURRENT)));
     if last.as_deref() != Some(&current) {
+        // ORSA: eingebautes Profil gewählt – Kopie für den MCP-Server (liest `resins/<kennung>.toml`)
+        if let Some(id) = current.resin.as_deref().filter(|id| official_resins::is_official(id))
+            && let Err(err) = resins::mirror_official(&app.config_dir, id)
+        {
+            tracing::warn!("Mirror built-in resin profile {id}: {err:#}");
+        }
         if resins::write_current(&app.config_dir, &current).is_ok() {
             ctx.data_mut(|d| d.insert_temp(Id::new(LAST_CURRENT), Arc::new(current)));
         }

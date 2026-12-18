@@ -110,9 +110,10 @@ pub fn finish(app: &mut App, ctx: &Context) {
     if let Some(live) = app.live.as_mut() {
         live.note(text.clone());
     }
-    // als Nachricht an Claude; ohne nutzbaren Chat (oder während eines Laufs) als Systemzeile –
-    // das Werkzeug mslicer_visible_faces liest die Auswahl dann direkt
-    let sent = chat::usable(app) && !app.assistant_chat.is_busy() && chat::send(app, ctx, &text, true);
+    // als Nachricht an Claude (während eines Laufs als wartende Nachricht, ORSA); ohne eigene
+    // Blase im Verlauf zusätzlich als Systemzeile – das Werkzeug mslicer_visible_faces liest die
+    // Auswahl ohnehin direkt
+    let sent = chat::notify(app, ctx, &text);
     if !sent {
         app.assistant_chat.push_system(text);
     }

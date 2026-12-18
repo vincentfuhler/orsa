@@ -31,6 +31,7 @@ use crate::{
 
 pub mod config;
 pub mod history;
+pub mod official_resins;
 pub mod project;
 pub mod resins;
 pub mod selected;

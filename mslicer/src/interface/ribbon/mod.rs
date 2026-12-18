@@ -729,12 +729,21 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
     group(ui, tr!("Resin"), |ui| resin::ribbon(app, ui));
 
     group(ui, tr!("Exposure"), |ui| {
-        egui::Grid::new("ribbon_exposure").num_columns(2).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
+        // ORSA: bei einem Profil der Elegoo-Tabelle steht deren Spanne neben dem Wert
+        let ranges = [resin::official_range(app, false), resin::official_range(app, true)];
+        let range_label = |ui: &mut Ui, range: &Option<String>| {
+            if let Some(range) = range {
+                ui.label(RichText::new(range).size(12.0).weak()).on_hover_text(tr!("Range from the Elegoo table"));
+            }
+        };
+        egui::Grid::new("ribbon_exposure").num_columns(3).spacing(vec2(8.0, 3.0)).show(ui, |ui| {
             ui.label(RichText::new(tr!("Layer")).size(12.0).weak());
             slice_config::exposure_time_field(app, ui, false);
+            range_label(ui, &ranges[0]);
             ui.end_row();
             ui.label(RichText::new(tr!("Bottom")).size(12.0).weak());
             slice_config::exposure_time_field(app, ui, true);
+            range_label(ui, &ranges[1]);
             ui.end_row();
             ui.label(RichText::new(tr!("Layer Height")).size(12.0).weak());
             slice_config::layer_height_field(app, ui);

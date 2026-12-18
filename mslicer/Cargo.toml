@@ -21,6 +21,8 @@ holes = { path = "../../orsa-mcp/crates/holes" }
 
 ab_glyph.workspace = true
 anyhow.workspace = true
+# ORSA: Anhänge im Chat (base64-Blöcke, XLSX als CSV)
+base64 = "0.22"
 bitflags.workspace = true
 bytemuck.workspace = true
 chrono.workspace = true
@@ -31,13 +33,15 @@ dirs.workspace = true
 eframe.workspace = true
 egui-phosphor.workspace = true
 egui-wgpu.workspace = true
+quick-xml = "0.37.5"
+zip = { version = "7.2.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 egui.workspace = true
 egui_extras = { workspace = true, features = ["svg"] }
 egui_plot.workspace = true
 egui_tracing.workspace = true
 encase.workspace = true
 epaint_default_fonts.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["jpeg", "webp", "gif"] }
 imageproc.workspace = true
 itertools.workspace = true
 nalgebra.workspace = true
