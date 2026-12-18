@@ -49,7 +49,14 @@ tells you what still needs checking – for example an exposure test for an unca
   risk checks, drain holes, slicing
 - **Redesigned interface** – a ribbon with Model / Orient / Supports / Slice / Print tabs and
   floating cards instead of the dock layout
-- **Drain and vent holes** – suggested where resin would be trapped, previewed before drilling
+- **Printer selection** on first start – pick your model from the list; build plate and file
+  format follow, and you can switch any time from the title bar
+- **Drain and vent holes** – suggested where resin would be trapped or a suction cup forms,
+  previewed with the risk before and after, then drilled; or place and drag holes yourself
+- **Risk check** – a traffic light for suction cups, resin traps, cavities, overhangs and support
+  hold, with **Show** to jump to each zone
+- **3MF import** and one-click hand-off from **Fusion** and **SolidCraft** ("send to slicer"
+  opens the part in ORSA; sending it again offers to replace the model)
 - **Resin profiles** as TOML files, selectable per project
 - **Multilingual interface** – English and German, more to come
 - **Live channel** (opt-in, `--live`, TCP port 47830) so external tools can drive the app
@@ -57,8 +64,8 @@ tells you what still needs checking – for example an exposure test for an unca
 ## Try it
 
 ORSA is developed on macOS (Apple Silicon) with an Elegoo Saturn 4 Ultra 16K. Other printers
-supported by mslicer should work but are untested. Prebuilt downloads are not available yet, so
-for now you build from source:
+supported by mslicer should work but are untested. A signed macOS download is on its way to the
+[Releases page](https://github.com/vincentfuhler/orsa/releases); until then, build from source:
 
 1. Install the latest stable [Rust toolchain](https://rustup.rs).
 2. Clone both repositories next to each other and build them:
@@ -82,19 +89,19 @@ walks you through printer, model, orientation, supports, holes and slicing
 
 ## Status – please read before printing
 
-ORSA is **early work in progress**. Point supports only (no tree supports or cross-bracing yet),
-and the bundled resin exposure values are the manufacturers' starting values, not calibrated
-settings: run an exposure test before trusting a profile. The assistant says so too.
+ORSA is **early work in progress**. Point supports with cross-bracing for long supports (no tree
+supports yet), and the bundled resin exposure values are the manufacturers' starting values, not
+calibrated settings: run an exposure test before trusting a profile. The assistant says so too.
 
 ## Roadmap
 
-- Prebuilt macOS app, then Windows and Linux
+- Windows and Linux builds
 - More interface languages and more tested printers
 - Tree supports and smarter support editing by conversation
-- CAD-to-print: design a part and print it in one conversation
+- Deeper CAD-to-print: design a part and print it in one conversation
 
 Ideas, bug reports and printer reports are very welcome – open an
-[issue](https://github.com/vincentfuhler/orsa/issues).
+[issue](https://github.com/vincentfuhler/orsa/issues) or use **Help › Report a Problem** in the app.
 
 ## Credits and license
 
