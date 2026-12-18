@@ -40,6 +40,12 @@ pub fn config_dir() -> Result<(PathBuf, Option<Result<PathBuf>>)> {
     Ok((dir, migrated))
 }
 
+/// ORSA: Pfad des Konfigurationsordners wie [`config_dir`], ohne Übernahme aus mslicer (keine
+/// Schreibzugriffe). Geht als `ORSA_CONFIG_DIR` an den Chat und den MCP-Server.
+pub fn config_dir_path() -> Result<PathBuf> {
+    Ok(config_base()?.join(CONFIG_DIR_NAME))
+}
+
 /// Systemordner für Konfigurationen (bzw. `ORSA_CONFIG_HOME`).
 fn config_base() -> Result<PathBuf> {
     match std::env::var_os(CONFIG_HOME_VAR).filter(|v| !v.is_empty()) {

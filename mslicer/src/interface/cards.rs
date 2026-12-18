@@ -437,8 +437,10 @@ fn row_signal(ui: &mut Ui, st: &Style, signal: Option<Signal>, a: &str, b: &str,
     let indent = if signal.is_some() { DOT_WIDTH } else { 0.0 };
     let total = ui.available_width();
     let label_color = if b.is_empty() { tone.color(st) } else { st.label };
-    let (label, value) = row_layout(ui, a, b, label_color, tone.color(st), total - indent);
-    let height = label.size().y.max(value.size().y);
+    let (label, value, stacked) = row_layout(ui, a, b, label_color, tone.color(st), total - indent);
+    // untereinander: Wert unter der Bezeichnung (weiter rechtsbündig)
+    let value_top = if stacked { label.size().y } else { 0.0 };
+    let height = if stacked { value_top + value.size().y } else { label.size().y.max(value.size().y) };
     let (rect, response) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
     let painter = ui.painter();
     if let Some(signal) = signal {
@@ -448,7 +450,7 @@ fn row_signal(ui: &mut Ui, st: &Style, signal: Option<Signal>, a: &str, b: &str,
     }
     painter.galley(rect.left_top() + vec2(indent, 0.0) - label.rect.min.to_vec2(), label.clone(), label_color);
     // rechtsbündig: rechte Kante des Werts an der rechten Kante der Zeile
-    painter.galley(pos2(rect.right() - value.rect.max.x, rect.top() - value.rect.min.y), value.clone(), tone.color(st));
+    painter.galley(pos2(rect.right() - value.rect.max.x, rect.top() + value_top - value.rect.min.y), value.clone(), tone.color(st));
     if value.elided {
         response.on_hover_text(b);
     }
@@ -472,20 +474,27 @@ fn row_widths(total: f32, label: f32, value: f32) -> (f32, f32) {
 }
 
 /// Gesetzte Bezeichnung und Wert einer Zeile (Wert rechtsbündig, höchstens [`VALUE_ROWS`] Zeilen).
-fn row_layout(ui: &Ui, a: &str, b: &str, a_color: Color32, b_color: Color32, total: f32) -> (Arc<Galley>, Arc<Galley>) {
+/// Die Bezeichnung bricht nur zwischen Wörtern um: Passt ihr längstes Wort nicht in die Spalte
+/// neben dem Wert, steht der Wert darunter (dritter Wert `true`), beide über die volle Breite.
+fn row_layout(ui: &Ui, a: &str, b: &str, a_color: Color32, b_color: Color32, total: f32) -> (Arc<Galley>, Arc<Galley>, bool) {
     // Texte der Engine bzw. des Assistenten: „→“ u. Ä. in einer Form, die die Schrift kann
     let (a, b) = (&*glyphs::shown(a), &*glyphs::shown(b));
     let painter = ui.painter();
     let font = FontId::proportional(12.0);
     let natural = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x;
-    let (label_w, value_w) = row_widths(total, natural(a), natural(b));
-    let label = painter.layout(a.to_owned(), font.clone(), a_color, label_w);
+    let (mut label_w, mut value_w) = row_widths(total, natural(a), natural(b));
+    let longest_word = a.split_whitespace().map(natural).fold(0.0, f32::max);
     // +1: Rundung der gemessenen Breite darf keinen Umbruch auslösen
+    let stacked = !b.is_empty() && longest_word + 1.0 > label_w;
+    if stacked {
+        (label_w, value_w) = (total, natural(b).min(total));
+    }
+    let label = painter.layout(a.to_owned(), font.clone(), a_color, label_w);
     let mut job = LayoutJob::simple(b.to_owned(), font, b_color, value_w + 1.0);
     job.wrap.max_rows = VALUE_ROWS;
     job.wrap.overflow_character = Some('…');
     job.halign = Align::RIGHT;
-    (label, painter.layout_job(job))
+    (label, painter.layout_job(job), stacked)
 }
 
 fn note(ui: &mut Ui, st: &Style, text: &str) {
@@ -1993,7 +2002,8 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let total = RIGHT_WIDTH - 24.0;
                 for value in ["10.360 mm² flach, 2.179 Stützen", "10.360 mm² flach", "42"] {
-                    let (l, v) = row_layout(ui, label, value, Color32::WHITE, Color32::WHITE, total);
+                    let (l, v, stacked) = row_layout(ui, label, value, Color32::WHITE, Color32::WHITE, total);
+                    assert!(!stacked, "{value}: untereinander");
                     assert!(v.rows.len() <= VALUE_ROWS, "{value}: {} Zeilen", v.rows.len());
                     assert!(v.rows.iter().all(|r| r.char_count_excluding_newline() >= 2.min(value.chars().count())), "{value}");
                     assert!(!v.elided, "{value}: gekürzt");
@@ -2003,9 +2013,46 @@ mod tests {
                     }
                 }
                 let long = "sehr langer Wert, der auch in zwei Zeilen nicht in die Karte passt, weil er so lang ist";
-                let (_, v) = row_layout(ui, label, long, Color32::WHITE, Color32::WHITE, total);
+                let (_, v, _) = row_layout(ui, label, long, Color32::WHITE, Color32::WHITE, total);
                 assert_eq!(v.rows.len(), VALUE_ROWS);
                 assert!(v.elided);
+            });
+        });
+    }
+
+    /// Risiko-Zeile der Halt-Karte (Befund: „Unsupporte / d overhang at the back“): Die
+    /// Bezeichnung bricht nur zwischen Wörtern um; reicht der Platz neben dem Wert nicht, steht
+    /// der Wert darunter.
+    #[test]
+    fn risk_name_wraps_at_words() {
+        let ctx = Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                // Breite wie in `risk_row`: Karte (Block mit 12 px Rand), „Zeigen“, Ampelpunkt
+                for card in [RIGHT_WIDTH, 300.0] {
+                    let total = card - 24.0 - SHOW_WIDTH - 6.0 - DOT_WIDTH;
+                    for (name, value) in [
+                        ("Unsupported overhang at the back", "1.5 mm to the nearest support"),
+                        ("Freitragender Überhang hinten", "1,5 mm zur nächsten Stütze"),
+                        (supportgen::risk::FLAT_UNDERSIDE_DE, "10.360 mm² flach, 2.179 Stützen"),
+                    ] {
+                        let (l, v, stacked) = row_layout(ui, name, value, Color32::WHITE, Color32::WHITE, total);
+                        let rows: Vec<String> =
+                            l.rows.iter().map(|r| r.glyphs.iter().map(|g| g.chr).collect()).collect();
+                        for pair in rows.windows(2) {
+                            let (end, next) = (pair[0].trim_end(), &pair[1]);
+                            let mid_word = end.ends_with(char::is_alphanumeric)
+                                && next.starts_with(char::is_alphanumeric)
+                                && !pair[0].ends_with(char::is_whitespace);
+                            assert!(!mid_word, "{name} ({card}): {rows:?}");
+                        }
+                        assert!(l.size().x <= total + 1.0 && v.size().x <= total + 1.0, "{name}");
+                        if !stacked {
+                            assert!(l.size().x + ROW_GAP + v.size().x <= total + 1.0, "{name}: zu breit");
+                        }
+                        assert!(!v.elided, "{name}: {value} gekürzt");
+                    }
+                }
             });
         });
     }

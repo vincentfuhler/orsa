@@ -50,7 +50,7 @@ pub struct UiConfig {
     /// `~/.local/bin/claude`)
     pub assistant_cli: Option<PathBuf>,
     /// mslicer-ai: Arbeitsverzeichnis des Chats (CLAUDE.md + MCP-Konfiguration);
-    /// `None` = [`crate::system::assistant_chat::default_cwd`] (`$ORSA_MCP_DIR`, MCP-Repo neben der App)
+    /// `None` = [`crate::system::assistant_chat::default_cwd`] (`$ORSA_MCP_DIR`, MCP-Repo neben der App, Kopie der Bundle-Dateien)
     pub assistant_cwd: Option<PathBuf>,
     /// mslicer-ai: Modell des Chats (`--model`); Standard = `model` aus
     /// `~/.claude/settings.json`, `None` = Standard der CLI
