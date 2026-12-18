@@ -1,85 +1,133 @@
-# mslicer [![Build][actions-badge]][actions] ![][download-badge] [![][release-badge]][releases]
+# ORSA – Open Resin Slicing Assistant
 
-A high-performance, open-source slicer for MSLA resin printers.
-Supports the following output formats: Chitu (.ctb), Elegoo (.goo), NanoDLP (.nanodlp), and Vector (.svg).
-Often 20× to 120× faster than competing slicers; see the [benchmark results].
+**Talk to your resin slicer.** Drop in a model, say *"get this ready to print"*, and ORSA's
+assistant picks an orientation, places supports, checks for islands, suction cups and resin traps,
+and slices – while you watch every step happen live in the app and stay in control of each decision.
 
-![][hero-image]
+![ORSA: the assistant has oriented and supported a teapot and explains its choices in the chat](docs/screenshots/hero.jpg)
 
-## Installation
+> **Unofficial project based on mslicer.** ORSA is built on
+> [mslicer](https://github.com/connorslade/mslicer) by Connor Slade and is maintained by
+> Vincent Fuhler, with support from [HEPTACOM](https://www.heptacom.de). It is not affiliated
+> with or endorsed by mslicer or the Open Resin Alliance. Please report problems with ORSA here,
+> not upstream.
 
-You can download stable builds for Linux, Windows, or macOS from the GitHub [Releases] page.
-Stable Linux builds are also available on [Flathub][flathub] and [Nixpkgs][nixpkgs].
-You can find the latest development builds on [GitHub Actions][actions-success]. Just open the latest workflow run and download the correct artifact for your system.
+## Why ORSA?
 
-[![][github-badge]][releases]
-[![][flathub-badge]][flathub]
-[![][nixpkgs-badge]][nixpkgs]
+Preparing a resin print means a dozen small judgement calls: Which way up? Where do supports go?
+Will that hollow act as a suction cup? Is the exposure right for this resin? Most slicers give you
+the knobs; ORSA gives you a co-pilot that turns the knobs with you and **explains why**.
 
-If you would rather build from source, just install the latest stable version of the [Rust toolchain][rust] and build the binaries you want (e.g., mslicer, slicer) as shown below.
+- **Ask in plain language.** "Orient this for the fewest supports", "make the supports lighter on
+  the face", "is this safe to print?" – no hunting through menus.
+- **Every step is visible and reversible.** Suggestions arrive as previews you apply or discard;
+  the assistant never silently changes your model.
+- **Checks you'd otherwise forget.** Islands, suction cups, resin traps, closed cavities, peel area
+  and support length are measured, not guessed – and reported with numbers.
+- **Still a real slicer.** Everything also works with buttons. Under the hood is mslicer's fast
+  slicing engine with output for Elegoo (`.goo`), Chitu (`.ctb`) and NanoDLP.
 
-```sh
-git clone https://github.com/connorslade/mslicer --branch v0.10.1
-cd mslicer
-cargo build --release --package mslicer
-```
+## How it works
 
-## Support
+**1. The assistant suggests an orientation** – as a preview, with the reasons (overhang area,
+peel area, islands). You apply it or ask for another one.
 
-If you run into any issues, have any questions, or just want to suggest a feature, don't hesitate to reach out on [Zulip](https://mslicer.zulipchat.com) or create an [issue on GitHub](https://github.com/connorslade/mslicer/issues/new).
+![Orientation suggestion shown as a preview with Apply and Discard](docs/screenshots/orientation.jpg)
 
-## Documentation
+**2. Supports and a risk check** follow automatically: supports are placed, islands are verified,
+and a risk map shows anything critical before you waste resin. *(See the screenshot at the top.)*
 
-Below are a few of the most important documents from the [mslicer website](https://mslicer.com).
-It might be a good idea to look through the getting started guide at least!
+**3. Slice and review.** The assistant asks which resin you use, slices, reads the file back and
+tells you what still needs checking – for example an exposure test for an uncalibrated resin.
 
-- [Getting Started][getting-started] &mdash; Everything you need to know about mslicer (start here)
-- [Printer Compatibility][printer-compatibility] &mdash; Printers that are known to work with mslicer
-- [Support Placement][support-placement] &mdash; Recommended method for adding supports to models
-- [Defective Meshes][defective-meshes] &mdash; What to do if you get the defective mesh warning
-- [Release Notes][release-notes] &mdash; Overview of the biggest changes in a release
+![Slice result with layer preview, print time and resin usage](docs/screenshots/slice.jpg)
 
-And here are some documents on some more niche use cases.
+## What ORSA adds to mslicer
 
-- [PCB Photolithography][pcb-photolighography] &mdash; Exposing photoresist and solder mask with an MSLA printer
-- [3D Printing Phonograph Records][phonograph-record] &mdash; Using the power of modern technology to make really bad phonograph records
-- [Cyanotypes][cyanotypes] &mdash; 2D printing with a 3D printer… for some reason
+- **Assistant chat** – operate the slicer through Claude (via the Claude Code CLI) and the
+  [ORSA MCP server](https://github.com/vincentfuhler/orsa-mcp): orientation, supports, island and
+  risk checks, drain holes, slicing
+- **Redesigned interface** – a ribbon with Model / Orient / Supports / Slice / Print tabs and
+  floating cards instead of the dock layout
+- **Printer selection** on first start – pick your model from the list; build plate and file
+  format follow, and you can switch any time from the title bar
+- **Drain and vent holes** – suggested where resin would be trapped or a suction cup forms,
+  previewed with the risk before and after, then drilled; or place and drag holes yourself
+- **Risk check** – a traffic light for suction cups, resin traps, cavities, overhangs and support
+  hold, with **Show** to jump to each zone
+- **3MF import** and one-click hand-off from **Fusion** and **SolidCraft** ("send to slicer"
+  opens the part in ORSA; sending it again offers to replace the model)
+- **Resin profiles** as TOML files, selectable per project
+- **Multilingual interface** – English and German, more to come
+- **Live channel** (opt-in, `--live`, TCP port 47830) so external tools can drive the app
 
-## Related Projects
+## Try it
 
-- [msla-thumbs] &mdash; Adds thumbnail support to KDE for sliced .goo, .ctb, and .nanodlp files
-- [UVtools] &mdash; A great tool for inspecting and post-processing sliced MSLA files of all kinds
-- [Runebrace] &mdash; Closed-source support placement software. The recommended way to get supports into mslicer for now
+ORSA is developed on macOS (Apple Silicon) with an Elegoo Saturn 4 Ultra 16K. Other printers
+supported by mslicer should work but are untested.
 
-<!-- Links -->
+### Download (macOS, Apple Silicon)
 
-[actions-success]: https://github.com/connorslade/mslicer/actions/workflows/build.yml?query=branch%3Amain%20is%3Asuccess
-[actions]: https://github.com/connorslade/mslicer/actions/workflows/build.yml
-[releases]: https://github.com/connorslade/mslicer/releases
+1. Download the DMG from the [latest release](https://github.com/vincentfuhler/orsa/releases/latest)
+   and drag the whole `ORSA` folder into *Applications* – it holds the app and the assistant's
+   instructions, so keep them together.
+2. For the assistant, install the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code/setup)
+   with the native installer and sign in:
 
-[actions-badge]: https://github.com/connorslade/mslicer/actions/workflows/build.yml/badge.svg
-[download-badge]: https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fconnorcode.com%2Fapi%2Fdownloads%3Fgithub%3Dconnorslade%252Fmslicer%26flathub%3Dcom.connorcode.mslicer&query=%24%5B%27total-human%27%5D&label=downloads&color=limegreen;
-[release-badge]: https://img.shields.io/github/v/release/connorslade/mslicer
+   ```sh
+   curl -fsSL https://claude.ai/install.sh | bash
+   claude   # then /login
+   ```
 
-[hero-image]: https://mslicer.com/supported-dragon.png
-[benchmark results]: https://mslicer.com/docs/benchmark
+   The MCP server that lets Claude drive ORSA is already inside the app.
 
-[github-badge]: https://files.connorslade.com/Misc/github-badge.svg
-[flathub-badge]: https://flathub.org/api/badge?svg&locale=en
-[nixpkgs-badge]: https://raw.githubusercontent.com/dch82/Nixpkgs-Badges/main/nixpkgs-badge-dark.svg
-[flathub]: https://flathub.org/apps/com.connorcode.mslicer
-[nixpkgs]: https://search.nixos.org/packages?channel=unstable&show=mslicer&size=1&query=mslicer
+The app is signed and notarized. Intel Macs, Windows and Linux: build from source for now.
 
-[getting-started]: https://mslicer.com/docs/getting-started
-[printer-compatibility]: https://mslicer.com/docs/printer-compatibility
-[support-placement]: https://mslicer.com/docs/support-placement
-[defective-meshes]: https://mslicer.com/docs/defective-meshes
-[release-notes]: https://mslicer.com/docs/release-notes
-[pcb-photolighography]: https://mslicer.com/docs/pcb-photolighography
-[phonograph-record]: https://mslicer.com/docs/phonograph-record
-[cyanotypes]: https://mslicer.com/docs/cyanotypes
+### Build from source
 
-[rust]: https://rustup.rs
-[msla-thumbs]: https://github.com/connorslade/msla-thumbs
-[runebrace]: https://www.tarabella.it/Runebrace
-[uvtools]: https://github.com/sn4k3/UVtools
+1. Install the latest stable [Rust toolchain](https://rustup.rs).
+2. Clone both repositories next to each other and build them:
+
+   ```sh
+   git clone https://github.com/vincentfuhler/orsa
+   git clone https://github.com/vincentfuhler/orsa-mcp
+   (cd orsa-mcp && cargo build --release -p mslicer-mcp)
+   cd orsa && cargo run --release --package mslicer
+   ```
+
+3. For the assistant, install the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code)
+   and sign in. ORSA finds the MCP server in the neighbouring `orsa-mcp` folder (or wherever
+   `ORSA_MCP_DIR` points).
+
+Without Claude Code, ORSA still works as a regular slicer with all the buttons.
+
+New to ORSA? The step-by-step guide [Getting started with ORSA](docs/getting-started.md)
+walks you through printer, model, orientation, supports, holes and slicing
+([Deutsch: Erste Schritte mit ORSA](docs/getting-started.de.md)).
+
+## Status – please read before printing
+
+ORSA is **early work in progress**. Point supports with cross-bracing for long supports (no tree
+supports yet), and the bundled resin exposure values are the manufacturers' starting values, not
+calibrated settings: run an exposure test before trusting a profile. The assistant says so too.
+
+## Roadmap
+
+- Prebuilt downloads for Intel Macs, Windows and Linux
+- More interface languages and more tested printers
+- Tree supports and smarter support editing by conversation
+- Deeper CAD-to-print: design a part and print it in one conversation
+
+Ideas, bug reports and printer reports are very welcome – open an
+[issue](https://github.com/vincentfuhler/orsa/issues) or use **Help › Report a Problem** in the app.
+
+## Credits and license
+
+ORSA would not exist without [mslicer](https://github.com/connorslade/mslicer) by Connor Slade
+and its contributors – the slicing engine, file formats, printer protocols and 3D viewer are theirs.
+
+Much of ORSA's own code is written with Claude (Anthropic) via Claude Code.
+Claude is a trademark of Anthropic; ORSA is not affiliated with Anthropic.
+
+GPL-3.0, like mslicer (see `License.txt`). Original work © Connor Slade and contributors.
+Modified by Vincent Fuhler since 2026-12-07; see the commit history for all changes.
