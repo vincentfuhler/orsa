@@ -64,8 +64,26 @@ tells you what still needs checking – for example an exposure test for an unca
 ## Try it
 
 ORSA is developed on macOS (Apple Silicon) with an Elegoo Saturn 4 Ultra 16K. Other printers
-supported by mslicer should work but are untested. A signed macOS download is on its way to the
-[Releases page](https://github.com/vincentfuhler/orsa/releases); until then, build from source:
+supported by mslicer should work but are untested.
+
+### Download (macOS, Apple Silicon)
+
+1. Download the DMG from the [latest release](https://github.com/vincentfuhler/orsa/releases/latest)
+   and drag the whole `ORSA` folder into *Applications* – it holds the app and the assistant's
+   instructions, so keep them together.
+2. For the assistant, install the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code/setup)
+   with the native installer and sign in:
+
+   ```sh
+   curl -fsSL https://claude.ai/install.sh | bash
+   claude   # then /login
+   ```
+
+   The MCP server that lets Claude drive ORSA is already inside the app.
+
+The app is signed and notarized. Intel Macs, Windows and Linux: build from source for now.
+
+### Build from source
 
 1. Install the latest stable [Rust toolchain](https://rustup.rs).
 2. Clone both repositories next to each other and build them:
@@ -95,7 +113,7 @@ calibrated settings: run an exposure test before trusting a profile. The assista
 
 ## Roadmap
 
-- Windows and Linux builds
+- Prebuilt downloads for Intel Macs, Windows and Linux
 - More interface languages and more tested printers
 - Tree supports and smarter support editing by conversation
 - Deeper CAD-to-print: design a part and print it in one conversation
