@@ -1,8 +1,11 @@
 #!/bin/sh
-# Builds the macOS release of ORSA as a DMG: ORSA.app (with the MCP server `orsa-mcp` inside
-# Contents/MacOS) plus the folder `orsa-mcp/` with the assistant's prompts (CLAUDE.md,
-# prompts/chat.md). The app finds that folder next to itself (see `default_cwd` in
-# mslicer/src/system/assistant_chat.rs), so both are shipped together in the folder `ORSA/`.
+# Builds the macOS release of ORSA as a DMG that holds only ORSA.app and an alias to
+# /Applications. Everything the assistant needs is inside the app:
+#   Contents/MacOS/orsa-mcp               the MCP server
+#   Contents/Resources/orsa-mcp/          CLAUDE.md, prompts/chat.md, LICENSE
+#   Contents/Resources/License.txt        ORSA's license (GPL-3.0)
+# At start ORSA copies Resources/orsa-mcp to ~/Library/Application Support/ORSA/orsa-mcp and
+# works there, so the signed bundle stays untouched (see mslicer/src/system/assistant_chat.rs).
 #
 # Usage:
 #   scripts/release_macos.sh <version> <path to orsa-mcp checkout, built with
@@ -25,34 +28,23 @@ NAME="ORSA-$VERSION-macos-$ARCH"
 OUT=target/release-dist
 STAGE="$OUT/stage"
 rm -rf "$OUT"
-mkdir -p "$STAGE/ORSA/orsa-mcp/prompts"
+mkdir -p "$STAGE"
 
 # App bundle (cargo build + Info.plist), then the release version and the MCP server
 scripts/bundle_macos_ai.sh >/dev/null
-APP="$STAGE/ORSA/ORSA.app"
+APP="$STAGE/ORSA.app"
 cp -R target/release/ORSA.app "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" \
     -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
 cp "$MCP_BIN" "$APP/Contents/MacOS/orsa-mcp"
 
-# Assistant prompts and licenses
-cp "$MCP_SRC/CLAUDE.md" "$STAGE/ORSA/orsa-mcp/CLAUDE.md"
-cp "$MCP_SRC/prompts/chat.md" "$STAGE/ORSA/orsa-mcp/prompts/chat.md"
-cp "$MCP_SRC/LICENSE" "$STAGE/ORSA/orsa-mcp/LICENSE"
-cp License.txt "$STAGE/ORSA/License.txt"
-cat > "$STAGE/ORSA/Read me.txt" <<TXT
-ORSA $VERSION – Open Resin Slicing Assistant
-Based on mslicer by Connor Slade (GPL-3.0). Not affiliated with mslicer or Anthropic.
-
-Install: drag this whole "ORSA" folder into Applications (keep ORSA.app and the
-"orsa-mcp" folder together – the assistant chat reads its instructions from there).
-
-The assistant needs the Claude Code CLI, installed with the native installer
-(https://docs.claude.com/en/docs/claude-code/setup) and signed in. Without it,
-ORSA works as a regular slicer.
-
-Source code: https://github.com/vincentfuhler/orsa and https://github.com/vincentfuhler/orsa-mcp
-TXT
+# Assistant prompts and licenses inside the bundle (before signing: they are sealed with it)
+RES="$APP/Contents/Resources"
+mkdir -p "$RES/orsa-mcp/prompts"
+cp "$MCP_SRC/CLAUDE.md" "$RES/orsa-mcp/CLAUDE.md"
+cp "$MCP_SRC/prompts/chat.md" "$RES/orsa-mcp/prompts/chat.md"
+cp "$MCP_SRC/LICENSE" "$RES/orsa-mcp/LICENSE"
+cp License.txt "$RES/License.txt"
 
 # Signing: inner binary first, then the bundle (hardened runtime for notarization)
 sign() {
