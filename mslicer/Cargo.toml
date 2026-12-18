@@ -12,12 +12,12 @@ mesh_format.workspace = true
 remote_print.workspace = true
 slicer.workspace = true
 tools.workspace = true
-# ORSA: Stützen-Engine (mslicer-ai, GPL-3.0-only) als Bibliothek – eine Geometrie für Anzeige,
+# ORSA: Stützen-Engine (orsa-mcp, GPL-3.0-only; lokal Symlink auf mslicer-ai) als Bibliothek – eine Geometrie für Anzeige,
 # Slicen und Claude (Konzept Stützen v2, A2). Pfad-Abhängigkeit auf das Nachbar-Repo.
-analyze = { path = "../../mslicer-ai/crates/analyze" }
-meshkit = { path = "../../mslicer-ai/crates/meshkit" }
-supportgen = { path = "../../mslicer-ai/crates/supportgen" }
-holes = { path = "../../mslicer-ai/crates/holes" }
+analyze = { path = "../../orsa-mcp/crates/analyze" }
+meshkit = { path = "../../orsa-mcp/crates/meshkit" }
+supportgen = { path = "../../orsa-mcp/crates/supportgen" }
+holes = { path = "../../orsa-mcp/crates/holes" }
 
 ab_glyph.workspace = true
 anyhow.workspace = true
@@ -58,7 +58,7 @@ ureq.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
-testmodels = { path = "../../mslicer-ai/crates/testmodels" }
+testmodels = { path = "../../orsa-mcp/crates/testmodels" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.2"

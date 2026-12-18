@@ -185,7 +185,7 @@ impl Task for DrillHoles {
         let (reply, tasks) = match result {
             Ok(d) => {
                 note = Some(d.note.clone());
-                tracing::info!("Löcher gebohrt in {:?}: {}", self.started.elapsed(), d.reply);
+                tracing::info!("Holes drilled in {:?}: {}", self.started.elapsed(), d.reply);
                 // Kamera fährt kurz zum (ersten) neuen Loch, wie bei „Zeigen“ (H4)
                 if let Some(model) = app.project.models.iter().find(|m| m.id == self.model)
                     && let Some(h) = model.holes.list().iter().find(|h| !self.before.contains(h))
@@ -195,7 +195,7 @@ impl Task for DrillHoles {
                 (Ok(d.reply), d.tasks)
             }
             Err(e) => {
-                tracing::warn!("Löcher bohren: {e}");
+                tracing::warn!("Drilling holes: {e}");
                 // Klick des Nutzers: Meldung; Live-Kanal: Fehler geht als Antwort zurück
                 if self.done.is_none() {
                     app.popup.open(Popup::simple(tr!("Drilling failed"), PopupIcon::Error, e.clone()));

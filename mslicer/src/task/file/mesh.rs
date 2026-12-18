@@ -369,9 +369,9 @@ fn ask_merge(popup: &mut crate::interface::popup::PopupManager, file: Option<Pat
             ui,
             key.clone(),
             [
-                (tr!("Cancel"), "Teile: Abbrechen", &mut || cancel = true),
-                (tr!("Load Separately"), "Teile: einzeln laden", &mut || separate = true),
-                (tr!("Merge into One Model"), "Teile: zusammenführen", &mut || merge = true),
+                (tr!("Cancel"), "Parts: cancel", &mut || cancel = true),
+                (tr!("Load Separately"), "Parts: load separately", &mut || separate = true),
+                (tr!("Merge into One Model"), "Parts: merge", &mut || merge = true),
             ],
             2,
         );

@@ -190,9 +190,9 @@ fn ask_replace(app: &mut App, path: PathBuf, name: String, ext: String, loaded: 
             ui,
             key.clone(),
             [
-                (tr!("Cancel"), "Datei schon geladen: Abbrechen", &mut || cancel = true),
-                (tr!("As New Model"), "Datei schon geladen: als neues Modell", &mut || add = true),
-                (crate::i18n::tr_ctx("replace dialog", "Replace"), "Datei schon geladen: Ersetzen", &mut || replace = true),
+                (tr!("Cancel"), "File already loaded: cancel", &mut || cancel = true),
+                (tr!("As New Model"), "File already loaded: as new model", &mut || add = true),
+                (crate::i18n::tr_ctx("replace dialog", "Replace"), "File already loaded: replace", &mut || replace = true),
             ],
             2,
         );

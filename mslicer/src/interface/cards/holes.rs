@@ -464,7 +464,7 @@ fn remove_button(ui: &mut Ui, key: impl std::hash::Hash, index: usize, blocked: 
             Some(why) => resp.on_disabled_hover_text(why),
             None => resp,
         };
-        chat::armed_click(ui, &resp, "Loch entfernen (×)").is_some()
+        chat::armed_click(ui, &resp, "Remove hole (×)").is_some()
     })
 }
 
@@ -486,7 +486,7 @@ fn restore_button(ui: &mut Ui, st: &Style, key: impl std::hash::Hash, blocked: O
                 Some(why) => resp.on_disabled_hover_text(why),
                 None => resp,
             };
-            chat::armed_click(ui, &resp, "Original wiederherstellen").is_some()
+            chat::armed_click(ui, &resp, "Restore original").is_some()
         })
         .inner
     })

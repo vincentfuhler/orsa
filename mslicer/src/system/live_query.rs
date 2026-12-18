@@ -179,13 +179,13 @@ pub fn models(app: &App) -> Vec<ModelEntry> {
 }
 
 fn name_list(models: &[ModelEntry]) -> String {
-    models.iter().map(|m| format!("„{}“", m.name)).collect::<Vec<_>>().join(", ")
+    models.iter().map(|m| crate::i18n::quoted(&m.name)).collect::<Vec<_>>().join(", ")
 }
 
 /// Welches Modell `export_model` meint (Index in `models`), siehe Moduldoku.
 pub fn pick(models: &[ModelEntry], name: Option<&str>) -> Result<usize, String> {
     if models.is_empty() {
-        return Err("In ORSA ist kein Modell geöffnet – Nutzer bitten, eines zu importieren".into());
+        return Err(tr!("No model is open in ORSA – ask the user to import one").into());
     }
     if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
         let lower = name.to_lowercase();
@@ -198,7 +198,9 @@ pub fn pick(models: &[ModelEntry], name: Option<&str>) -> Result<usize, String> 
         if let [i] = hits[..] {
             return Ok(i);
         }
-        return Err(format!("Kein eindeutiges Modell „{name}“ – geöffnet: {}", name_list(models)));
+        return Err(tr!("No unique model {name} – open: {models}")
+            .replace("{name}", &crate::i18n::quoted(name))
+            .replace("{models}", &name_list(models)));
     }
     let selected: Vec<usize> = (0..models.len()).filter(|&i| models[i].selected).collect();
     if let [i] = selected[..] {
@@ -208,10 +210,8 @@ pub fn pick(models: &[ModelEntry], name: Option<&str>) -> Result<usize, String> 
     match own[..] {
         [i] => Ok(i),
         [] => Ok(0),
-        _ => Err(format!(
-            "Mehrere Modelle geöffnet, keins ausgewählt – Namen angeben (name): {}",
-            name_list(models)
-        )),
+        _ => Err(tr!("Several models open, none selected – give the name (name): {models}")
+            .replace("{models}", &name_list(models))),
     }
 }
 
@@ -242,7 +242,7 @@ fn model_by(app: &App, id: Option<u32>, name: Option<&str>) -> Result<(String, u
     match id {
         Some(raw) => {
             let index = (app.project.models.iter().position(|m| m.id.raw() == raw))
-                .ok_or_else(|| format!("Modell {raw} ist in ORSA nicht mehr geöffnet"))?;
+                .ok_or_else(|| model_gone(raw))?;
             Ok((app.project.models[index].name.clone(), index))
         }
         None => find_model(app, name),
@@ -339,7 +339,7 @@ fn supports(app: &App, id: Option<u32>, name: Option<&str>) -> Result<Value, Str
 fn find_model(app: &App, name: Option<&str>) -> Result<(String, usize), String> {
     let all = models(app);
     let entry = &all[pick(&all, name)?];
-    let index = app.project.models.iter().position(|m| m.id == entry.id).ok_or("Modell nicht mehr vorhanden")?;
+    let index = app.project.models.iter().position(|m| m.id == entry.id).ok_or(tr!("Model no longer exists"))?;
     Ok((entry.name.clone(), index))
 }
 
@@ -404,7 +404,7 @@ pub fn export_path(name: &str) -> PathBuf {
         .collect();
     safe = safe.trim_matches(['.', ' ']).to_owned();
     if safe.is_empty() {
-        safe = "Modell".into();
+        safe = "Model".into();
     }
     std::env::temp_dir().join("orsa-export").join(format!("{safe}.stl"))
 }
@@ -475,8 +475,10 @@ pub fn find_resin(all: &[(String, Resin)], query: &str) -> Result<usize, String>
     if let [i] = hits[..] {
         return Ok(i);
     }
-    let names: Vec<String> = all.iter().map(|(_, r)| format!("„{}“", r.name)).collect();
-    Err(format!("Kein eindeutiges Harzprofil „{q}“ – vorhanden: {}", names.join(", ")))
+    let names: Vec<String> = all.iter().map(|(_, r)| crate::i18n::quoted(&r.name)).collect();
+    Err(tr!("No unique resin profile {query} – available: {names}")
+        .replace("{query}", &crate::i18n::quoted(q))
+        .replace("{names}", &names.join(", ")))
 }
 
 fn resin_json(stem: &str, r: &Resin) -> Value {
@@ -525,6 +527,8 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
         Query::ListModels => Ok(Reply::Json(json!({
             "models": models(app),
             "printer": crate::interface::printer_select::printer_json(app),
+            // Oberflächensprache („de“/„en“): in ihr schreibt der MCP-Server Karten und Texte
+            "ui_language": app.config.ui.language.code(),
         }))),
         Query::ListPrinters => Ok(Reply::Json(list_printers(app))),
         Query::SelectPrinter { name } => select_printer(app, &name).map(Reply::Json),
@@ -574,7 +578,7 @@ pub fn run_action(app: &mut App, action: TipAction) {
                 app.assistant_chat.push_system(text);
             }
             Err(err) => {
-                tracing::warn!("Harz wählen: {err}");
+                tracing::warn!("Select resin: {err}");
                 app.assistant_chat.push_system(err);
             }
         },
@@ -584,12 +588,12 @@ pub fn run_action(app: &mut App, action: TipAction) {
         // Fehler (keine Vorschau mehr offen) nur ins Protokoll – die Antwort ging schon an Claude
         TipAction::ApplyPreview => {
             if let Err(err) = super::live::apply_preview(app) {
-                tracing::warn!("Vorschau übernehmen: {err}");
+                tracing::warn!("Apply preview: {err}");
             }
         }
         TipAction::DiscardPreview => {
             if let Err(err) = super::live::discard_preview(app) {
-                tracing::warn!("Vorschau verwerfen: {err}");
+                tracing::warn!("Discard preview: {err}");
             }
         }
         // Klick des Nutzers = Zustimmung: ORSA bohrt selbst (kein Assistenten-Schritt)
@@ -600,7 +604,7 @@ pub fn run_action(app: &mut App, action: TipAction) {
         }
         TipAction::DiscardHolePreview => {
             if let Err(err) = discard_hole_preview(app, None) {
-                tracing::warn!("Loch-Vorschau verwerfen: {err}");
+                tracing::warn!("Discard hole preview: {err}");
             }
         }
         // Klick des Nutzers = bewusste Wahl (Chip danach neutral, Systemzeile im Chat)
@@ -664,9 +668,14 @@ fn export_frame(app: &App, index: usize) -> (nalgebra::Matrix4<f32>, Vector3<f32
     }
 }
 
+/// Fehlertext „Modell <id> ist in ORSA nicht mehr geöffnet“.
+fn model_gone(id: u32) -> String {
+    tr!("Model {id} is no longer open in ORSA").replace("{id}", &id.to_string())
+}
+
 fn model_index(app: &App, id: u32) -> Result<usize, String> {
     (app.project.models.iter().position(|m| m.id.raw() == id))
-        .ok_or_else(|| format!("Modell {id} ist in ORSA nicht mehr geöffnet"))
+        .ok_or_else(|| model_gone(id))
 }
 
 /// `set_holes`: volle Lochliste (Rahmen von `export_model`) bohren – ein ⌘Z-Schritt.
@@ -734,7 +743,7 @@ pub fn set_holes_async(
     let (world, scale) = export_frame(app, index);
     let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
     if local.len() > 64 {
-        return Err(format!("zu viele Löcher ({})", local.len()));
+        return Err(crate::core::project::holes::too_many_holes(local.len()));
     }
     let model = &mut app.project.models[index];
     if model.holes.busy == Some(crate::core::project::holes::HoleBusy::Drilling) {
@@ -828,7 +837,7 @@ mod tests {
         assert_eq!(p.file_name().unwrap(), "Hook.stl");
         assert!(p.starts_with(std::env::temp_dir()));
         assert_eq!(export_path("a/b:c").file_name().unwrap(), "a_b_c.stl");
-        assert_eq!(export_path("  ").file_name().unwrap(), "Modell.stl");
+        assert_eq!(export_path("  ").file_name().unwrap(), "Model.stl");
         assert_eq!(export_path("Hook.stl (ORSA)").file_name().unwrap(), "Hook.stl");
         assert_eq!(export_path("Hook.stl (mslicer-ai)").file_name().unwrap(), "Hook.stl");
     }

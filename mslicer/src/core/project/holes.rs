@@ -288,12 +288,18 @@ pub fn placement_matrix(position: Vector3<f32>, rotation: Vector3<f32>, scale: V
         * Matrix4::from_euler_angles(rotation.x, rotation.y, rotation.z)
 }
 
+/// Fehlertext „zu viele Löcher (n)“ (höchstens 64 je Modell).
+pub(crate) fn too_many_holes(n: usize) -> String {
+    tr!("too many holes ({count})").replace("{count}", &n.to_string())
+}
+
 /// Gleichmäßige Skalierung einer Lage (Betrag), sonst Fehler.
 fn uniform(scale: Vector3<f32>) -> Result<f32> {
     let s = scale.abs();
     ensure!(
         (s.x - s.y).abs() <= 1e-4 * s.x.max(1e-6) && (s.x - s.z).abs() <= 1e-4 * s.x.max(1e-6) && s.x > 0.0,
-        "Löcher nur bei gleichmäßiger Skalierung"
+        "{}",
+        tr!("Holes only with uniform scaling")
     );
     Ok(s.x)
 }
@@ -302,7 +308,7 @@ fn uniform(scale: Vector3<f32>) -> Result<f32> {
 /// Netzkoordinaten.
 pub fn to_local(world: &Matrix4<f32>, scale: Vector3<f32>, holes: &[Hole]) -> Result<Vec<Hole>> {
     let s = uniform(scale)?;
-    let inv = world.try_inverse().ok_or_else(|| anyhow!("Lage nicht umkehrbar"))?;
+    let inv = world.try_inverse().ok_or_else(|| anyhow!(tr!("Orientation cannot be inverted")))?;
     let out: Vec<Hole> = holes.iter().map(|h| h.mapped(|p| (inv * p.push(1.0)).xyz(), 1.0 / s)).collect();
     for h in &out {
         h.validate()?;
@@ -358,8 +364,8 @@ pub fn drill_holes(
     effects: Vec<ZoneEffect>,
     assistant: bool,
 ) -> Result<Drilled> {
-    let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
-    ensure!(list.len() <= 64, "zu viele Löcher ({})", list.len());
+    let model = project.model(id).ok_or_else(|| anyhow!(tr!("Model no longer exists")))?;
+    ensure!(list.len() <= 64, "{}", too_many_holes(list.len()));
     let drilled = drill_mesh(model.hole_base(), &list)?;
     finish_drill(project, history, id, list, drilled, regenerate, effects, assistant)
 }
@@ -379,7 +385,7 @@ pub fn finish_drill(
 ) -> Result<Drilled> {
     use crate::core::history::{HoleChange, ModelState, StateChange};
     let platform = project.slice_config.platform_size;
-    let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
+    let model = project.model(id).ok_or_else(|| anyhow!(tr!("Model no longer exists")))?;
     let before = ModelState::of(model);
     let n_before = model.holes.count();
     let list_before = model.holes.list().to_vec();
@@ -484,7 +490,7 @@ pub fn preview_list(model: &Model) -> Result<(Vec<Hole>, bool, Vec<ZoneEffect>)>
         changed += 1;
     }
     ensure!(changed > 0, "{}", tr!("No hole ticked"));
-    ensure!(list.len() <= 64, "zu viele Löcher ({})", list.len());
+    ensure!(list.len() <= 64, "{}", too_many_holes(list.len()));
     Ok((list, preview.regenerate_supports, preview.chosen_effects()))
 }
 
@@ -495,7 +501,7 @@ pub fn apply_preview(
     id: crate::core::project::model::ModelId,
     assistant: bool,
 ) -> Result<Drilled> {
-    let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
+    let model = project.model(id).ok_or_else(|| anyhow!(tr!("Model no longer exists")))?;
     let (list, regenerate, effects) = preview_list(model)?;
     drill_holes(project, history, id, list, regenerate, effects, assistant)
 }
@@ -511,7 +517,7 @@ pub fn remove_all(
     history: &mut crate::core::history::History,
     id: crate::core::project::model::ModelId,
 ) -> Result<Drilled> {
-    let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
+    let model = project.model(id).ok_or_else(|| anyhow!(tr!("Model no longer exists")))?;
     ensure!(model.holes.count() > 0, "{}", tr!("The model has no holes"));
     ensure!(model.holes.busy != Some(HoleBusy::Drilling), "{}", tr!("Holes are already being drilled"));
     let done = drill_holes(project, history, id, Vec::new(), true, Vec::new(), false)?;
@@ -658,7 +664,7 @@ pub fn compute_preview(mesh: &Mesh, visible_faces: &[Vec<u32>], existing: &[Hole
         let note = tr!("No suitable spot for a hole found here (visible faces or walls too thick) – tilting the model may help.");
         return Ok(PreviewOutcome { note: Some(note.to_owned()), ..Default::default() });
     }
-    let (effects, _) = holes::preview_effects(&input.mesh, rot, &world, &analysis, &input.cosmetic)?;
+    let (effects, _) = holes::preview_effects_in(&input.mesh, rot, &world, &analysis, &input.cosmetic, crate::i18n::engine_lang())?;
     let holes = match job {
         PreviewJob::Holes(local) => local.clone(),
         PreviewJob::Suggest(..) => to_local(mesh.transformation_matrix(), mesh.scale(), &world)?,

@@ -728,7 +728,7 @@ fn system_prompt_file(cwd: &Path) -> Option<PathBuf> {
     match written {
         Ok(()) => Some(path),
         Err(err) => {
-            warn!("Systemprompt schreiben: {err}");
+            warn!("Writing system prompt: {err}");
             parts.into_iter().next()
         }
     }

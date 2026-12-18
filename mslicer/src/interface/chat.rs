@@ -114,10 +114,10 @@ pub(crate) enum Origin {
 impl std::fmt::Display for Origin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Mouse => f.write_str("Maus"),
-            Self::Keyboard => f.write_str("Tastatur (Return)"),
-            Self::Accessibility => f.write_str("Bedienungshilfe (AccessKit)"),
-            Self::Tool(client) => write!(f, "Werkzeug ({client})"),
+            Self::Mouse => f.write_str("mouse"),
+            Self::Keyboard => f.write_str("keyboard (Return)"),
+            Self::Accessibility => f.write_str("accessibility (AccessKit)"),
+            Self::Tool(client) => write!(f, "tool ({client})"),
         }
     }
 }
@@ -187,7 +187,7 @@ pub(crate) fn armed_click(ui: &Ui, resp: &egui::Response, what: &str) -> Option<
     // nie etwas.
     if pass <= shown.pass || now - shown.time < ARM_DELAY {
         tracing::info!(
-            "Klick ignoriert ({origin}): {what} – erst seit {:.0} ms sichtbar",
+            "Click ignored ({origin}): {what} – visible for only {:.0} ms",
             (now - shown.time) * 1000.0
         );
         ctx.data_mut(|d| d.insert_temp(notice, now));
@@ -972,10 +972,10 @@ fn history(app: &mut App, ui: &mut Ui) {
         match act {
             Act::Send(text, origin) => {
                 let sent = send(app, &ctx, &text, false);
-                tracing::info!("Startvorschlag „{text}“ ({origin}){}", if sent { "" } else { " – nicht gesendet" });
+                tracing::info!("Starter suggestion \"{text}\" ({origin}){}", if sent { "" } else { " – not sent" });
             }
             Act::Answer(index, choice, title, origin) => {
-                tracing::info!("Antwort auf Rückfrage „{title}“: „{choice}“ ({origin})");
+                tracing::info!("Answer to question \"{title}\": \"{choice}\" ({origin})");
                 // „In der 3D-Ansicht wählen“: Wahlmodus starten; die Nachricht an Claude
                 // folgt erst mit „Fertig“
                 if let Some(TipAction::PickVisibleFaces(model)) = app.assistant_chat.tip_action(index, &choice) {
@@ -1087,7 +1087,7 @@ fn starter_chip(ui: &mut Ui, text: &str, enabled: bool, acts: &mut Vec<Act>) {
         .corner_radius(CornerRadius::same(12));
     keyed(ui, ("orsa_chat_starter", text), |ui| {
         let resp = ui.add_enabled(enabled, chip);
-        if let Some(origin) = armed_click(ui, &resp, &format!("Startvorschlag „{text}“")) {
+        if let Some(origin) = armed_click(ui, &resp, &format!("Starter suggestion \"{text}\"")) {
             acts.push(Act::Send(text.to_owned(), origin));
         }
     });
@@ -1899,7 +1899,7 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
                     let enabled = !busy && why.is_none();
                     let b = ui.add_enabled(enabled, Button::new(RichText::new(option).size(12.5)));
                     let b = b.on_disabled_hover_text(disabled_hint);
-                    let what = format!("Antwort „{option}“ auf „{}“", tip.title);
+                    let what = format!("Answer \"{option}\" to \"{}\"", tip.title);
                     if let Some(origin) = armed_click(ui, &b, &what) {
                         acts.push(Act::Answer(tip.index, option.clone(), tip.title.to_owned(), origin));
                     }
@@ -3660,7 +3660,7 @@ mod tests {
         draw(&mut h, 0.0, vec![], &mut acts);
         draw(&mut h, 5.0, vec![ax_click(ids[0])], &mut acts);
         assert_eq!(answers(&acts), [("Bohren".to_owned(), Origin::Accessibility)]);
-        assert_eq!(Origin::Accessibility.to_string(), "Bedienungshilfe (AccessKit)");
+        assert_eq!(Origin::Accessibility.to_string(), "accessibility (AccessKit)");
 
         // erster Frame nach dem Erscheinen: verworfen, mit sichtbarem Hinweis
         let mut h = Ax::new();

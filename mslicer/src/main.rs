@@ -79,6 +79,9 @@ fn main() -> Result<()> {
     let args = Args::parse();
     #[allow(unused_mut)]
     let mut config = Config::load_or_default(&config_dir);
+    // ORSA: Sprache vor allem anderen setzen – Chat-Zeilen vom Start („File opened: …“, „Settings
+    // taken over …“) entstehen vor dem ersten Frame und würden sonst immer deutsch übersetzt
+    crate::i18n::set_language(config.ui.language);
     let max_buffer_size = config.render.max_buffer_size;
 
     // ORSA: Dateien aus dem Finder (Apple Event) annehmen, auch die des Starts selbst

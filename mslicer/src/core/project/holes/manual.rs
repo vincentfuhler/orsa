@@ -295,8 +295,8 @@ pub fn resize_selected(model: &mut Model, sel: HoleSel, diameter: f32) -> Option
 /// direkt, gebohrtes als Kopie gleicher ID in die Vorschau. Nur, wo die Engine ein Loch zulässt,
 /// nicht auf Sichtflächen (geschützt); sonst Fehler, das Loch bleibt. Liefert die neue Auswahl.
 pub fn move_selected(model: &mut Model, probes: &Probes, sel: HoleSel, hit: &SurfaceHit) -> Result<HoleSel> {
-    ensure!(hit.model == model.id, "anderes Modell");
-    let h = sel.hole(model).ok_or_else(|| anyhow!("Loch nicht mehr vorhanden"))?.clone();
+    ensure!(hit.model == model.id, "{}", tr!("different model"));
+    let h = sel.hole(model).ok_or_else(|| anyhow!(tr!("Hole no longer exists")))?.clone();
     let moved = match spot_at(model, probes, hit, world_diameter(model, &h), h.id) {
         Spot::Fits(moved) => moved,
         Spot::Visible(_) => anyhow::bail!("{}", tr!("Holes are not moved onto visible faces")),

@@ -20,11 +20,15 @@ const AMBER: Color32 = Color32::from_rgb(232, 200, 121);
 type Resins = Arc<Vec<(String, Resin)>>;
 
 fn list(ui: &Ui, app: &App) -> Resins {
-    if let Some(r) = ui.ctx().data(|d| d.get_temp::<Resins>(Id::new(CACHE))) {
+    list_in(ui.ctx(), app)
+}
+
+fn list_in(ctx: &egui::Context, app: &App) -> Resins {
+    if let Some(r) = ctx.data(|d| d.get_temp::<Resins>(Id::new(CACHE))) {
         return r;
     }
     let r: Resins = Arc::new(resins::load_all(&app.config_dir));
-    ui.ctx().data_mut(|d| d.insert_temp(Id::new(CACHE), r.clone()));
+    ctx.data_mut(|d| d.insert_temp(Id::new(CACHE), r.clone()));
     r
 }
 
@@ -82,7 +86,6 @@ pub fn ribbon(app: &mut App, ui: &mut Ui) {
             }
             density_price(app, ui);
         });
-        write_current(app, ui, modified);
     });
 }
 
@@ -219,8 +222,17 @@ fn new_profile(app: &mut App, base: Option<Resin>) {
     .open(&mut app.popup);
 }
 
-/// Meldet Drucker + Harz an den mslicer-ai MCP-Server (nur bei Änderung).
-fn write_current(app: &App, ui: &Ui, modified: bool) {
+/// Meldet Drucker, Harz und Oberflächensprache an den mslicer-ai MCP-Server (nur bei Änderung).
+/// Läuft jeden Frame (nicht nur, solange die Harz-Gruppe im Menüband zu sehen ist): ein
+/// Sprachwechsel in den Einstellungen geht so sofort nach `current.toml`.
+pub fn publish_current(app: &App, ctx: &egui::Context) {
+    let all = list_in(ctx, app);
+    let modified = app
+        .project
+        .resin
+        .as_ref()
+        .and_then(|s| all.iter().find(|(k, _)| k == s))
+        .is_none_or(|(_, resin)| !resin.matches(&app.project.slice_config, &app.config.sliced));
     let printer_name = crate::interface::panels::slice_config::printer_name(app);
     let cfg = &app.project.slice_config;
     let current = Current {
@@ -231,11 +243,12 @@ fn write_current(app: &App, ui: &Ui, modified: bool) {
         modified,
         printer_confirmed: app.config.printer.confirmation.is_confirmed(),
         output_format: Some(crate::core::config::printers::format_key(crate::interface::printer_select::output_format(app)).to_owned()),
+        ui_language: Some(app.config.ui.language.code().to_owned()),
     };
-    let last = ui.ctx().data(|d| d.get_temp::<Arc<Current>>(Id::new(LAST_CURRENT)));
+    let last = ctx.data(|d| d.get_temp::<Arc<Current>>(Id::new(LAST_CURRENT)));
     if last.as_deref() != Some(&current) {
         if resins::write_current(&app.config_dir, &current).is_ok() {
-            ui.ctx().data_mut(|d| d.insert_temp(Id::new(LAST_CURRENT), Arc::new(current)));
+            ctx.data_mut(|d| d.insert_temp(Id::new(LAST_CURRENT), Arc::new(current)));
         }
     }
 }

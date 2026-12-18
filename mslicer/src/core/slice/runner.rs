@@ -160,7 +160,7 @@ impl App {
                             let size = config.platform_size.xy().map(|x| x.get::<Milimeter>());
                             let check = crate::core::slice::hole_check::check_holes(&hole_refs, &layers, config.platform_resolution, size);
                             if !check.closed.is_empty() {
-                                info!("Löcher im Slice verschlossen: {:?}", check.closed);
+                                info!("Holes closed in the slice: {:?}", check.closed);
                             }
                             *slice_operation.hole_check.lock() = Some(check);
                         }

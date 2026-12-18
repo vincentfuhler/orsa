@@ -190,6 +190,7 @@ impl eframe::App for App {
 
         model::process_previews(self);
         interface::ui(self, ctx);
+        interface::panels::resin::publish_current(self, ctx);
         crate::system::live::process(self, ctx);
         crate::system::assistant_chat::process(self);
 
