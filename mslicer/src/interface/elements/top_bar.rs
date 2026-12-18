@@ -226,12 +226,19 @@ fn accessible_name(response: egui::Response, name: &str) -> egui::Response {
 fn help_menu(app: &mut App, ui: &mut Ui) {
     ui.menu_button(tr!("Help"), |ui| {
         // ORSA: Verweise auf die Basis mslicer (Fehler in ORSA gehören nicht in deren Tracker)
-        link_button(ui, tr!("mslicer Homepage"), LINK_WEBSITE);
-        link_button(ui, tr!("mslicer Zulip Chat"), LINK_ZULIP);
-        link_button(ui, tr!("mslicer Source Code"), LINK_SOURCE_CODE);
+        // ORSA: jeder Eintrag schließt das Menü (sonst bliebe es hinter dem Dialog offen)
+        let mut chosen = link_button(ui, tr!("mslicer Homepage"), LINK_WEBSITE);
+        chosen |= link_button(ui, tr!("mslicer Zulip Chat"), LINK_ZULIP);
+        chosen |= link_button(ui, tr!("mslicer Source Code"), LINK_SOURCE_CODE);
 
         ui.separator();
-        app.config.ui.about |= ui.button(tr!("About ORSA")).clicked();
+        if ui.button(tr!("About ORSA")).clicked() {
+            app.config.ui.about = true;
+            chosen = true;
+        }
+        if chosen {
+            ui.close();
+        }
     });
 }
 

@@ -84,6 +84,9 @@ impl Config {
     ///
     /// Revision 3: Druckerwahl – eine vorhandene (oder aus mslicer übernommene) Konfiguration hat
     /// einen Drucker, der aber nie bewusst bestätigt wurde: einmal nachfragen (D4).
+    ///
+    /// Revision 4: den unveränderten Platzhalter „Custom Printer“ der früheren Standardkonfiguration
+    /// aus den eigenen Druckern entfernen (echte eigene Drucker bleiben).
     pub fn upgrade(&mut self) -> bool {
         let revision = self.ui.config_revision;
         if revision < 1 {
@@ -94,6 +97,9 @@ impl Config {
         }
         if revision < 3 && self.printer.confirmation == PrinterConfirmation::Fresh {
             self.printer.confirmation = PrinterConfirmation::Inherited;
+        }
+        if revision < 4 {
+            self.printers.retain(|p| !printers::is_seeded_placeholder(p));
         }
         self.ui.config_revision = self.ui.config_revision.max(ui::CONFIG_REVISION);
         self.ui.config_revision != revision
@@ -120,11 +126,8 @@ impl Default for Config {
             default_slice_config: Default::default(),
             keybinds: Default::default(),
 
-            printers: vec![Printer::new(
-                "Custom Printer",
-                [11_520, 5_120],
-                [218.88, 122.904, 260.0],
-            )],
+            // ORSA: keine eigenen Drucker vorgegeben (früher ein Platzhalter „Custom Printer“)
+            printers: Vec::new(),
             printer: Default::default(),
             #[cfg(windows)]
             portable: false,
@@ -210,6 +213,33 @@ mod tests {
         assert!(!config.upgrade());
         // neue Installation: Drucker noch nie gewählt (Schritt im Begrüßungsdialog)
         assert_eq!(config.printer.confirmation, super::printers::PrinterConfirmation::Fresh);
+    }
+
+    /// ORSA (P1): neue Konfiguration ohne eigene Drucker; der alte Platzhalter verschwindet beim
+    /// Laden, eigene Drucker (auch umbenannte oder geänderte Platzhalter) bleiben.
+    #[test]
+    fn seeded_placeholder_dropped_once() {
+        use super::printers::{is_seeded_placeholder, seeded_placeholder};
+        assert!(Config::default().printers.is_empty());
+
+        let dir = temp_dir("seeded-printer");
+        let mut old = Config::default();
+        old.ui.config_revision = 3;
+        old.printers.push(seeded_placeholder());
+        let mut changed = seeded_placeholder();
+        changed.resolution.x = 10_000;
+        old.printers.push(changed);
+        let mut renamed = seeded_placeholder();
+        renamed.name = "Mein Saturn".into();
+        old.printers.push(renamed);
+        old.save(&dir).unwrap();
+
+        let config = Config::load_or_default(&dir);
+        assert_eq!(config.printers.len(), 2, "nur der unveränderte Platzhalter fällt weg");
+        assert!(config.printers.iter().all(|p| !is_seeded_placeholder(p)));
+        assert!(config.printers.iter().any(|p| p.name == "Mein Saturn"));
+        assert!(config.printers.iter().any(|p| p.resolution.x == 10_000));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// ORSA (D4): vorhandene bzw. aus mslicer übernommene Konfiguration → Drucker einmal

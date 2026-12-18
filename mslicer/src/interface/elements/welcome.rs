@@ -6,7 +6,7 @@ use egui_phosphor::regular::INFO;
 use crate::{
     VERSION,
     core::{App, config::printers::PrinterConfirmation},
-    interface::{components::button_row, popup::armed_dialog_buttons},
+    interface::popup::armed_dialog_buttons,
 };
 
 #[cfg(orsa_icon)]
@@ -22,7 +22,14 @@ const UPDATE_CHECK_TIP: &str =
 
 const GITHUB_LINK: &str = "https://github.com/connorslade/mslicer";
 const HOMEPAGE_LINK: &str = "https://mslicer.com";
-const GETTING_STARTED_LINK: &str = "https://mslicer.com/docs/getting-started";
+/// ORSA: „Erste Schritte mit ORSA“ (Begrüßung und „Über ORSA“) – das Ziel steht nur hier.
+pub const ORSA_GETTING_STARTED: &str = "https://github.com/vincentfuhler/orsa#how-it-works";
+
+/// Hauptknopf der ersten Seite: beim ersten Start (mit Druckerschritt) „Weiter“, sonst (Hilfe ›
+/// Über ORSA) „Schließen“.
+fn primary_label(printer_step: bool) -> &'static str {
+    if printer_step { tr!("Next") } else { tr!("Close") }
+}
 
 /// Seite des Begrüßungsdialogs (ORSA: 1 Willkommen, 2 Drucker).
 fn page_id() -> Id {
@@ -107,19 +114,25 @@ pub fn ui(app: &mut App, ctx: &Context) {
 
             ui.add_space(5.0);
             if !printer_step {
-                button_row(
+                // gleiche Knöpfe wie die übrigen Dialoge (32 pt, Namen für Bedienungshilfen)
+                armed_dialog_buttons(
                     ui,
+                    "orsa_about_buttons",
                     [
-                        (tr!("Continue"), &mut || app.config.ui.about = false),
-                        (tr!("mslicer Getting Started Guide"), &mut || {
-                            let _ = open::that_detached(GETTING_STARTED_LINK);
+                        (primary_label(false), "Über ORSA: Schließen", &mut || app.config.ui.about = false),
+                        (tr!("Getting started with ORSA"), "Über ORSA: Erste Schritte", &mut || {
+                            let _ = open::that_detached(ORSA_GETTING_STARTED);
                         }),
                     ],
+                    0,
                 );
                 return;
             }
             // ORSA: mit Druckerschritt – Weiter (Return) und Später (Esc)
-            ui.hyperlink_to(tr!("mslicer Getting Started Guide"), GETTING_STARTED_LINK);
+            // eigener Knopf-Eintrag für die Bedienungshilfe (der Link erschien dort nur als Text)
+            ui.hyperlink_to(tr!("Getting started with ORSA"), ORSA_GETTING_STARTED).widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Getting started with ORSA"))
+            });
             ui.add_space(5.0);
             let mut next = false;
             armed_dialog_buttons(
@@ -127,7 +140,7 @@ pub fn ui(app: &mut App, ctx: &Context) {
                 "orsa_welcome_intro",
                 [
                     (tr!("Later"), "Begrüßung: Später", &mut || later = true),
-                    (tr!("Next"), "Begrüßung: Weiter", &mut || next = true),
+                    (primary_label(true), "Begrüßung: Weiter", &mut || next = true),
                 ],
                 1,
             );
@@ -155,4 +168,29 @@ pub fn ui(app: &mut App, ctx: &Context) {
         page = 1;
     }
     ctx.data_mut(|d| d.insert_temp(page_id(), page));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Q1: „Weiter“ beim ersten Start, „Schließen“ unter Hilfe › Über ORSA.
+    #[test]
+    fn primary_label_per_mode() {
+        crate::i18n::set_language(crate::i18n::Language::German);
+        assert_eq!(primary_label(true), "Weiter");
+        assert_eq!(primary_label(false), "Schließen");
+    }
+
+    /// „Erste Schritte“ führt zu ORSA, nicht mehr zu mslicer.com (ein Ziel, eine Konstante).
+    #[test]
+    fn getting_started_points_to_orsa() {
+        assert!(ORSA_GETTING_STARTED.starts_with("https://"));
+        assert!(!ORSA_GETTING_STARTED.contains("mslicer.com"));
+        let src = include_str!("welcome.rs");
+        assert!(!src.contains(concat!("mslicer.com/docs/", "getting-started")));
+        assert_eq!(src.matches(concat!("https://github.com/vincentfuhler/", "orsa")).count(), 1, "Ziel nur in der Konstante");
+        crate::i18n::set_language(crate::i18n::Language::German);
+        assert_eq!(crate::i18n::tr("Getting started with ORSA"), "Erste Schritte mit ORSA");
+    }
 }

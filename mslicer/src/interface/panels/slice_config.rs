@@ -538,6 +538,12 @@ fn elephant_foot_fixer(this: &mut ElephantFootFixer, ui: &mut Ui) -> bool {
 
 /// mslicer-ai: Name des gewählten Druckers (Menüband und Ergebnis-Karte).
 pub fn printer_name(app: &App) -> String {
+    // ORSA: Standardplatte ohne Druckerwahl heißt „Standard“, nicht „Eigener Drucker“
+    if app.state.selected_printer == SelectedPrinter::Project
+        && crate::core::config::printers::is_default_platform(&app.project.slice_config)
+    {
+        return tr!("Default").to_owned();
+    }
     selected_name(&app.config, app.state.selected_printer)
 }
 

@@ -1,8 +1,8 @@
 use std::{hash::Hash, mem};
 
 use egui::{
-    Align, Button, CollapsingHeader, Color32, FontId, Grid, Layout, OpenUrl, Response, RichText,
-    Separator, Ui, vec2,
+    Align, CollapsingHeader, Color32, FontId, Grid, Layout, OpenUrl, Response, RichText,
+    Separator, Ui,
 };
 use egui_phosphor::regular::LINK;
 
@@ -94,23 +94,6 @@ pub fn history_tracked_model(
     );
 }
 
-pub fn button_row<const N: usize>(ui: &mut Ui, mut buttons: [(&str, &mut dyn FnMut()); N]) {
-    ui.horizontal(move |ui| {
-        let spacing = ui.style().spacing.item_spacing.x;
-        let count = buttons.len() as f32;
-        let size = vec2(
-            (ui.available_width() - spacing * (count - 1.0)) / count,
-            0.0,
-        );
-
-        for (label, callback) in buttons.iter_mut() {
-            if ui.add(Button::new(*label).min_size(size)).clicked() {
-                callback();
-            }
-        }
-    });
-}
-
 pub fn collapsing_toggle(
     title: &str,
     mut toggle: bool,
@@ -131,15 +114,17 @@ pub fn collapsing_toggle(
     toggle
 }
 
-pub fn link_button(ui: &mut Ui, text: &str, link: &str) {
-    if ui
+/// Knopf mit Verweis; `true`, wenn geklickt (ORSA: Menüs schließen sich danach).
+pub fn link_button(ui: &mut Ui, text: &str, link: &str) -> bool {
+    let clicked = ui
         .button((RichText::new(LINK).weak(), " ", text))
         .on_hover_text(link)
-        .clicked()
-    {
+        .clicked();
+    if clicked {
         ui.ctx().open_url(OpenUrl {
             url: link.to_owned(),
             new_tab: true, // doesn't matter
         });
     }
+    clicked
 }

@@ -86,6 +86,27 @@ impl From<&PrinterPreset> for Printer {
     }
 }
 
+/// ORSA: Name des Platzhalters, den ältere Konfigurationen als „eigenen Drucker“ mitbrachten.
+pub const SEEDED_NAME: &str = "Custom Printer";
+
+/// ORSA: Platzhalter-Drucker früherer Standardkonfigurationen (mslicer und ORSA bis Revision 3):
+/// Name „Custom Printer“ mit unveränderten Standardwerten. Kein echter Drucker des Nutzers.
+pub fn seeded_placeholder() -> Printer {
+    Printer::new(SEEDED_NAME, [11_520, 5_120], [218.88, 122.904, 260.0])
+}
+
+/// ORSA: Ist `p` der unveränderte Platzhalter ([`seeded_placeholder`])?
+pub fn is_seeded_placeholder(p: &Printer) -> bool {
+    let seed = seeded_placeholder();
+    p.name == seed.name && p.resolution == seed.resolution && p.volume == seed.volume && p.format.is_none()
+}
+
+/// ORSA: Hat `slice_config` die Standardplatte (neue Installation ohne Druckerwahl)?
+pub fn is_default_platform(slice_config: &SliceConfig) -> bool {
+    let default = SliceConfig::default();
+    slice_config.platform_resolution == default.platform_resolution && slice_config.platform_size == default.platform_size
+}
+
 // ---------------------------------------------------------------- Bestätigung (D1, D2, D4)
 
 /// ORSA: Wie bewusst der Drucker gewählt ist.
