@@ -48,6 +48,8 @@ fn progress(ui: &mut Ui, st: &Style, text: &str) {
 /// Fuß-Abschnitt „Löcher – Vorschau“ der Ergebnis-Karte.
 pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
     let Some(i) = holes::active_model(app) else { return };
+    // H: Löcher, deren Öffnung eine Sichtfläche trifft
+    let on_visible = holes::visible_face_flags(app, i, true);
     let color = hole_color(st.dark);
     #[derive(Default)]
     struct Clicks {
@@ -87,21 +89,28 @@ pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
                 let sel = app.state.hole_selection.filter(|s| s.model == model.id && s.preview);
                 for (k, hole) in preview.holes.iter().enumerate() {
                     let mut on = preview.selected.get(k).copied().unwrap_or(true);
-                    let text = holes::hole_line(model, hole, k);
+                    let flagged = on_visible.get(k).copied().unwrap_or(false);
+                    // einzeilig: mit Etikett „Sichtfläche“ statt der Seite
+                    let text = if flagged { holes::hole_line_no_side(model, hole, k) } else { holes::hole_line(model, hole, k) };
                     let picked = sel.is_some_and(|s| s.id == hole.id);
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let w = inner - SHOW_WIDTH - REMOVE_WIDTH - 12.0;
                         ui.allocate_ui(vec2(w, 0.0), |ui| {
                             ui.set_width(w);
-                            let check = Checkbox::new(&mut on, RichText::new(text).size(12.0).color(st.value));
-                            let resp = ui.add_enabled(!drilling, check);
-                            if picked {
-                                ui.painter().vline(resp.rect.left() - 4.0, resp.rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
-                            }
-                            if resp.changed() {
-                                c.toggle = Some(k);
-                            }
+                            ui.horizontal(|ui| {
+                                let check = Checkbox::new(&mut on, RichText::new(text).size(12.0).color(st.value));
+                                let resp = ui.add_enabled(!drilling, check);
+                                if flagged {
+                                    visible_tag(ui, st);
+                                }
+                                if picked {
+                                    ui.painter().vline(resp.rect.left() - 4.0, resp.rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
+                                }
+                                if resp.changed() {
+                                    c.toggle = Some(k);
+                                }
+                            });
                         });
                         let label = RichText::new(crate::i18n::tr_ctx("risk zone", "Show")).size(11.0).color(st.value);
                         if (ui.add_sized(vec2(SHOW_WIDTH, 18.0), Button::new(label).corner_radius(CornerRadius::same(2))))
@@ -342,13 +351,16 @@ pub(super) fn objects_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
 /// Zeilen der aufgeklappten Liste „Löcher“: einzeilig „1 · Ø 3 · vorne“ (Zweck im Tooltip),
 /// Klick wählt, „Zeigen“, „×“.
 fn hole_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize, width: f32) {
+    let on_visible = holes::visible_face_flags(app, i, false);
     let model = &app.project.models[i];
     let sel = app.state.hole_selection.filter(|s| s.model == model.id && !s.preview);
     let mut show = None;
     let mut pick = None;
     let mut remove = None;
     for (k, h) in model.holes.list().iter().enumerate() {
-        let text = holes::hole_short(model, h, k);
+        let flagged = on_visible.get(k).copied().unwrap_or(false);
+        // einzeilig: mit Etikett „Sichtfläche“ statt der Seite (H)
+        let text = if flagged { holes::hole_short_no_side(model, h, k) } else { holes::hole_short(model, h, k) };
         let full = holes::hole_line(model, h, k);
         let this = HoleSel { model: model.id, id: h.id, preview: false };
         let picked = sel == Some(this);
@@ -359,7 +371,14 @@ fn hole_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize, width: f32) {
                 ui.set_width(w);
                 // Klick auf die Zeile wählt das Loch (Ø-Feld, ⌘⌫ wirken darauf)
                 let color = if picked { st.value } else { st.label };
-                let resp = ui.add(Label::new(RichText::new(format!("   {text}")).size(11.5).color(color)).truncate().sense(Sense::click()));
+                let row = ui.horizontal(|ui| {
+                    let resp = ui.add(Label::new(RichText::new(format!("   {text}")).size(11.5).color(color)).truncate().sense(Sense::click()));
+                    if flagged {
+                        visible_tag(ui, st);
+                    }
+                    resp
+                });
+                let resp = row.inner;
                 if picked {
                     ui.painter().vline(resp.rect.left() + 4.0, resp.rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
                 }
@@ -389,6 +408,19 @@ fn hole_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize, width: f32) {
     if let Some(r) = remove {
         holes::delete(app, r);
     }
+}
+
+/// H: kleines gelbes Etikett „Sichtfläche“ an einer Loch-Zeile (Öffnung trifft eine
+/// festgelegte Sichtfläche), mit Erklärung im Tooltip.
+fn visible_tag(ui: &mut Ui, st: &Style) {
+    let text = RichText::new(tr!("Visible face")).size(10.5).color(st.warn);
+    Frame::new()
+        .stroke(Stroke::new(1.0_f32, st.warn))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(4, 0))
+        .show(ui, |ui| ui.add(Label::new(text).wrap_mode(egui::TextWrapMode::Extend)))
+        .response
+        .on_hover_text(tr!("The hole touches a defined visible face"));
 }
 
 /// Breite des Knopfs „×“ (Loch entfernen) in den Listen.

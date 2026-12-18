@@ -142,6 +142,21 @@ pub fn build_probes(input: &ProbeInput) -> Probes {
     Probes { strict: probe(input.key.cosmetic.clone()), free }
 }
 
+/// H: Trifft die Öffnung des Lochs `h` (Netzkoordinaten, gesetzt, vorgeschlagen oder gebohrt)
+/// eine festgelegte Sichtfläche – an der Öffnung oder im Ring um sie (Radius + 1 mm)? Dieselbe
+/// Prüfung der Engine wie beim Setzen, am Ort und gegen die Richtung des Lochs.
+pub fn on_visible_face(model: &Model, probes: &Probes, h: &Hole) -> bool {
+    if probes.free.is_none() {
+        return false; // keine Sichtflächen
+    }
+    let sc = model.mesh.scale();
+    let s = (sc.x * sc.y * sc.z).abs().cbrt();
+    let at = Vector3::from(h.at_mm).component_mul(&sc);
+    let Some(out) = (-Vector3::from(h.dir)).component_div(&sc).try_normalize(1e-9) else { return false };
+    let d = (h.diameter_mm * s).max(holes::MIN_DRAIN_DIAMETER_MM);
+    matches!(probes.strict.hole_at_model(at, out, d), Err(HoleReject::Cosmetic))
+}
+
 /// Warum an einer Stelle kein Loch gesetzt wird.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoHole {
@@ -466,6 +481,37 @@ mod tests {
         let hit = surface_hit(m, floor_ray(m).0, Vector3::z()).unwrap();
         let p = probes(m);
         assert_eq!(spot_at(m, &p, &hit, 3.0, 1), Spot::No(NoHole::Reject(HoleReject::Blocked)), "auf der Platte zugedeckt");
+    }
+
+    /// H: Das Etikett „Sichtfläche“ – ein Loch, dessen Öffnung eine festgelegte Sichtfläche
+    /// trifft, ist markiert, andere nicht; ohne Sichtflächen keines. Auch ein gebohrtes Loch, um
+    /// das später eine Sichtfläche festgelegt wird (Dreiecke des gebohrten Netzes), wird erkannt.
+    #[test]
+    fn visible_face_flag() {
+        let (mut project, id) = cup();
+        let platform = project.slice_config.platform_size;
+        let m = model(&mut project, id);
+        let p = probes(m);
+        let floor = fits(m, &p, &surface_hit(m, floor_ray(m).0, Vector3::z()).unwrap(), 3.0, 1);
+        let (o, d) = wall_ray(m);
+        let wall = fits(m, &p, &surface_hit(m, o, d).unwrap(), 3.0, 2);
+        assert!(!on_visible_face(m, &p, &floor) && !on_visible_face(m, &p, &wall), "ohne Sichtflächen");
+
+        m.visible_faces = vec![region(m, |n, _| n.z < -0.9)];
+        let p = probes(m);
+        assert!(on_visible_face(m, &p, &floor), "Boden ist Sichtfläche");
+        assert!(!on_visible_face(m, &p, &wall), "Wand nicht");
+
+        // gebohrt, danach Sichtfläche auf dem gebohrten Netz festgelegt
+        m.visible_faces.clear();
+        m.set_holes(vec![floor.clone(), wall.clone()], &platform).unwrap();
+        assert!(!on_visible_face(m, &probes(m), &floor));
+        let wall_world = to_world(&m.mesh, std::slice::from_ref(&wall)).remove(0);
+        let at = Vector3::from(wall_world.at_mm);
+        m.visible_faces = vec![region(m, |n, c| n.z.abs() < 0.1 && (c - at).norm() < 8.0)];
+        let p = probes(m);
+        assert!(on_visible_face(m, &p, &wall), "Sichtfläche um das gebohrte Wandloch");
+        assert!(!on_visible_face(m, &p, &floor));
     }
 
     /// L3 Setzen + Verschieben: Klicks sammeln sich in einer Vorschau (neue IDs); ein Vorschau-Loch

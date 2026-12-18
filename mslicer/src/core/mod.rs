@@ -197,7 +197,7 @@ impl eframe::App for App {
         // Fenster nach vorne holen
         let opened = crate::system::open_files::take();
         if !opened.is_empty() {
-            crate::system::arguments::OpenInto::from_paths(opened).start(self);
+            crate::system::arguments::OpenInto::from_paths(opened).announced().start(self);
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
     }

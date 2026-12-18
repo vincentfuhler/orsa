@@ -346,6 +346,46 @@ pub fn dialog_buttons<const N: usize>(
     });
 }
 
+/// ORSA: Knopfreihe eines Entscheidungsdialogs (Ersetzen?, Zusammenführen?, Einrichten?):
+/// Knopf-Ids fest aus `key` ([`crate::interface::chat::keyed`]), ein Klick zählt erst, wenn der
+/// Knopf [`crate::interface::chat::ARM_DELAY`] lang zu sehen war
+/// ([`crate::interface::chat::armed_click`], `what` benennt ihn im Log), Name für
+/// Bedienungshilfen = Beschriftung. Return löst `primary` aus, Esc schließt ohne Aktion.
+pub fn armed_dialog_buttons<const N: usize>(
+    ui: &mut Ui,
+    key: impl std::hash::Hash,
+    mut buttons: [(&str, &str, &mut dyn FnMut()); N],
+    primary: usize,
+) {
+    use crate::interface::chat;
+    chat::keyed(ui, key, move |ui| {
+        ui.horizontal(move |ui| {
+            let spacing = ui.style().spacing.item_spacing.x;
+            let count = buttons.len() as f32;
+            let size = vec2((ui.available_width() - spacing * (count - 1.0)) / count, 0.0);
+            for (i, (label, what, callback)) in buttons.iter_mut().enumerate() {
+                let is_primary = i == primary;
+                let button = if is_primary {
+                    let visuals = &ui.visuals().selection;
+                    Button::new(RichText::new(*label).color(visuals.stroke.color)).fill(visuals.bg_fill)
+                } else {
+                    Button::new(*label)
+                };
+                let resp = ui.add(button.min_size(size));
+                let name = label.to_string();
+                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
+                let clicked = chat::armed_click(ui, &resp, what).is_some();
+                let confirmed = is_primary
+                    && ui.ctx().data_mut(|d| d.remove_temp::<bool>(confirm_id())).unwrap_or(false)
+                    && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+                if clicked || confirmed {
+                    callback();
+                }
+            }
+        });
+    });
+}
+
 impl Popup {
     fn new_with_id(
         id: Id,

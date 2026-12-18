@@ -923,7 +923,7 @@ fn model_menu(app: &mut App, ui: &mut Ui, i: usize, delete: &mut Option<ModelId>
     }
     if ui.button(tr!("Replace")).clicked() {
         let name = app.project.models[i].name.clone();
-        app.tasks.add(FileDialog::pick_file((tr!("Mesh"), &["stl", "obj"]), move |_app, path, tasks| {
+        app.tasks.add(FileDialog::pick_file((tr!("Mesh"), &mesh_format::Format::EXTENSIONS), move |_app, path, tasks| {
             tasks.push(Box::new(ReloadModel::new(id, name, path.to_path_buf())));
         }));
         ui.close();

@@ -12,6 +12,7 @@ pub mod face_pick;
 pub mod flyouts;
 pub mod glyphs;
 pub mod holes;
+pub mod integrations;
 pub mod keybinds;
 pub mod panels;
 pub mod popup;

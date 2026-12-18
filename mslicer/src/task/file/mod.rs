@@ -8,7 +8,7 @@ mod sliced;
 
 pub use self::{
     file_dialog::{FileDialog, MultiFileDialog, SaveOptions},
-    mesh::{MeshLoad, MeshSave},
+    mesh::{LoadMode, MeshLoad, MeshSave},
     project::{ProjectLoad, ProjectSave},
     recents::RecentsCheck,
     reload_model::ReloadModel,

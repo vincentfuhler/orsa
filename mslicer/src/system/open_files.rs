@@ -14,7 +14,7 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::{SocketAddr, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
 };
@@ -33,6 +33,42 @@ pub fn push(path: PathBuf) {
 /// Vorgemerkte Dateien abholen.
 pub fn take() -> Vec<PathBuf> {
     std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// ORSA: Absender einer von außen geöffneten Datei (nur für die Chat-Zeile).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender {
+    Fusion,
+    SolidCraft,
+    Unknown,
+}
+
+/// Absender nach dem Pfad (Heuristik): ein Ordner namens „SolidCraft…“ im Pfad → SolidCraft
+/// (sein Slicer-Ordner liegt unter dessen Benutzerordnern); „Autodesk“, „Fusion“ oder „Neutron“
+/// im Pfad oder ein 3D-Modell im temporären Ordner (`/var/folders/…/T`, `/tmp`) → Fusion (der
+/// 3D-Druck-Befehl exportiert dorthin). Sonst unbekannt.
+pub fn sender_of(path: &Path) -> Sender {
+    let dirs: Vec<String> = (path.parent().into_iter())
+        .flat_map(|p| p.components())
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    if dirs.iter().any(|d| d.starts_with("solidcraft")) {
+        return Sender::SolidCraft;
+    }
+    if dirs.iter().any(|d| d.contains("autodesk") || d.contains("fusion") || d.contains("neutron")) {
+        return Sender::Fusion;
+    }
+    let model = (path.extension())
+        .is_some_and(|e| mesh_format::Format::from_extension(&e.to_string_lossy()).is_some());
+    let temp = std::env::temp_dir();
+    let in_temp = ["/var/folders/", "/private/var/folders/", "/tmp/", "/private/tmp/"]
+        .iter()
+        .any(|p| path.starts_with(p))
+        || path.starts_with(&temp);
+    if model && in_temp {
+        return Sender::Fusion;
+    }
+    Sender::Unknown
 }
 
 /// Übergibt `paths` an eine laufende ORSA-Instanz am Live-Port. `true`, wenn sie alle Dateien
@@ -175,5 +211,24 @@ mod apple_events {
             // so lange wie die App.
             std::mem::forget(handler);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sender_by_path() {
+        let s = |p: &str| sender_of(Path::new(p));
+        assert_eq!(s("/Users/v/Library/Application Support/SolidCraft/slicer/Halter.3mf"), Sender::SolidCraft);
+        assert_eq!(s("/Users/v/Library/Caches/SolidCraft/Send/Halter.3mf"), Sender::SolidCraft);
+        assert_eq!(s("/var/folders/1g/abc/T/Halter.3mf"), Sender::Fusion);
+        assert_eq!(s("/private/var/folders/1g/abc/T/Fusion/Halter.stl"), Sender::Fusion);
+        assert_eq!(s("/Users/v/Library/Application Support/Autodesk/x/Halter.stl"), Sender::Fusion);
+        assert_eq!(s("/Users/v/Downloads/Halter.3mf"), Sender::Unknown);
+        assert_eq!(s("/var/folders/1g/abc/T/notiz.txt"), Sender::Unknown);
+        // Dateiname zählt nicht
+        assert_eq!(s("/Users/v/Downloads/solidcraft-test.stl"), Sender::Unknown);
     }
 }

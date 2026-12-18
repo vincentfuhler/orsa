@@ -108,6 +108,17 @@ pub fn hole_short(model: &Model, h: &Hole, index: usize) -> String {
     format!("{} · Ø {} · {side}", index + 1, diameter_text(w.diameter_mm))
 }
 
+/// Zeile ohne Seite (H: das Etikett „Sichtfläche“ steht an ihrer Stelle): „1 · Ablauf · Ø 3 mm“.
+pub fn hole_line_no_side(model: &Model, h: &Hole, index: usize) -> String {
+    let w = world(model, h);
+    format!("{} · {} · Ø {} mm", index + 1, purpose_text(h.purpose), diameter_text(w.diameter_mm))
+}
+
+/// Kurze Zeile ohne Seite: „1 · Ø 3“.
+pub fn hole_short_no_side(model: &Model, h: &Hole, index: usize) -> String {
+    format!("{} · Ø {}", index + 1, diameter_text(world(model, h).diameter_mm))
+}
+
 /// Art einer Mulde in der Oberflächensprache.
 pub fn pocket_name(kind: PocketKind) -> &'static str {
     match kind {
@@ -573,6 +584,28 @@ fn spot(app: &mut App, hit: &SurfaceHit, diameter: f32, id: u32) -> Option<manua
     let probes = probes_for(app, hit.model)?;
     let m = app.project.models.iter().find(|m| m.id == hit.model)?;
     Some(manual::spot_at(m, &probes, hit, diameter, id))
+}
+
+/// H: Je Loch von Modell `index` (Vorschau bzw. gebohrt): trifft seine Öffnung eine
+/// festgelegte Sichtfläche? Geprüft mit der Engine (wie beim Setzen); ohne Sichtflächen nichts
+/// zu prüfen, solange die Prüfung vorbereitet wird alles `false`. Folgt geänderten Sichtflächen
+/// (anderer Schlüssel der Prüfung).
+pub fn visible_face_flags(app: &mut App, index: usize, preview: bool) -> Vec<bool> {
+    let Some(m) = app.project.models.get(index) else { return Vec::new() };
+    let n = match preview {
+        true => m.holes.preview.as_ref().map_or(0, |p| p.holes.len()),
+        false => m.holes.count(),
+    };
+    if n == 0 || m.visible_faces.is_empty() {
+        return vec![false; n];
+    }
+    let Some(probes) = probes_for(app, m.id) else { return vec![false; n] };
+    let m = &app.project.models[index];
+    let list = match preview {
+        true => m.holes.preview.as_ref().map(|p| p.holes.as_slice()).unwrap_or(&[]),
+        false => m.holes.list(),
+    };
+    list.iter().map(|h| manual::on_visible_face(m, &probes, h)).collect()
 }
 
 /// Zug an einem Loch: es folgt der Oberfläche unter dem Mauszeiger.
@@ -1410,7 +1443,7 @@ fn paint_selection_and_cursor(app: &App, painter: &Painter, rect: Rect, vp: &Mat
         let text = format!("Ø {} mm", diameter_text(d));
         let text = match (&state, tool.confirm.is_some()) {
             (CursorState::Visible, false) => format!("{text} · {}", tr!("Visible face – place anyway?")),
-            (CursorState::Visible, true) => format!("{text} · {}", tr!("Click again to place the hole here")),
+            (CursorState::Visible, true) => format!("{text} · {}", tr!("Visible face – click again to place")),
             (CursorState::No(why), _) => format!("{text} · {why}"),
             (CursorState::Preparing, _) => format!("{text} · {}", tr!("Preparing hole check …")),
             (CursorState::Fits, _) => text,
