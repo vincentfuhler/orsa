@@ -1,8 +1,10 @@
 # ORSA – Open Resin Slicing Assistant
 
-An AI-first slicer for MSLA resin printers: describe what you want to print, and the assistant
-orients the model, places supports, checks for islands and slices – while you watch every step
-live in the app.
+**Talk to your resin slicer.** Drop in a model, say *"get this ready to print"*, and ORSA's
+assistant picks an orientation, places supports, checks for islands, suction cups and resin traps,
+and slices – while you watch every step happen live in the app and stay in control of each decision.
+
+![ORSA: the assistant has oriented and supported a teapot and explains its choices in the chat](docs/screenshots/hero.jpg)
 
 > **Unofficial project based on mslicer.** ORSA is built on
 > [mslicer](https://github.com/connorslade/mslicer) by Connor Slade and is maintained by
@@ -10,37 +12,93 @@ live in the app.
 > with or endorsed by mslicer or the Open Resin Alliance. Please report problems with ORSA here,
 > not upstream.
 
-ORSA is early work in progress. It is developed and tested with an Elegoo Saturn 4 Ultra 16K;
-other printers supported by mslicer should work but are untested.
+## Why ORSA?
+
+Preparing a resin print means a dozen small judgement calls: Which way up? Where do supports go?
+Will that hollow act as a suction cup? Is the exposure right for this resin? Most slicers give you
+the knobs; ORSA gives you a co-pilot that turns the knobs with you and **explains why**.
+
+- **Ask in plain language.** "Orient this for the fewest supports", "make the supports lighter on
+  the face", "is this safe to print?" – no hunting through menus.
+- **Every step is visible and reversible.** Suggestions arrive as previews you apply or discard;
+  the assistant never silently changes your model.
+- **Checks you'd otherwise forget.** Islands, suction cups, resin traps, closed cavities, peel area
+  and support length are measured, not guessed – and reported with numbers.
+- **Still a real slicer.** Everything also works with buttons. Under the hood is mslicer's fast
+  slicing engine with output for Elegoo (`.goo`), Chitu (`.ctb`) and NanoDLP.
+
+## How it works
+
+**1. The assistant suggests an orientation** – as a preview, with the reasons (overhang area,
+peel area, islands). You apply it or ask for another one.
+
+![Orientation suggestion shown as a preview with Apply and Discard](docs/screenshots/orientation.jpg)
+
+**2. Supports and a risk check** follow automatically: supports are placed, islands are verified,
+and a risk map shows anything critical before you waste resin. *(See the screenshot at the top.)*
+
+**3. Slice and review.** The assistant asks which resin you use, slices, reads the file back and
+tells you what still needs checking – for example an exposure test for an uncalibrated resin.
+
+![Slice result with layer preview, print time and resin usage](docs/screenshots/slice.jpg)
 
 ## What ORSA adds to mslicer
 
-- Assistant chat: operate the slicer through Claude (via the Claude Code CLI) and the
-  [ORSA MCP server](https://github.com/vincentfuhler/orsa-mcp) – orientation, supports, island and
+- **Assistant chat** – operate the slicer through Claude (via the Claude Code CLI) and the
+  [ORSA MCP server](https://github.com/vincentfuhler/orsa-mcp): orientation, supports, island and
   risk checks, drain holes, slicing
-- Redesigned interface: ribbon with Model / Orient / Supports / Slice / Print tabs and floating
-  cards instead of the dock layout
-- Multilingual interface (English, German; more to come)
-- Resin profiles as TOML files, selectable per project
-- Opt-in local live channel (`--live`, TCP port 47830) for external tools
+- **Redesigned interface** – a ribbon with Model / Orient / Supports / Slice / Print tabs and
+  floating cards instead of the dock layout
+- **Drain and vent holes** – suggested where resin would be trapped, previewed before drilling
+- **Resin profiles** as TOML files, selectable per project
+- **Multilingual interface** – English and German, more to come
+- **Live channel** (opt-in, `--live`, TCP port 47830) so external tools can drive the app
 
-Much of ORSA's code is written with Claude (Anthropic) via Claude Code.
+## Try it
+
+ORSA is developed on macOS (Apple Silicon) with an Elegoo Saturn 4 Ultra 16K. Other printers
+supported by mslicer should work but are untested. Prebuilt downloads are not available yet, so
+for now you build from source:
+
+1. Install the latest stable [Rust toolchain](https://rustup.rs).
+2. Clone both repositories next to each other and build them:
+
+   ```sh
+   git clone https://github.com/vincentfuhler/orsa
+   git clone https://github.com/vincentfuhler/orsa-mcp
+   (cd orsa-mcp && cargo build --release -p mslicer-mcp)
+   cd orsa && cargo run --release --package mslicer
+   ```
+
+3. For the assistant, install the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code)
+   and sign in. ORSA finds the MCP server in the neighbouring `orsa-mcp` folder (or wherever
+   `ORSA_MCP_DIR` points).
+
+Without Claude Code, ORSA still works as a regular slicer with all the buttons.
+
+## Status – please read before printing
+
+ORSA is **early work in progress**. Point supports only (no tree supports or cross-bracing yet),
+and the bundled resin exposure values are the manufacturers' starting values, not calibrated
+settings: run an exposure test before trusting a profile. The assistant says so too.
+
+## Roadmap
+
+- Prebuilt macOS app, then Windows and Linux
+- More interface languages and more tested printers
+- Tree supports and smarter support editing by conversation
+- CAD-to-print: design a part and print it in one conversation
+
+Ideas, bug reports and printer reports are very welcome – open an
+[issue](https://github.com/vincentfuhler/orsa/issues).
+
+## Credits and license
+
+ORSA would not exist without [mslicer](https://github.com/connorslade/mslicer) by Connor Slade
+and its contributors – the slicing engine, file formats, printer protocols and 3D viewer are theirs.
+
+Much of ORSA's own code is written with Claude (Anthropic) via Claude Code.
 Claude is a trademark of Anthropic; ORSA is not affiliated with Anthropic.
-
-## Building
-
-Install the latest stable [Rust toolchain](https://rustup.rs) and run:
-
-```sh
-git clone https://github.com/vincentfuhler/orsa
-cd orsa
-cargo build --release --package mslicer
-```
-
-The assistant chat additionally needs the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code)
-and a build of the [ORSA MCP server](https://github.com/vincentfuhler/orsa-mcp).
-
-## License
 
 GPL-3.0, like mslicer (see `License.txt`). Original work © Connor Slade and contributors.
 Modified by Vincent Fuhler since 2026-12-07; see the commit history for all changes.
