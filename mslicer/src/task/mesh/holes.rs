@@ -30,8 +30,9 @@ pub type DrillDone = Box<dyn FnOnce(Result<serde_json::Value, String>)>;
 enum PreviewKind {
     /// neue Vorschau (ersetzt eine offene)
     New { regenerate: bool },
-    /// Vorher/Nachher der offenen Vorschau für die Auswahl `selected`
-    Reselect { selected: Vec<bool> },
+    /// Vorher/Nachher der offenen Vorschau für die Auswahl `selected` mit den Löchern `holes`
+    /// (angehakte; verschoben bzw. Ø geändert heißt: andere Löcher, L3)
+    Reselect { selected: Vec<bool>, holes: Vec<::holes::Hole> },
 }
 
 /// Vorschläge bzw. Vorher/Nachher im Hintergrund.
@@ -66,7 +67,7 @@ impl HolePreviewTask {
         let preview = model.holes.preview.as_ref().filter(|p| p.pending())?;
         let chosen = preview.chosen();
         let selected = preview.selected.clone();
-        Some(Self::spawn(model, PreviewJob::Holes(chosen), PreviewKind::Reselect { selected }))
+        Some(Self::spawn(model, PreviewJob::Holes(chosen.clone()), PreviewKind::Reselect { selected, holes: chosen }))
     }
 }
 
@@ -90,10 +91,12 @@ impl Task for HolePreviewTask {
                     Err(e) => model.holes.note = Some(format!("{} {e}", tr!("Holes could not be suggested:"))),
                 }
             }
-            PreviewKind::Reselect { selected } => {
-                // nur, wenn die Auswahl noch dieselbe ist (sonst läuft schon die nächste Rechnung)
+            PreviewKind::Reselect { selected, holes } => {
+                // nur, wenn Auswahl und Löcher noch dieselben sind (sonst läuft schon die nächste
+                // Rechnung)
                 if let (Some(p), Ok(o)) = (model.holes.preview.as_mut(), outcome)
                     && p.selected == *selected
+                    && p.chosen() == *holes
                 {
                     p.effects = o.effects;
                     p.effects_for = selected.clone();
@@ -178,8 +181,10 @@ impl Task for DrillHoles {
             holes::finish_drill(app.project, app.history, self.model, list, d, self.regenerate, effects, self.assistant)
                 .map_err(|e| format!("{e:#}"))
         });
+        let mut note = None;
         let (reply, tasks) = match result {
             Ok(d) => {
+                note = Some(d.note.clone());
                 tracing::info!("Löcher gebohrt in {:?}: {}", self.started.elapsed(), d.reply);
                 // Kamera fährt kurz zum (ersten) neuen Loch, wie bei „Zeigen“ (H4)
                 if let Some(model) = app.project.models.iter().find(|m| m.id == self.model)
@@ -198,11 +203,9 @@ impl Task for DrillHoles {
                 (Err(e), Vec::new())
             }
         };
-        if let Ok(r) = &reply
-            && !self.assistant
-        {
-            let n = r["holes"].as_u64().unwrap_or(0);
-            app.state.chat_notes.push((format!("{} {n}", tr!("Holes drilled:")), app.history.last_step()));
+        // Chat-Verlauf wie der Verlaufsschritt („Loch geändert“, „Loch entfernt“ …)
+        if let Some(note) = note.filter(|_| !self.assistant) {
+            app.state.chat_notes.push((note, app.history.last_step()));
         }
         if let Some(done) = self.done.take() {
             done(reply);
@@ -212,5 +215,37 @@ impl Task for DrillHoles {
 
     fn status(&self) -> Option<TaskStatus<'_>> {
         Some(TaskStatus { name: tr!("Drilling Holes").into(), details: None, progress: 0.0 })
+    }
+}
+
+/// Prüfungen der Engine für „Loch setzen“ im Hintergrund bauen (A) – wie die BVH; danach liegen
+/// sie im Zwischenspeicher der Oberfläche (`interface::holes::HoleToolState`).
+pub struct BuildHoleProbes {
+    model: ModelId,
+    key: holes::manual::ProbeKey,
+    handle: TaskThread<holes::manual::Probes>,
+}
+
+impl BuildHoleProbes {
+    pub fn new(model: &Model) -> Self {
+        let input = holes::manual::probe_input(model);
+        let key = input.key.clone();
+        Self { model: model.id, key, handle: TaskThread::spawn(move || holes::manual::build_probes(&input)) }
+    }
+}
+
+impl Task for BuildHoleProbes {
+    fn poll(&mut self, app: &mut TaskApp) -> PollResult {
+        match self.handle.poll_ignore_err() {
+            TaskResult::Pending => PollResult::pending(),
+            TaskResult::Completed(probes) => {
+                app.state.hole_tool.store_probes(self.model, self.key.clone(), probes);
+                PollResult::complete()
+            }
+            TaskResult::Failed | TaskResult::Empty => {
+                app.state.hole_tool.probe_failed(self.model, &self.key);
+                PollResult::complete()
+            }
+        }
     }
 }

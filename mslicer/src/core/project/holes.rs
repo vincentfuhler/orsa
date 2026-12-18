@@ -37,12 +37,15 @@ pub struct HolePreview {
     pub effects_for: Vec<bool>,
     /// Stützen danach neu erzeugen (Standard an, Vincent)
     pub regenerate_supports: bool,
+    /// IDs gebohrter Löcher, die ein Vorschau-Loch gleicher ID beim „Bohren“ ersetzt (gebohrtes
+    /// Loch verschoben bzw. Ø geändert, L3: entfernen und neu setzen)
+    pub replaces: Vec<u32>,
 }
 
 impl HolePreview {
     pub fn new(holes: Vec<Hole>, effects: Vec<ZoneEffect>, regenerate_supports: bool) -> Self {
         let selected = vec![true; holes.len()];
-        Self { holes, effects_for: selected.clone(), selected, effects, regenerate_supports }
+        Self { holes, effects_for: selected.clone(), selected, effects, regenerate_supports, replaces: Vec::new() }
     }
 
     /// Angehakte Löcher.
@@ -194,6 +197,14 @@ impl Holes {
     pub fn original(&self) -> Option<&Arc<MeshInner>> {
         self.original.as_ref()
     }
+
+    /// Dreieck des ungebohrten Netzes zu Dreieck `f` des aktuellen (`None`: Lochwand).
+    pub fn original_face(&self, f: u32) -> Option<u32> {
+        match &self.origin {
+            Some(o) => o.get(f as usize).copied().filter(|&x| x != NEW_FACE),
+            None => Some(f),
+        }
+    }
 }
 
 fn to_meshkit(inner: &MeshInner) -> meshkit::Mesh {
@@ -329,6 +340,8 @@ pub fn remove_supports_in_holes(model: &mut Model) -> usize {
 pub struct Drilled {
     pub reply: serde_json::Value,
     pub tasks: Vec<Box<dyn crate::task::Task>>,
+    /// Zeile für den Chat-Verlauf wie im Verlauf: „Loch geändert“, „Löcher gebohrt: 2“ …
+    pub note: String,
 }
 
 /// Neue Lochliste `list` (Netzkoordinaten) an Modell `id` bohren – EIN Verlaufsschritt.
@@ -369,6 +382,7 @@ pub fn finish_drill(
     let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
     let before = ModelState::of(model);
     let n_before = model.holes.count();
+    let list_before = model.holes.list().to_vec();
     let params = model.supports.active().map(|s| s.params.clone());
     model.adopt_drilled(list, drilled, &platform)?;
     let removed = remove_supports_in_holes(model);
@@ -377,8 +391,10 @@ pub fn finish_drill(
     model.holes.drilled_at = Some(std::time::Instant::now());
     model.holes.note = None;
     let kind = HoleChange::between(n_before, model.holes.count());
+    let one = changed_holes(&list_before, model.holes.list()) == 1;
+    let note = change_note(kind, one, model.holes.count());
     // mit Stützen offen für die neu erzeugten (ORSA oder Assistent): ein ⌘Z für beides
-    history.track_state(id, StateChange::Holes { kind, assistant }, before, params.is_some());
+    history.track_state(id, StateChange::Holes { kind, assistant, one }, before, params.is_some());
     let mut tasks: Vec<Box<dyn crate::task::Task>> = vec![Box::new(crate::task::MeshAnalysis::new(model))];
     let regenerating = match (regenerate, params) {
         (true, Some(params)) => {
@@ -396,7 +412,34 @@ pub fn finish_drill(
         "regenerating_supports": regenerating,
         "holes_hash": model.holes.hash(),
     });
-    Ok(Drilled { reply, tasks })
+    Ok(Drilled { reply, tasks, note })
+}
+
+/// Chat-Zeile zu einer Loch-Änderung, gleich lautend wie der Verlaufsschritt (D): ein Loch
+/// „Loch gebohrt/entfernt/geändert“, mehrere „Löcher gebohrt: n“ (n = Löcher danach) bzw.
+/// „Löcher entfernt/geändert“.
+pub fn change_note(kind: crate::core::history::HoleChange, one: bool, count: usize) -> String {
+    use crate::core::history::HoleChange as C;
+    match (kind, one) {
+        (C::Drilled, true) => tr!("Drilled Hole").to_owned(),
+        (C::Removed, true) => tr!("Removed Hole").to_owned(),
+        (C::Changed, true) => tr!("Changed Hole").to_owned(),
+        (C::Drilled, false) => format!("{} {count}", tr!("Holes drilled:")),
+        (C::Removed, false) => tr!("Removed Holes").to_owned(),
+        (C::Changed, false) => tr!("Changed Holes").to_owned(),
+    }
+}
+
+/// Anzahl der Löcher (nach ID), die neu, weg oder anders sind – für „Loch“ bzw. „Löcher“ im
+/// Verlauf.
+pub fn changed_holes(before: &[Hole], after: &[Hole]) -> usize {
+    let mut ids: Vec<u32> = (before.iter().filter(|h| !after.contains(h)))
+        .chain(after.iter().filter(|h| !before.contains(h)))
+        .map(|h| h.id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.len()
 }
 
 /// Vorschau ablegen (ersetzt eine offene); Netz unverändert.
@@ -420,6 +463,14 @@ pub fn preview_list(model: &Model) -> Result<(Vec<Hole>, bool, Vec<ZoneEffect>)>
     let mut next = holes::next_id(&list);
     let mut changed = 0;
     for mut h in preview.chosen() {
+        // gebohrtes Loch verschoben bzw. Ø geändert (L3): ersetzt das mit derselben ID
+        if preview.replaces.contains(&h.id)
+            && let Some(old) = list.iter_mut().find(|x| x.id == h.id)
+        {
+            *old = h;
+            changed += 1;
+            continue;
+        }
         if let Some(old) = list.iter_mut().find(|x| same_axis(x, &h)) {
             *old = h;
             changed += 1;
@@ -447,6 +498,55 @@ pub fn apply_preview(
     let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
     let (list, regenerate, effects) = preview_list(model)?;
     drill_holes(project, history, id, list, regenerate, effects, assistant)
+}
+
+/// „Alle entfernen“ (Menüband, L1) bzw. „Original wiederherstellen“ (Objekte-Karte, L6): alle
+/// Löcher von Modell `id` entfernen, das ungebohrte Netz zurück (ursprüngliche Dreiecksanzahl) –
+/// EIN Verlaufsschritt („Löcher entfernt“). Vorhandene Stützen werden wie beim Bohren mit ihren
+/// bisherigen Einstellungen neu erzeugt (sonst fehlt dort, wo das Loch war, eine Stütze) und gehen
+/// im selben Schritt auf – ⌘Z bringt Löcher und vorige Stützen zusammen zurück. Eine offene
+/// Vorschau wird geschlossen. Ohne Löcher bzw. während des Bohrens: Fehler.
+pub fn remove_all(
+    project: &mut crate::core::project::Project,
+    history: &mut crate::core::history::History,
+    id: crate::core::project::model::ModelId,
+) -> Result<Drilled> {
+    let model = project.model(id).ok_or_else(|| anyhow!("Modell nicht mehr vorhanden"))?;
+    ensure!(model.holes.count() > 0, "{}", tr!("The model has no holes"));
+    ensure!(model.holes.busy != Some(HoleBusy::Drilling), "{}", tr!("Holes are already being drilled"));
+    let done = drill_holes(project, history, id, Vec::new(), true, Vec::new(), false)?;
+    if let Some(model) = project.model(id) {
+        // keine Rückmeldung „behoben“ (L5) für ein Entfernen
+        model.holes.drilled_at = None;
+    }
+    Ok(done)
+}
+
+// ---------------------------------------------------------------- Ø-Feld (Menüband, L1)
+
+/// Bereich des Ø-Felds im Menüband (mm): ab dem kleinsten Ø, durch den Harz noch abläuft
+/// (`holes::MIN_DRAIN_DIAMETER_MM`), bis zum größten, den die Engine bohrt.
+pub const RIBBON_DIAMETER: std::ops::RangeInclusive<f32> = holes::MIN_DRAIN_DIAMETER_MM..=*holes::DIAMETER_RANGE.end();
+
+/// Wert für das Ø-Feld: auf [`RIBBON_DIAMETER`] begrenzt; Unsinn (NaN, ∞) ergibt den Standard.
+pub fn clamp_diameter(d: f32) -> f32 {
+    if d.is_finite() { d.clamp(*RIBBON_DIAMETER.start(), *RIBBON_DIAMETER.end()) } else { holes::DEFAULT_DIAMETER_MM }
+}
+
+/// Ø eines Vorschlags beim gewünschten Ø `desired` (Ø-Feld): der gewünschte – außer die Engine
+/// musste kleiner werden, weil der Standard-Ø dort nicht passt; dann höchstens ihr Ø. Mit dem
+/// Standard im Feld bleibt also alles wie von der Engine vorgeschlagen.
+pub fn suggested_diameter(engine: f32, desired: f32) -> f32 {
+    let desired = clamp_diameter(desired);
+    if engine < holes::DEFAULT_DIAMETER_MM - 1e-3 { engine.min(desired) } else { desired }
+}
+
+/// `list` (Netzkoordinaten) mit Ø `diameter` in Weltlage (wie [`to_world`] skaliert).
+pub fn resized(mesh: &Mesh, list: &[Hole], diameter: f32) -> Vec<Hole> {
+    let s = mesh.scale().abs();
+    let s = (s.x * s.y * s.z).cbrt().max(1e-6);
+    let d = clamp_diameter(diameter) / s;
+    list.iter().map(|h| Hole { diameter_mm: d, ..h.clone() }).collect()
 }
 
 // ---------------------------------------------------------------- Vorschläge (Hintergrund)
@@ -487,8 +587,9 @@ pub fn pocket_kind(kind: supportgen::RiskKind) -> Option<analyze::PocketKind> {
 /// Was die Vorschau rechnen soll.
 #[derive(Clone, Debug)]
 pub enum PreviewJob {
-    /// Vorschläge der Engine (alle Mulden bzw. nur die zum Filter)
-    Suggest(Option<ZoneFilter>),
+    /// Vorschläge der Engine (alle Mulden bzw. nur die zum Filter) mit gewünschtem Ø (Weltlage,
+    /// mm; Ø-Feld im Menüband, [`suggested_diameter`])
+    Suggest(Option<ZoneFilter>, f32),
     /// gegebene Löcher (Netzkoordinaten), z. B. „Ø vergrößern“ oder geänderte Auswahl
     Holes(Vec<Hole>),
 }
@@ -531,7 +632,7 @@ pub fn compute_preview(mesh: &Mesh, visible_faces: &[Vec<u32>], existing: &[Hole
     let analysis = analyze::analyze(&input.mesh, rot, &analyze::AnalysisParams::default(), &input.cosmetic);
     let world: Vec<Hole> = match job {
         PreviewJob::Holes(local) => to_world(mesh, local),
-        PreviewJob::Suggest(filter) => {
+        PreviewJob::Suggest(filter, desired) => {
             let mut s = holes::suggest_holes(&input.mesh, rot, &analysis, &input.cosmetic);
             if let Some(f) = filter {
                 let index = matching_pocket(&analysis, f);
@@ -545,7 +646,12 @@ pub fn compute_preview(mesh: &Mesh, visible_faces: &[Vec<u32>], existing: &[Hole
             }
             let frame = holes::Frame::of(&input.mesh, rot);
             let first = holes::next_id(existing);
-            s.iter().enumerate().map(|(i, h)| h.to_hole(first + i as u32, &frame)).collect()
+            (s.iter().enumerate())
+                .map(|(i, h)| {
+                    let hole = h.to_hole(first + i as u32, &frame);
+                    Hole { diameter_mm: suggested_diameter(hole.diameter_mm, *desired), ..hole }
+                })
+                .collect()
         }
     };
     if world.is_empty() {
@@ -555,7 +661,7 @@ pub fn compute_preview(mesh: &Mesh, visible_faces: &[Vec<u32>], existing: &[Hole
     let (effects, _) = holes::preview_effects(&input.mesh, rot, &world, &analysis, &input.cosmetic)?;
     let holes = match job {
         PreviewJob::Holes(local) => local.clone(),
-        PreviewJob::Suggest(_) => to_local(mesh.transformation_matrix(), mesh.scale(), &world)?,
+        PreviewJob::Suggest(..) => to_local(mesh.transformation_matrix(), mesh.scale(), &world)?,
     };
     Ok(PreviewOutcome { holes, effects, note: None })
 }
@@ -637,6 +743,8 @@ pub fn decode(bytes: &[u8], models: &mut [Model]) {
         model.holes.set_origin((origin.len() == model.mesh.face_count()).then(|| Arc::from(origin)));
     }
 }
+
+pub mod manual;
 
 #[cfg(test)]
 mod tests;

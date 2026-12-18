@@ -227,10 +227,13 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
             small(ui, icon!("save"), tr!("Save Project"), "⌘S", true)
                 .clicked()
                 .then(|| run(app, ctx, shortcuts::SAVE_PROJECT_SHORTCUT));
-            small(ui, icon!("stl"), tr!("Export Mesh"), "", single.is_some())
-                .on_disabled_hover_text(tr(SELECT_ONE_HINT))
-                .clicked()
-                .then(|| export_mesh(app, single.unwrap()));
+            let holes = single.map_or(0, |i| app.project.models[i].holes.count());
+            let resp = small(ui, icon!("stl"), tr!("Export Mesh"), "", single.is_some()).on_disabled_hover_text(tr(SELECT_ONE_HINT));
+            let resp = match holes {
+                0 => resp,
+                n => resp.on_hover_text(format!("{} ({})", tr!("Saves the drilled mesh as STL"), export_note(n))),
+            };
+            resp.clicked().then(|| export_mesh(app, single.unwrap()));
         });
         ui.vertical(|ui| {
             flyout_button(ui, icon!("note"), tr!("Notes…"), Flyout::Notes);
@@ -384,34 +387,188 @@ fn orient_tab(app: &mut App, ui: &mut Ui) {
     holes_group(app, ui);
 }
 
-/// ORSA: Gruppe „Löcher“ rechts neben dem Assistenten (Bedienkonzept L1 folgt; jetzt nur
-/// „Löcher vorschlagen“ – ORSA schlägt vor, ohne Chat, und zeigt die Vorschau-Karte).
+/// ORSA: Gruppe „Löcher“ rechts neben dem Assistenten (Bedienkonzept L1, L3): „Loch setzen“
+/// (Werkzeugmodus), „Löcher vorschlagen“ (ORSA schlägt vor, ohne Chat, und zeigt die
+/// Vorschau-Karte), Ø-Feld (neue Löcher bzw. das ausgewählte) und „Alle entfernen“.
 fn holes_group(app: &mut App, ui: &mut Ui) {
+    use crate::core::project::holes::manual;
     let target = crate::interface::cards::focus_model(app);
-    let busy = target.is_some_and(|i| {
-        let h = &app.project.models[i].holes;
-        h.busy.is_some() || h.preview.is_some()
+    // Ø-Feld zeigt das ausgewählte Loch (L3)
+    let sel = app.state.hole_selection;
+    let sel_d = sel.and_then(|s| {
+        let m = app.project.models.iter().find(|m| m.id == s.model)?;
+        Some(manual::world_diameter(m, s.hole(m)?))
     });
-    let placement = app.live.as_ref().and_then(|l| l.preview()).is_some();
-    group(ui, tr!("Holes"), |ui| {
-        ui.vertical(|ui| {
-            let resp = small(ui, icon!("cavity"), tr!("Suggest Holes"), "", target.is_some() && !busy && !placement);
-            let resp = if target.is_none() {
-                resp.on_disabled_hover_text(tr!("Load a model first."))
-            } else if busy {
-                resp.on_disabled_hover_text(tr!("Apply or discard the hole preview first"))
-            } else if placement {
-                resp.on_disabled_hover_text(tr!("Apply or discard the placement first"))
-            } else {
-                resp.on_hover_text(tr!("Suggests drain and vent holes for suction cups, resin traps and cavities as a preview – nothing is drilled yet."))
-            };
-            if resp.clicked()
-                && let Some(i) = target
-            {
-                crate::interface::holes::suggest(app, i, None);
+    app.state.hole_diameter.bind(sel.filter(|_| sel_d.is_some()), sel_d);
+    let state = match target {
+        Some(i) => {
+            let h = &app.project.models[i].holes;
+            HolesState {
+                model: true,
+                busy: h.busy.is_some(),
+                preview: h.preview.is_some(),
+                placement: app.live.as_ref().and_then(|l| l.preview()).is_some(),
+                holes: h.count(),
+                tool: app.state.tool == Tool::Hole,
+                selected: app.state.hole_diameter.bound().and_then(|b| {
+                    let m = app.project.models.iter().find(|m| m.id == b.model)?;
+                    let ids: Vec<u32> = match b.preview {
+                        true => m.holes.preview.as_ref()?.holes.iter().map(|h| h.id).collect(),
+                        false => m.holes.list().iter().map(|h| h.id).collect(),
+                    };
+                    Some(ids.iter().position(|&id| id == b.id)? + 1)
+                }),
             }
+        }
+        None => HolesState::default(),
+    };
+    let mut diameter = app.state.hole_diameter;
+    let mut clicks = HolesClicks::default();
+    group(ui, tr!("Holes"), |ui| clicks = holes_controls(ui, state, &mut diameter));
+    app.state.hole_diameter = diameter;
+    if clicks.tool {
+        app.state.tool = if state.tool { Tool::Select } else { Tool::Hole };
+    }
+    let Some(i) = target else { return };
+    if clicks.suggest {
+        crate::interface::holes::suggest(app, i, None);
+    }
+    if clicks.remove_all {
+        crate::interface::holes::remove_all(app, i);
+    }
+    if !clicks.editing {
+        crate::interface::holes::apply_diameter(app, i);
+    }
+}
+
+/// Was die Gruppe „Löcher“ vom gewählten Modell wissen muss (ohne App, für die Tests).
+#[derive(Clone, Copy, Debug, Default)]
+struct HolesState {
+    /// es gibt ein Modell
+    model: bool,
+    /// Loch-Aufgabe läuft (Vorschläge oder Bohren)
+    busy: bool,
+    /// Loch-Vorschau offen
+    preview: bool,
+    /// Lage-Vorschau offen
+    placement: bool,
+    /// gebohrte Löcher
+    holes: usize,
+    /// Modus „Loch setzen“ an
+    tool: bool,
+    /// Nummer des ausgewählten Lochs (Ø-Feld wirkt darauf, F: „Ø Loch 1“)
+    selected: Option<usize>,
+}
+
+/// Ausgelöste Aktionen der Gruppe „Löcher“.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HolesClicks {
+    /// „Loch setzen“ an/aus
+    tool: bool,
+    suggest: bool,
+    remove_all: bool,
+    /// Ø-Feld wird gerade gezogen bzw. bearbeitet (Vorschau erst danach anpassen)
+    editing: bool,
+}
+
+/// Inhalt der Gruppe „Löcher“: drei Zeilen. Knöpfe mit fester Id und Klick erst nach
+/// [`chat::ARM_DELAY`] (P1), Namen für Bedienungshilfen ohne Symbol; jeder mit Tooltip, ohne
+/// Modell alles gesperrt.
+fn holes_controls(ui: &mut Ui, s: HolesState, diameter: &mut crate::interface::holes::HoleDiameter) -> HolesClicks {
+    use crate::interface::chat;
+    use egui::{WidgetInfo, WidgetType};
+    let mut clicks = HolesClicks::default();
+    let blocked = |resp: Response| -> Response {
+        if !s.model {
+            resp.on_disabled_hover_text(tr!("Load a model first."))
+        } else if s.busy {
+            resp.on_disabled_hover_text(tr!("Wait until the hole calculation has finished"))
+        } else if s.preview {
+            resp.on_disabled_hover_text(tr!("Apply or discard the hole preview first"))
+        } else if s.placement {
+            resp.on_disabled_hover_text(tr!("Apply or discard the placement first"))
+        } else {
+            resp
+        }
+    };
+    chat::keyed(ui, "orsa_ribbon_holes", |ui| {
+        // Werkzeugmodus wie „Stützen setzen“; mehrere Klicks sammeln sich in der Vorschau
+        let can_place = s.model && !s.placement;
+        let label = tr!("Place Hole");
+        let resp = large(ui, icon!("drillplace"), label, can_place, s.tool);
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, can_place, s.tool, label));
+        let resp = if !s.model {
+            resp.on_disabled_hover_text(tr!("Load a model first."))
+        } else {
+            resp.on_disabled_hover_text(tr!("Apply or discard the placement first"))
+        };
+        let resp = resp.on_hover_text(crate::interface::glyphs::symbols(tr!(
+            "Click the model to place a hole with the current Ø along the surface normal (⌘4). Drag a hole to move it, ⌘{backspace} deletes the selected one; Esc ends."
+        )));
+        clicks.tool = chat::armed_click(ui, &resp, "Loch setzen (Menüband)").is_some();
+        ui.vertical(|ui| {
+            let free = s.model && !s.busy && !s.preview && !s.placement;
+
+            let label = tr!("Suggest Holes");
+            // Aktion (Bohrer mit Funken), kein Kreis – nichts in der Gruppe soll wie ein Auswahlknopf aussehen
+            let resp = small(ui, icon!("drill"), label, "", free);
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, free, label));
+            let resp = blocked(resp).on_hover_text(tr!(
+                "Suggests drain and vent holes for suction cups, resin traps and cavities as a preview – nothing is drilled yet."
+            ));
+            clicks.suggest = chat::armed_click(ui, &resp, "Löcher vorschlagen (Menüband)").is_some();
+
+            ui.horizontal(|ui| {
+                // ohne Symbol (ein Kreis sähe wie ein Auswahlknopf aus); „Ø“ steht in der Spalte der
+                // Beschriftungen darüber
+                ui.add_space(ui.spacing().button_padding.x + 16.0 + ui.spacing().icon_spacing);
+                let name = tr!("Hole diameter");
+                // F: mit Auswahl sichtbar „Ø Loch 1“ (der Zylinder-Cursor zeigt den Ø neuer Löcher)
+                let text = match s.selected {
+                    Some(n) => tr!("Ø hole {n}").replace("{n}", &n.to_string()),
+                    None => "Ø".to_owned(),
+                };
+                ui.add_enabled(s.model, egui::Label::new(RichText::new(text).size(12.5)))
+                    .on_hover_text(name)
+                    .on_disabled_hover_text(tr!("Load a model first."));
+                let range = crate::core::project::holes::RIBBON_DIAMETER;
+                let mut value = diameter.shown();
+                let field = crate::interface::components::drag_value(&mut value)
+                    .range(*range.start()..=*range.end())
+                    .speed(0.05)
+                    .fixed_decimals(1)
+                    .suffix(" mm")
+                    // erst beim Bestätigen übernehmen (sonst rechnet „2“ von „2,5“ schon eine Vorschau)
+                    .update_while_editing(false);
+                let resp = ui.add_enabled(s.model, field);
+                clicks.editing = resp.dragged() || resp.has_focus();
+                resp.widget_info(|| {
+                    let mut info = WidgetInfo::drag_value(s.model, value as f64);
+                    info.label = Some(name.to_owned());
+                    info
+                });
+                let tip = match s.selected {
+                    Some(_) => tr!("Diameter of the selected hole (1.5–8 mm)."),
+                    None => tr!("Diameter of new holes (1.5–8 mm). Changes an open hole preview."),
+                };
+                resp.on_hover_text(tip).on_disabled_hover_text(tr!("Load a model first."));
+                diameter.set(value);
+            });
+
+            let can_remove = free && s.holes > 0;
+            let label = tr!("Remove All");
+            let resp = small(ui, icon!("del"), label, "", can_remove);
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, can_remove, label));
+            let resp = if s.model && s.holes == 0 {
+                resp.on_disabled_hover_text(tr!("The model has no holes"))
+            } else {
+                blocked(resp)
+            };
+            let resp = resp.on_hover_text(tr!("Removes all drilled holes – the model is the original again (undo with ⌘Z)"));
+            clicks.remove_all = chat::armed_click(ui, &resp, "Alle Löcher entfernen (Menüband)").is_some();
         });
     });
+    clicks
 }
 
 fn supports_tab(app: &mut App, ui: &mut Ui) {
@@ -1070,14 +1227,46 @@ fn align_selected_to_bed(app: &mut App) {
 }
 
 fn export_mesh(app: &mut App, index: usize) {
-    let mesh = app.project.models[index].mesh.inner().clone();
+    let model = &app.project.models[index];
+    let mesh = model.mesh.inner().clone();
     let format = mesh_format::Format::Stl;
-    app.tasks.add(FileDialog::save_file(
+    // ORSA (L6): Löcher sind Teil des Netzes – der Dialog nennt sie („inkl. 2 Löcher“) und schlägt
+    // „<Name> mit Löchern.stl“ im Ordner des Originals vor
+    let options = crate::task::SaveOptions {
+        title: export_title(model.holes.count()),
+        file_name: Some(export_file_name(&model.name, model.holes.count())),
+        directory: model.file.as_ref().and_then(|f| f.parent()).filter(|d| d.is_dir()).map(|d| d.to_path_buf()),
+    };
+    app.tasks.add(FileDialog::save_file_with(
         (tr!("Mesh"), &["stl"]),
+        options,
         move |_app, path, tasks| {
             tasks.push(Box::new(MeshSave::new(path.with_extension("stl"), format, mesh)));
         },
     ));
+}
+
+/// Titel des Export-Dialogs (L6): mit Löchern „Netz exportieren – inkl. 2 Löcher“, sonst keiner.
+fn export_title(holes: usize) -> Option<String> {
+    (holes > 0).then(|| format!("{} – {}", tr!("Export Mesh"), export_note(holes)))
+}
+
+/// Vorgeschlagener Dateiname beim Export (L6): „<Name> mit Löchern.stl“ mit Löchern, sonst
+/// „<Name>.stl“; eine Endung „.stl“ am Namen fällt weg. Ohne Namen „Model“.
+fn export_file_name(name: &str, holes: usize) -> String {
+    let name = name.trim();
+    let stem = match name.len().checked_sub(4) {
+        Some(cut) if name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(".stl") => &name[..cut],
+        _ => name,
+    };
+    let stem = if stem.trim().is_empty() { tr!("Model") } else { stem.trim_end() };
+    let suffix = if holes > 0 { tr!(" with holes") } else { "" };
+    format!("{stem}{suffix}.stl")
+}
+
+/// „inkl. 2 Löcher“ (L6).
+fn export_note(holes: usize) -> String {
+    tr!("incl. {holes}").replace("{holes}", &crate::i18n::count(holes, tr!("hole"), tr!("holes")))
 }
 
 /// Kamera so setzen, dass alle sichtbaren Modelle zu sehen sind.
@@ -1750,6 +1939,127 @@ mod tests {
                 assert!(content(ui, &manual_old) > GROUP_CONTENT_HEIGHT, "alte Gruppe war höher");
             });
         });
+    }
+
+    /// Ein Frame ohne Fenster mit AccessKit und fester Zeit (Abstände wie in der Werkzeugleiste).
+    fn ax_frame(ctx: &Context, time: f64, events: Vec<egui::Event>, mut add: impl FnMut(&mut Ui)) -> egui::FullOutput {
+        let raw = egui::RawInput { events, time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 200.0))), ..Default::default() };
+        ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(2.0, 1.0);
+                ui.horizontal_top(|ui| add(ui));
+            });
+        })
+    }
+
+    /// AccessKit-Knoten mit Namen `label`: Id, gesperrt?
+    fn ax_node(out: &egui::FullOutput, label: &str) -> (egui::accesskit::NodeId, egui::accesskit::Role, bool) {
+        let nodes = &out.platform_output.accesskit_update.as_ref().expect("AccessKit an").nodes;
+        (nodes.iter())
+            .find(|(_, n)| n.label().as_deref() == Some(label))
+            .map(|(id, n)| (*id, n.role(), n.is_disabled()))
+            .unwrap_or_else(|| panic!("kein Knoten „{label}“: {:#?}", nodes.iter().map(|(_, n)| (n.role(), n.label())).collect::<Vec<_>>()))
+    }
+
+    fn ax_click(target: egui::accesskit::NodeId) -> egui::Event {
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest { action: egui::accesskit::Action::Click, target, data: None })
+    }
+
+    /// L1: Gruppe „Löcher“ – ohne Modell alles gesperrt; „Alle entfernen“ nur mit Löchern und ohne
+    /// offene Vorschau; Namen für Bedienungshilfen (Knöpfe, Ø-Feld); Klicks erst, wenn der Knopf
+    /// [`chat::ARM_DELAY`] lang bedienbar zu sehen ist (P1); passt in die Höhe des Menübands (P9c).
+    #[test]
+    fn holes_group_states_and_clicks() {
+        use crate::interface::holes::HoleDiameter;
+        use egui::accesskit::Role;
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut diameter = HoleDiameter::default();
+        let mut time = 0.0;
+        let mut draw = |s: HolesState, dt: f64, events: Vec<egui::Event>, d: &mut HoleDiameter| {
+            time += dt;
+            let mut clicks = HolesClicks::default();
+            let mut height = 0.0;
+            let out = ax_frame(&ctx, time, events, |ui| {
+                height = ui.horizontal_top(|ui| clicks = holes_controls(ui, s, d)).response.rect.height();
+            });
+            (out, clicks, height)
+        };
+
+        // ohne Modell: alles gesperrt
+        let (out, _, height) = draw(HolesState::default(), 0.0, vec![], &mut diameter);
+        assert!(height <= GROUP_CONTENT_HEIGHT, "Gruppe „Löcher“ zu hoch: {height}");
+        let (place, role, off) = ax_node(&out, tr!("Place Hole"));
+        assert!(role == Role::Button && off, "Loch setzen ohne Modell gesperrt");
+        let (suggest, role, off) = ax_node(&out, tr!("Suggest Holes"));
+        assert!(role == Role::Button && off);
+        let (remove, role, off) = ax_node(&out, tr!("Remove All"));
+        assert!(role == Role::Button && off);
+        let (_, role, off) = ax_node(&out, tr!("Hole diameter"));
+        assert!(role == Role::SpinButton && off, "Ø-Feld: {role:?}");
+
+        // Modell ohne Löcher: vorschlagen ja, entfernen nein
+        let model = HolesState { model: true, ..Default::default() };
+        let (out, ..) = draw(model, 0.5, vec![], &mut diameter);
+        assert!(!ax_node(&out, tr!("Suggest Holes")).2 && ax_node(&out, tr!("Remove All")).2 && !ax_node(&out, tr!("Hole diameter")).2);
+
+        // mit Löchern: im Frame der Freigabe zählt kein Klick, danach schon
+        let drilled = HolesState { holes: 2, ..model };
+        let (out, clicks, _) = draw(drilled, 0.5, vec![ax_click(remove)], &mut diameter);
+        assert!(!ax_node(&out, tr!("Remove All")).2);
+        assert_eq!(clicks, HolesClicks::default(), "eben erst freigegeben");
+        let (_, clicks, _) = draw(drilled, 0.5, vec![ax_click(remove)], &mut diameter);
+        assert!(clicks.remove_all && !clicks.suggest);
+        let (_, clicks, _) = draw(drilled, 0.1, vec![ax_click(suggest)], &mut diameter);
+        assert!(clicks.suggest && !clicks.remove_all);
+        // „Loch setzen“ schaltet den Modus (auch mit offener Vorschau; nicht mit Lage-Vorschau);
+        // freigegeben hat der Knopf eine andere Id als gesperrt
+        let _ = place;
+        let (out, ..) = draw(HolesState { preview: true, ..drilled }, 0.1, vec![], &mut diameter);
+        let (place, _, off) = ax_node(&out, tr!("Place Hole"));
+        assert!(!off);
+        let (_, clicks, _) = draw(HolesState { preview: true, ..drilled }, 0.5, vec![ax_click(place)], &mut diameter);
+        assert!(clicks.tool && !clicks.suggest);
+        let (out, clicks, _) = draw(HolesState { placement: true, ..drilled }, 0.5, vec![ax_click(place)], &mut diameter);
+        assert!(ax_node(&out, tr!("Place Hole")).2 && !clicks.tool);
+
+        // offene Vorschau bzw. laufende Rechnung: vorschlagen und entfernen gesperrt
+        for s in [HolesState { preview: true, ..drilled }, HolesState { busy: true, ..drilled }, HolesState { placement: true, ..drilled }] {
+            let (out, clicks, _) = draw(s, 0.5, vec![ax_click(remove), ax_click(suggest)], &mut diameter);
+            assert!(ax_node(&out, tr!("Suggest Holes")).2 && ax_node(&out, tr!("Remove All")).2, "{s:?}");
+            assert_eq!(clicks, HolesClicks::default());
+        }
+        assert_eq!(diameter, HoleDiameter::default(), "Ø unverändert");
+    }
+
+    /// L6: Vorgeschlagener Dateiname – „<Name> mit Löchern.stl“ bzw. „<Name>.stl“, ohne doppelte
+    /// Endung.
+    #[test]
+    fn export_file_name_from_model() {
+        let with = tr!(" with holes");
+        assert_eq!(export_file_name("cup.stl", 2), format!("cup{with}.stl"));
+        assert_eq!(export_file_name("Becher.STL", 1), format!("Becher{with}.stl"));
+        assert_eq!(export_file_name("cup.stl", 0), "cup.stl");
+        assert_eq!(export_file_name("cup", 0), "cup.stl");
+        assert_eq!(export_file_name("part.obj", 0), "part.obj.stl");
+        assert_eq!(export_file_name("Ä.stl", 3), format!("Ä{with}.stl"));
+        assert_eq!(export_file_name(".stl", 0), format!("{}.stl", tr!("Model")));
+        assert_eq!(export_file_name("", 1), format!("{}{with}.stl", tr!("Model")));
+        if crate::i18n::language() == crate::i18n::Language::German {
+            assert_eq!(export_file_name("cup.stl", 2), "cup mit Löchern.stl");
+        }
+    }
+
+    /// L6: Der Export-Dialog nennt die Löcher („inkl. 2 Löcher“), ohne Löcher kein Zusatz.
+    #[test]
+    fn export_title_names_holes() {
+        assert_eq!(export_title(0), None);
+        let two = export_title(2).unwrap();
+        assert!(two.starts_with(tr!("Export Mesh")) && two.contains(&crate::i18n::count(2_usize, tr!("hole"), tr!("holes"))), "{two}");
+        assert!(export_note(1).contains(&crate::i18n::count(1_usize, tr!("hole"), tr!("holes"))));
+        if crate::i18n::language() == crate::i18n::Language::German {
+            assert_eq!(export_note(2), "inkl. 2 Löcher");
+        }
     }
 
     #[test]

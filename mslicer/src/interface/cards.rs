@@ -752,7 +752,15 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
     let mut tooltip = None;
     let model = &mut app.project.models[i];
     let faces = crate::i18n::count(model.mesh.face_count(), tr!("triangle"), tr!("triangles"));
-    let right = p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, &faces, egui::FontId::proportional(11.5), st.weak);
+    let mut right = p.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, &faces, egui::FontId::proportional(11.5), st.weak);
+    // ORSA (L6): gebohrtes Modell entspricht nicht mehr der Datei – Etikett „bearbeitet“
+    let mut tag_tip = None;
+    if model.holes.count() > 0 {
+        right = holes::edited_tag(ui, st, rect, right);
+        if resp.hover_pos().is_some_and(|q| right.contains(q)) {
+            tag_tip = Some(tr!("Holes drilled – the mesh differs from the original file. Restore Original removes them.").to_owned());
+        }
+    }
 
     let name_rect = Rect::from_min_max(pos2(rect.left() + left, rect.top()), pos2(right.left() - 8.0, rect.bottom()));
     if matches!(model.ui.rename, RenameState::None) {
@@ -785,7 +793,7 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         history_tracked_model((editing, &mut child, &mut app.history), (id, || ModelAction::Name(model.name.clone())));
     }
 
-    let resp = match tooltip {
+    let resp = match tag_tip.or(tooltip) {
         Some(name) => resp.on_hover_text(name),
         None => resp,
     };
@@ -938,6 +946,17 @@ fn keybinds(app: &mut App, ctx: &Context) {
     // Texteingabe aktiv oder Stützen-Modus (dort löscht Entf die gewählten Stützen)
     if ctx.wants_keyboard_input() || app.state.tool == Tool::Support {
         return;
+    }
+    let kb = &app.config.keybinds;
+    // ORSA (L3): Im Modus „Loch setzen“, mit offener Loch-Vorschau oder gewähltem Loch löschen
+    // ⌘⌫ bzw. Entf ein Loch – nie das Modell; ohne gewähltes Loch nur ein Hinweis
+    if crate::interface::holes::delete_keys_for_holes(app) {
+        let delete = kb.consume(ctx, Keybind::Delete) || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+        if delete {
+            tracing::info!("Loch löschen über Tastatur");
+            crate::interface::holes::delete_selected(app);
+            return;
+        }
     }
     let kb = &app.config.keybinds;
     let selected: Vec<_> = app.state.selected.selected_models().collect();

@@ -521,3 +521,17 @@
 "Applied placement" = "Aktuelle Lage"
 "not the preview" = "nicht die Vorschau"
 "These values belong to the current placement. The preview is checked after applying." = "Die Werte gelten für die aktuelle Lage. Die Vorschau wird nach dem Übernehmen geprüft."
+
+# ORSA: Gruppe „Löcher“ (Bedienkonzept L1) und Export mit Löchern (L6)
+"Hole diameter" = "Lochdurchmesser"
+"Diameter of new holes (1.5–8 mm). Changes an open hole preview." = "Durchmesser neuer Löcher (1,5–8 mm). Ändert auch eine offene Loch-Vorschau."
+"Remove All" = "Alle entfernen"
+"Removes all drilled holes – the model is the original again (undo with ⌘Z)" = "Entfernt alle gebohrten Löcher – das Modell ist wieder das Original (rückgängig mit ⌘Z)"
+"Wait until the hole calculation has finished" = "Warten, bis die Loch-Berechnung fertig ist"
+"incl. {holes}" = "inkl. {holes}"
+"Saves the drilled mesh as STL" = "Speichert das gebohrte Netz als STL"
+" with holes" = " mit Löchern"
+"Place Hole" = "Loch setzen"
+"Click the model to place a hole with the current Ø along the surface normal (⌘4). Drag a hole to move it, ⌘{backspace} deletes the selected one; Esc ends." = "Klick aufs Modell setzt ein Loch mit dem eingestellten Ø entlang der Flächennormale (⌘4). Ein Loch ziehen verschiebt es, ⌘{backspace} löscht das ausgewählte; Esc beendet."
+"Diameter of the selected hole (1.5–8 mm)." = "Durchmesser des ausgewählten Lochs (1,5–8 mm)."
+"Ø hole {n}" = "Ø Loch {n}"

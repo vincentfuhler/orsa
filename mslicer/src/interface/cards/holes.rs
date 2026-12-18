@@ -5,14 +5,15 @@
 //!   während des Rechnens bzw. Bohrens ein Fortschritt.
 //! - Rückmeldung nach dem Bohren oben in der Ergebnis-Karte: „Harzfalle behoben – …“ kurz mit
 //!   grünem Haken; ein Rest bleibt mit „Loch zu klein?“, „Ø vergrößern“ und „Loch vorschlagen“.
-//! - Objekte-Karte: „Löcher n“ aufklappbar (Ø, Zweck, „Zeigen“).
+//! - Objekte-Karte: „Löcher n“ aufklappbar (Ø, Zweck, „Zeigen“), darunter „Original
+//!   wiederherstellen“ (L6); das Etikett „bearbeitet“ an der Modellzeile ([`edited_tag`]).
 //! - Slice-Ergebnis: Ist jedes Loch in den Schichten offen geblieben?
 
 use egui::{Align, Button, Checkbox, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, RichText, Sense, Spinner, Stroke, Ui, WidgetInfo, WidgetType, vec2};
 
 use super::{App, DOT_RADIUS, LEFT_WIDTH, RIGHT_WIDTH, SHOW_WIDTH, Style, Tone, note, row, row_signal};
 use crate::{
-    core::project::holes::{HoleBusy, ZoneFilter},
+    core::project::holes::{HoleBusy, ZoneFilter, manual::HoleSel},
     interface::{
         glyphs,
         holes::{self, FIXED_NOTE, hole_color},
@@ -52,6 +53,7 @@ pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
     struct Clicks {
         toggle: Option<usize>,
         show: Option<usize>,
+        remove: Option<u32>,
         regenerate: Option<bool>,
         decision: Option<bool>,
     }
@@ -81,17 +83,23 @@ pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
                 };
                 let drilling = h.busy == Some(HoleBusy::Drilling);
                 let suggesting = h.busy == Some(HoleBusy::Suggesting);
-                // Liste: Häkchen, „1 · Ablauf · Ø 3 mm · unten“, „Zeigen“
+                // Liste: Häkchen, „1 · Ablauf · Ø 3 mm · unten“, „Zeigen“, „×“ (L3)
+                let sel = app.state.hole_selection.filter(|s| s.model == model.id && s.preview);
                 for (k, hole) in preview.holes.iter().enumerate() {
                     let mut on = preview.selected.get(k).copied().unwrap_or(true);
                     let text = holes::hole_line(model, hole, k);
+                    let picked = sel.is_some_and(|s| s.id == hole.id);
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let w = inner - SHOW_WIDTH - 6.0;
+                        let w = inner - SHOW_WIDTH - REMOVE_WIDTH - 12.0;
                         ui.allocate_ui(vec2(w, 0.0), |ui| {
                             ui.set_width(w);
                             let check = Checkbox::new(&mut on, RichText::new(text).size(12.0).color(st.value));
-                            if ui.add_enabled(!drilling, check).changed() {
+                            let resp = ui.add_enabled(!drilling, check);
+                            if picked {
+                                ui.painter().vline(resp.rect.left() - 4.0, resp.rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
+                            }
+                            if resp.changed() {
                                 c.toggle = Some(k);
                             }
                         });
@@ -101,6 +109,9 @@ pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
                             .clicked()
                         {
                             c.show = Some(k);
+                        }
+                        if remove_button(ui, ("preview", model.id.raw(), hole.id), k, drilling.then_some(tr!("Wait until the hole calculation has finished"))) {
+                            c.remove = Some(hole.id);
                         }
                     });
                 }
@@ -114,7 +125,8 @@ pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                     }
                 });
-                let effects = preview.chosen_effects();
+                // C: Zonen, auf die die Löcher nicht wirken, zählen nicht („Keine Änderung … erwartet“)
+                let effects: Vec<_> = preview.chosen_effects().into_iter().filter(|e| !holes::outside_zone(e)).collect();
                 ui.scope(|ui| {
                     if pending {
                         ui.multiply_opacity(0.5);
@@ -151,6 +163,10 @@ pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
     if let Some(k) = c.toggle {
         holes::toggle(app, i, k);
     }
+    if let Some(id) = c.remove {
+        let model = app.project.models[i].id;
+        holes::delete(app, HoleSel { model, id, preview: true });
+    }
     if let Some(regen) = c.regenerate
         && let Some(p) = app.project.models[i].holes.preview.as_mut()
     {
@@ -179,7 +195,7 @@ pub(super) fn feedback(app: &mut App, ui: &mut Ui, st: &Style) -> bool {
     let fixed: Vec<String> = h.last_effects.iter().filter(|e| e.fixed() && recent).map(holes::fixed_text).collect();
     let rest: Vec<Rest> = (h.last_effects.iter())
         .filter(|e| !e.fixed())
-        .map(|e| Rest { effect: e.clone(), enlarge: holes::can_enlarge(model, e) })
+        .map(|e| Rest { effect: e.clone(), enlarge: holes::can_enlarge(model, e) && !holes::outside_zone(e), outside: holes::outside_zone(e) })
         .collect();
     let note_text = h.note.clone();
     if fixed.is_empty() && rest.is_empty() && note_text.is_none() {
@@ -197,15 +213,22 @@ pub(super) fn feedback(app: &mut App, ui: &mut Ui, st: &Style) -> bool {
             ui.add(Label::new(RichText::new(line).size(12.0).color(st.ok)).wrap());
         }
         for (k, r) in rest.iter().enumerate() {
-            effect_row(ui, st, &r.effect, Some(tr!("Hole too small?")));
+            // C: Loch außerhalb der Zone – kein „zu klein?“, kein „Ø vergrößern“
+            if r.outside {
+                ui.add(Label::new(RichText::new(holes::outside_text(&r.effect)).size(12.0).color(st.warn)).wrap());
+            } else {
+                effect_row(ui, st, &r.effect, Some(tr!("Hole too small?")));
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let small = |t: &str| Button::new(RichText::new(t).size(11.5).color(st.value)).corner_radius(CornerRadius::same(2));
                 let tip = |resp: egui::Response| resp.on_disabled_hover_text(tr!("Apply or discard the hole preview first"));
                 let more = format!("Ø +{} mm", holes::diameter_text(holes::ENLARGE_MM));
-                let resp = ui.add_enabled(!busy && r.enlarge, small(tr!("Enlarge Ø"))).on_hover_text(format!("{} ({more})", tr!("Preview with larger holes")));
-                if tip(resp).clicked() {
-                    enlarge = Some(k);
+                if !r.outside {
+                    let resp = ui.add_enabled(!busy && r.enlarge, small(tr!("Enlarge Ø"))).on_hover_text(format!("{} ({more})", tr!("Preview with larger holes")));
+                    if tip(resp).clicked() {
+                        enlarge = Some(k);
+                    }
                 }
                 let resp = ui.add_enabled(!busy, small(tr!("Suggest hole"))).on_hover_text(tr!("Suggest another hole for what is left"));
                 if tip(resp).clicked() {
@@ -255,6 +278,8 @@ struct Rest {
     effect: ::holes::ZoneEffect,
     /// „Ø vergrößern“ möglich
     enlarge: bool,
+    /// Loch liegt nicht in der Zone (C)
+    outside: bool,
 }
 
 /// Text des Knopfs „Loch vorschlagen“ an einer Risiko-Zeile (Hohlraum braucht meist zwei).
@@ -282,7 +307,8 @@ pub(super) fn suggest_button(ui: &mut Ui, st: &Style, filter: &ZoneFilter, enabl
     clicked
 }
 
-/// Objekte-Karte: Zeile „Löcher n“ (nur mit Löchern), aufklappbar mit Ø, Zweck und „Zeigen“.
+/// Objekte-Karte: Zeile „Löcher n“ (nur mit Löchern), aufklappbar mit Ø, Zweck und „Zeigen“;
+/// darunter „Original wiederherstellen“ (L6: alle Löcher weg, ein Verlaufsschritt).
 pub(super) fn objects_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
     let model = &app.project.models[i];
     let n = model.holes.count();
@@ -291,18 +317,56 @@ pub(super) fn objects_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
     }
     let id = Id::new(("orsa_objects_holes", model.id.raw()));
     let width = LEFT_WIDTH - 38.0;
-    if !holes_header(ui, st, id, n, width) {
-        return;
+    let blocked = if model.holes.busy.is_some() {
+        Some(tr!("Wait until the hole calculation has finished"))
+    } else if model.holes.preview.is_some() {
+        Some(tr!("Apply or discard the hole preview first"))
+    } else {
+        None
+    };
+    let key = model.id.raw();
+    // ausgewähltes gebohrtes Loch: Liste aufklappen (Ø, Ort, „×“, L3)
+    if app.state.hole_selection.is_some_and(|s| s.model == model.id && !s.preview) {
+        ui.ctx().data_mut(|d| d.insert_temp(id, true));
     }
+    let open = holes_header(ui, st, id, n, width);
+    if open {
+        hole_rows(app, ui, st, i, width);
+    }
+    // „Original wiederherstellen“ unter der Liste (E)
+    if restore_button(ui, st, key, blocked) {
+        holes::remove_all(app, i);
+    }
+}
+
+/// Zeilen der aufgeklappten Liste „Löcher“: einzeilig „1 · Ø 3 · vorne“ (Zweck im Tooltip),
+/// Klick wählt, „Zeigen“, „×“.
+fn hole_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize, width: f32) {
+    let model = &app.project.models[i];
+    let sel = app.state.hole_selection.filter(|s| s.model == model.id && !s.preview);
     let mut show = None;
+    let mut pick = None;
+    let mut remove = None;
     for (k, h) in model.holes.list().iter().enumerate() {
-        let text = holes::hole_line(model, h, k);
+        let text = holes::hole_short(model, h, k);
+        let full = holes::hole_line(model, h, k);
+        let this = HoleSel { model: model.id, id: h.id, preview: false };
+        let picked = sel == Some(this);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let w = width - SHOW_WIDTH - 6.0;
+            let w = width - SHOW_WIDTH - REMOVE_WIDTH - 12.0;
             ui.allocate_ui(vec2(w, 0.0), |ui| {
                 ui.set_width(w);
-                ui.add(Label::new(RichText::new(format!("   {text}")).size(11.5).color(st.label)).wrap());
+                // Klick auf die Zeile wählt das Loch (Ø-Feld, ⌘⌫ wirken darauf)
+                let color = if picked { st.value } else { st.label };
+                let resp = ui.add(Label::new(RichText::new(format!("   {text}")).size(11.5).color(color)).truncate().sense(Sense::click()));
+                if picked {
+                    ui.painter().vline(resp.rect.left() + 4.0, resp.rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
+                }
+                let tip = format!("{full}\n{}", tr!("Select this hole"));
+                if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                    pick = Some(this);
+                }
             });
             let label = RichText::new(crate::i18n::tr_ctx("risk zone", "Show")).size(11.0).color(st.value);
             if (ui.add_sized(vec2(SHOW_WIDTH, 18.0), Button::new(label).corner_radius(CornerRadius::same(2))))
@@ -311,11 +375,80 @@ pub(super) fn objects_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
             {
                 show = Some(h.clone());
             }
+            if remove_button(ui, ("drilled", model.id.raw(), h.id), k, holes::delete_blocked(model, this)) {
+                remove = Some(this);
+            }
         });
     }
     if let Some(h) = show {
         holes::show(&mut app.state, &app.project.models[i], &h, false);
     }
+    if let Some(p) = pick {
+        holes::select(app, Some(p));
+    }
+    if let Some(r) = remove {
+        holes::delete(app, r);
+    }
+}
+
+/// Breite des Knopfs „×“ (Loch entfernen) in den Listen.
+const REMOVE_WIDTH: f32 = 20.0;
+
+/// „×“ einer Loch-Zeile (L3): feste Id je Loch, Klick erst nach
+/// [`crate::interface::chat::ARM_DELAY`] (P1), Name „Loch n entfernen“ für Bedienungshilfen.
+/// `blocked`: gesperrt mit diesem Grund. `true` bei Klick.
+fn remove_button(ui: &mut Ui, key: impl std::hash::Hash, index: usize, blocked: Option<&str>) -> bool {
+    use crate::interface::chat;
+    let enabled = blocked.is_none();
+    let name = tr!("Remove hole {n}").replace("{n}", &(index + 1).to_string());
+    chat::keyed(ui, ("orsa_hole_remove", key), |ui| {
+        let text = RichText::new(egui_phosphor::regular::X).size(11.0);
+        let resp = ui.add_enabled(enabled, Button::new(text).min_size(vec2(REMOVE_WIDTH, 18.0)).corner_radius(CornerRadius::same(2)));
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &name));
+        let resp = resp.on_hover_text(format!("{name} (⌘{})", glyphs::BACKSPACE));
+        let resp = match blocked {
+            Some(why) => resp.on_disabled_hover_text(why),
+            None => resp,
+        };
+        chat::armed_click(ui, &resp, "Loch entfernen (×)").is_some()
+    })
+}
+
+/// „Original wiederherstellen“ (L6) rechtsbündig unter „Löcher n“: feste Id je Modell, Klick
+/// erst nach [`crate::interface::chat::ARM_DELAY`] (P1), Name für Bedienungshilfen. `blocked`:
+/// gesperrt mit diesem Grund. `true` bei Klick.
+fn restore_button(ui: &mut Ui, st: &Style, key: impl std::hash::Hash, blocked: Option<&str>) -> bool {
+    use crate::interface::chat;
+    let enabled = blocked.is_none();
+    let label = tr!("Restore Original");
+    chat::keyed(ui, ("orsa_restore_original", key), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let text = RichText::new(format!("{} {label}", egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE)).size(11.0).color(st.value);
+            let resp = ui.add_enabled(enabled, Button::new(text).corner_radius(CornerRadius::same(2)));
+            // Name für Bedienungshilfen ohne das Symbol davor (U4)
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+            let resp = resp.on_hover_text(tr!("Removes all holes in one step – the model matches the original file again (undo with ⌘Z)"));
+            let resp = match blocked {
+                Some(why) => resp.on_disabled_hover_text(why),
+                None => resp,
+            };
+            chat::armed_click(ui, &resp, "Original wiederherstellen").is_some()
+        })
+        .inner
+    })
+}
+
+/// Etikett „bearbeitet“ (L6) an der Modellzeile der Objekte-Karte, links von `right` (Rechteck
+/// der Dreiecksanzahl): nur mit gebohrten Löchern. Liefert sein Rechteck.
+pub(super) fn edited_tag(ui: &Ui, st: &Style, row: egui::Rect, right: egui::Rect) -> egui::Rect {
+    let color = hole_color(st.dark);
+    let galley = ui.painter().layout_no_wrap(tr!("edited").to_owned(), egui::FontId::proportional(10.5), color);
+    let size = galley.size() + vec2(10.0, 2.0);
+    let rect = egui::Rect::from_min_size(egui::pos2(right.left() - 6.0 - size.x, row.center().y - size.y / 2.0), size);
+    let p = ui.painter();
+    p.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
+    p.galley(rect.center() - galley.size() / 2.0, galley, color);
+    rect
 }
 
 /// Kopf „> Löcher n“ der Objekte-Karte: Klick (Maus oder Bedienungshilfe) klappt die Liste auf
@@ -426,6 +559,66 @@ mod tests {
             frame(&ctx, vec![ax_click(id)], |ui| clicks.push(suggest_button(ui, &st, &filter, true)));
             assert_eq!(clicks, [false, true], "{label}");
         }
+    }
+
+    /// L6: „Original wiederherstellen“ ist ein Knopf mit Namen ohne Symbol, per Bedienungshilfe
+    /// auslösbar – aber erst, wenn er [`crate::interface::chat::ARM_DELAY`] lang zu sehen ist (P1);
+    /// gesperrt (offene Vorschau, Rechnung) nimmt er nichts an.
+    #[test]
+    fn restore_button_needs_a_real_click() {
+        let st = super::super::style(Theme::Dark);
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        let mut draw = |dt: f64, events: Vec<egui::Event>, blocked: Option<&str>| {
+            time += dt;
+            let raw = egui::RawInput {
+                events,
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                ..Default::default()
+            };
+            let mut clicked = false;
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| clicked = restore_button(ui, &st, 7_u64, blocked));
+            });
+            (out, clicked)
+        };
+        let (out, clicked) = draw(0.0, vec![], None);
+        let (id, pos) = control(&out, Role::Button, tr!("Restore Original"));
+        assert_eq!(hit(&out, pos), Some(id), "Trefferprüfung");
+        assert!(!clicked);
+        let mut got = Vec::new();
+        got.push(draw(0.1, vec![ax_click(id)], None).1);
+        got.push(draw(0.5, vec![ax_click(id)], Some("busy")).1);
+        got.push(draw(0.5, vec![ax_click(id)], None).1);
+        assert_eq!(got, [false, false, false], "zu früh, gesperrt, eben erst freigegeben");
+        assert!(draw(0.5, vec![ax_click(id)], None).1);
+    }
+
+    /// L3: „×“ einer Loch-Zeile heißt für Bedienungshilfen „Loch n entfernen“, nimmt einen Klick
+    /// erst nach [`crate::interface::chat::ARM_DELAY`] an und gesperrt gar nicht.
+    #[test]
+    fn remove_button_by_accessibility() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        let mut draw = |dt: f64, events: Vec<egui::Event>, blocked: Option<&str>| {
+            time += dt;
+            let raw = egui::RawInput { events, time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))), ..Default::default() };
+            let mut clicked = false;
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| clicked = remove_button(ui, ("t", 1_u32), 1, blocked));
+            });
+            (out, clicked)
+        };
+        let (out, _) = draw(0.0, vec![], None);
+        let label = tr!("Remove hole {n}").replace("{n}", "2");
+        let (id, pos) = control(&out, Role::Button, &label);
+        assert_eq!(hit(&out, pos), Some(id));
+        let got = [draw(0.1, vec![ax_click(id)], None).1, draw(0.5, vec![ax_click(id)], Some("busy")).1, draw(0.5, vec![ax_click(id)], None).1];
+        assert_eq!(got, [false, false, false]);
+        assert!(draw(0.5, vec![ax_click(id)], None).1);
     }
 
     /// U4: Die Zeile „> Löcher n“ der Objekte-Karte ist ein Aufklapper „Löcher“, den eine

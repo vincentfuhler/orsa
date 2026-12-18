@@ -113,7 +113,8 @@ pub enum StateChange {
     Assistant(AssistantChange),
     /// Löcher gebohrt bzw. entfernt (`assistant`: über den Live-Kanal); danach neu erzeugte
     /// Stützen gehen im selben Schritt auf
-    Holes { kind: HoleChange, assistant: bool },
+    /// `one`: genau ein Loch betroffen („Loch gebohrt“ statt „Löcher gebohrt“, L3)
+    Holes { kind: HoleChange, assistant: bool, one: bool },
 }
 
 /// ORSA: Art einer Loch-Änderung (Verlauf).
@@ -406,11 +407,27 @@ impl History {
     }
 }
 
+/// ORSA: Modell, das ⌘Z auf `action` wiederherstellt (gelöschtes Modell) – es wird danach
+/// ausgewählt.
+pub fn restored_by_undo(action: Option<&Action>) -> Option<ModelId> {
+    match action {
+        Some(Action::ModelRemoved { model, .. }) => Some(model.id),
+        _ => None,
+    }
+}
+
 impl<'a> HistoryRef<'a> {
     pub fn undo(&mut self) {
         let stand = matches!(self.history.back(), Some(Action::ModelState { .. }));
+        // ORSA: ein wiederhergestelltes Modell ist danach ausgewählt (wie vor dem Löschen)
+        let restored = restored_by_undo(self.history.back());
         let app = &mut *self.app;
         app.history.undo_in(&mut app.project);
+        if let Some(id) = restored
+            && app.project.models.iter().any(|m| m.id == id)
+        {
+            app.state.selected.select_model(id);
+        }
         // ORSA: Stützen-IDs der Auswahl gehören evtl. nicht mehr zum Stand, die Halt-Karte des
         // Assistenten ebenso nicht (sonst stünde nach ⌘Z noch die alte Anzahl da)
         if stand {
@@ -487,7 +504,12 @@ impl Action {
                     AssistantChange::SupportsRemoved => tr!("Removed Supports (Assistant)"),
                     AssistantChange::Other => tr!("Changed by Assistant"),
                 },
-                StateChange::Holes { kind, assistant } => match (kind, assistant) {
+                StateChange::Holes { kind, assistant: false, one: true } => match kind {
+                    HoleChange::Drilled => tr!("Drilled Hole"),
+                    HoleChange::Removed => tr!("Removed Hole"),
+                    HoleChange::Changed => tr!("Changed Hole"),
+                },
+                StateChange::Holes { kind, assistant, .. } => match (kind, assistant) {
                     (HoleChange::Drilled, false) => tr!("Drilled Holes"),
                     (HoleChange::Removed, false) => tr!("Removed Holes"),
                     (HoleChange::Changed, false) => tr!("Changed Holes"),

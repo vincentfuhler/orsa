@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Instant};
 
 use common::color::SRgb;
 use egui::Vec2;
-use egui_phosphor::regular::{CURSOR_CLICK, LINE_SEGMENT, TRIANGLE};
+use egui_phosphor::regular::{CROSSHAIR, CURSOR_CLICK, LINE_SEGMENT, TRIANGLE};
 use egui_tracing::EventCollector;
 use nalgebra::{Matrix4, Vector2, Vector3};
 use slicer::geometry::mesh::Mesh;
@@ -143,6 +143,12 @@ pub struct UiState {
     pub show_hole_walls: bool,
     /// ORSA: Welche Vorschau-Löcher von der Kamera aus zu sehen sind (verdeckte gestrichelt)
     pub hole_visibility: crate::interface::holes::HoleVisibility,
+    /// ORSA: Ø-Feld der Gruppe „Löcher“ im Menüband (Standard 3 mm)
+    pub hole_diameter: crate::interface::holes::HoleDiameter,
+    /// ORSA: ausgewähltes Loch (gebohrt oder Vorschau, L3)
+    pub hole_selection: Option<crate::core::project::holes::manual::HoleSel>,
+    /// ORSA: „Loch setzen“ und Ziehen von Löchern (Cursor, Zug, Bestätigung auf Sichtflächen, L3)
+    pub hole_tool: crate::interface::holes::HoleToolState,
     /// ORSA: Zeilen für den Chat-Verlauf aus Hintergrund-Aufgaben (z. B. „Löcher gebohrt: 2“),
     /// je mit dem Verlaufsschritt, zu dem sie gehören ([`crate::core::history::History::last_step`])
     pub chat_notes: Vec<(String, Option<u64>)>,
@@ -195,6 +201,8 @@ pub enum Tool {
     Select,
     Support,
     Orient,
+    /// ORSA: „Loch setzen“ (Bedienkonzept L3)
+    Hole,
 }
 
 /// mslicer-ai: wird jeden Frame aus der Konfiguration gespiegelt (Menüband › Drucken), damit der
@@ -274,13 +282,14 @@ impl PreviewMode {
 }
 
 impl Tool {
-    pub const ALL: [Self; 3] = [Self::Select, Self::Support, Self::Orient];
+    pub const ALL: [Self; 4] = [Self::Select, Self::Support, Self::Orient, Self::Hole];
 
     pub fn keybind(&self) -> Keybind {
         match self {
             Tool::Select => Keybind::Pointer,
             Tool::Support => Keybind::Support,
             Tool::Orient => Keybind::Orient,
+            Tool::Hole => Keybind::HoleTool,
         }
     }
 
@@ -289,6 +298,7 @@ impl Tool {
             Tool::Select => CURSOR_CLICK,
             Tool::Support => LINE_SEGMENT,
             Tool::Orient => TRIANGLE,
+            Tool::Hole => CROSSHAIR,
         }
     }
 
@@ -297,6 +307,7 @@ impl Tool {
             Tool::Select => tr!("Select (Default)"),
             Tool::Support => tr!("Support Placement"),
             Tool::Orient => tr!("Orient to Face"),
+            Tool::Hole => tr!("Place Hole"),
         }
     }
 }
