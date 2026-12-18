@@ -76,6 +76,10 @@ for now you build from source:
 
 Without Claude Code, ORSA still works as a regular slicer with all the buttons.
 
+New to ORSA? The step-by-step guide [Getting started with ORSA](docs/getting-started.md)
+walks you through printer, model, orientation, supports, holes and slicing
+([Deutsch: Erste Schritte mit ORSA](docs/getting-started.de.md)).
+
 ## Status – please read before printing
 
 ORSA is **early work in progress**. Point supports only (no tree supports or cross-bracing yet),
