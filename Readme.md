@@ -69,8 +69,8 @@ supported by mslicer should work but are untested.
 ### Download (macOS, Apple Silicon)
 
 1. Download the DMG from the [latest release](https://github.com/vincentfuhler/orsa/releases/latest)
-   and drag the whole `ORSA` folder into *Applications* – it holds the app and the assistant's
-   instructions, so keep them together.
+   and drag `ORSA.app` onto *Applications*. The assistant's instructions and the MCP server are
+   inside the app.
 2. For the assistant, install the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code/setup)
    with the native installer and sign in:
 
@@ -78,8 +78,6 @@ supported by mslicer should work but are untested.
    curl -fsSL https://claude.ai/install.sh | bash
    claude   # then /login
    ```
-
-   The MCP server that lets Claude drive ORSA is already inside the app.
 
 The app is signed and notarized. Intel Macs, Windows and Linux: build from source for now.
 
