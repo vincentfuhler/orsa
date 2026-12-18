@@ -336,6 +336,10 @@ fn card_with_footer<T>(
             // Eine Area begrenzt ihren Inhalt sonst auf die Größe des vorigen Frames – die Karte
             // könnte dann nie wachsen (z. B. beim Reiterwechsel).
             ui.set_max_size(vec2(width + 2.0, scroll_h + footer_h + 48.0));
+            // ORSA (M): nie breiter zeichnen als die Karte – ein zu breiter Inhalt (z. B. eine
+            // lange Zeile der Loch-Vorschau) schob sie sonst über den Chat
+            let clip = Rect::from_min_size(pos - vec2(1.0, 1.0), vec2(width + 4.0, f32::INFINITY));
+            ui.set_clip_rect(ui.clip_rect().intersect(clip));
             Frame::new()
                 .fill(st.fill)
                 .stroke(Stroke::new(1.0_f32, st.line))
@@ -653,25 +657,28 @@ fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &St
         let focus = focus_model(app);
         let mut delete = None;
 
-        // Sammlungen mit ihren Modellen, danach die übrigen
-        for c in 0..app.project.collections.len() {
-            if c >= app.project.collections.len() {
-                break;
-            }
-            let coll = &app.project.collections[c];
-            let (cid, collapsed) = (coll.id, coll.collapsed);
-            let members: Vec<usize> = (0..app.project.models.len()).filter(|&i| app.project.models[i].collection == Some(cid)).collect();
-            let ids: Vec<ModelId> = members.iter().map(|&i| app.project.models[i].id).collect();
-            collection_row(app, ui, &st, c, &ids);
-            if !collapsed {
-                for i in members {
-                    model_entry(app, ui, &st, i, 26.0, focus, tab, &mut delete);
+        // ORSA: in der Reihenfolge der Modelle – eine Sammlung steht dort, wo ihr erstes Modell
+        // steht (neue Modelle und Gruppen also immer unten); leere Sammlungen am Ende
+        for entry in object_order(&app.project.models.iter().map(|m| m.collection).collect::<Vec<_>>(), &app.project.collections.iter().map(|c| c.id).collect::<Vec<_>>()) {
+            match entry {
+                ObjectEntry::Model(i) => {
+                    if app.project.models.get(i).is_some() {
+                        model_entry(app, ui, &st, i, 12.0, focus, tab, &mut delete);
+                    }
                 }
-            }
-        }
-        for i in 0..app.project.models.len() {
-            if app.project.models.get(i).is_some_and(|m| m.collection.is_none()) {
-                model_entry(app, ui, &st, i, 12.0, focus, tab, &mut delete);
+                ObjectEntry::Collection(c, members) => {
+                    if c >= app.project.collections.len() || members.iter().any(|&i| i >= app.project.models.len()) {
+                        continue;
+                    }
+                    let ids: Vec<ModelId> = members.iter().map(|&i| app.project.models[i].id).collect();
+                    let collapsed = app.project.collections[c].collapsed;
+                    collection_row(app, ui, &st, c, &ids);
+                    if !collapsed {
+                        for i in members {
+                            model_entry(app, ui, &st, i, 26.0, focus, tab, &mut delete);
+                        }
+                    }
+                }
             }
         }
         ui.add_space(6.0);
@@ -695,6 +702,35 @@ fn objects(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &St
 
 /// Kopfzeile einer Sammlung: Pfeil klappt auf/zu, Klick auf den Namen wählt alle Teile
 /// (⇧: zur Auswahl dazu).
+/// ORSA: Eintrag der Objekte-Karte.
+#[derive(Debug, PartialEq)]
+enum ObjectEntry {
+    Model(usize),
+    /// Sammlung (Index) mit den Indizes ihrer Modelle
+    Collection(usize, Vec<usize>),
+}
+
+/// ORSA: Reihenfolge der Objekte-Karte aus der Sammlung jedes Modells (`models`) und den
+/// Sammlungen: Modelle in Projektreihenfolge, eine Sammlung beim ersten ihrer Modelle (mit allen
+/// Mitgliedern), leere Sammlungen am Ende. Modelle mit unbekannter Sammlung stehen für sich.
+fn object_order(models: &[Option<crate::core::project::CollectionId>], collections: &[crate::core::project::CollectionId]) -> Vec<ObjectEntry> {
+    let mut out = Vec::new();
+    let mut shown = vec![false; collections.len()];
+    for (i, coll) in models.iter().enumerate() {
+        match coll.and_then(|id| collections.iter().position(|c| *c == id)) {
+            Some(c) if shown[c] => {}
+            Some(c) => {
+                shown[c] = true;
+                let members = (0..models.len()).filter(|&j| models[j] == Some(collections[c])).collect();
+                out.push(ObjectEntry::Collection(c, members));
+            }
+            None => out.push(ObjectEntry::Model(i)),
+        }
+    }
+    (0..collections.len()).filter(|&c| !shown[c]).for_each(|c| out.push(ObjectEntry::Collection(c, Vec::new())));
+    out
+}
+
 fn collection_row(app: &mut App, ui: &mut Ui, st: &Style, c: usize, members: &[ModelId]) {
     let count = members.len();
     let all_selected = count > 0 && members.iter().all(|id| app.state.selected.contains_model(*id));
@@ -1856,6 +1892,18 @@ fn view_result(app: &mut App, ui: &mut Ui, st: &Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ORSA (O): Gruppen stehen beim ersten ihrer Modelle – neu geöffnete also unten.
+    #[test]
+    fn object_order_appends_groups_where_they_were_added() {
+        use crate::core::project::CollectionId;
+        let (a, b) = (CollectionId::new(), CollectionId::new());
+        let order = object_order(&[None, Some(a), Some(a), None, Some(a)], &[b, a]);
+        assert_eq!(
+            order,
+            vec![ObjectEntry::Model(0), ObjectEntry::Collection(1, vec![1, 2, 4]), ObjectEntry::Model(3), ObjectEntry::Collection(0, vec![])]
+        );
+    }
     use crate::interface::theme::contrast;
 
     #[test]

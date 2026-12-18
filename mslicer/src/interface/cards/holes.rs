@@ -93,36 +93,23 @@ pub(super) fn preview_footer(app: &mut App, ui: &mut Ui, st: &Style) {
                     // einzeilig: mit Etikett „Sichtfläche“ statt der Seite
                     let text = if flagged { holes::hole_line_no_side(model, hole, k) } else { holes::hole_line(model, hole, k) };
                     let picked = sel.is_some_and(|s| s.id == hole.id);
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let w = inner - SHOW_WIDTH - REMOVE_WIDTH - 12.0;
-                        ui.allocate_ui(vec2(w, 0.0), |ui| {
-                            ui.set_width(w);
-                            ui.horizontal(|ui| {
-                                let check = Checkbox::new(&mut on, RichText::new(text).size(12.0).color(st.value));
-                                let resp = ui.add_enabled(!drilling, check);
-                                if flagged {
-                                    visible_tag(ui, st);
-                                }
-                                if picked {
-                                    ui.painter().vline(resp.rect.left() - 4.0, resp.rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
-                                }
-                                if resp.changed() {
-                                    c.toggle = Some(k);
-                                }
-                            });
-                        });
-                        let label = RichText::new(crate::i18n::tr_ctx("risk zone", "Show")).size(11.0).color(st.value);
-                        if (ui.add_sized(vec2(SHOW_WIDTH, 18.0), Button::new(label).corner_radius(CornerRadius::same(2))))
-                            .on_hover_text(tr!("Move the view to this hole"))
-                            .clicked()
-                        {
-                            c.show = Some(k);
-                        }
-                        if remove_button(ui, ("preview", model.id.raw(), hole.id), k, drilling.then_some(tr!("Wait until the hole calculation has finished"))) {
-                            c.remove = Some(hole.id);
-                        }
+                    let blocked = drilling.then_some(tr!("Wait until the hole calculation has finished"));
+                    let (resp, show, remove) = hole_row(ui, st, inner, ("preview", model.id.raw(), hole.id), k, flagged, blocked, |ui| {
+                        let check = Checkbox::new(&mut on, RichText::new(text.clone()).size(12.0).color(st.value));
+                        ui.add_enabled(!drilling, check).on_hover_text(&text)
                     });
+                    if picked {
+                        ui.painter().vline(resp.rect.left() - 4.0, resp.rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
+                    }
+                    if resp.changed() {
+                        c.toggle = Some(k);
+                    }
+                    if show {
+                        c.show = Some(k);
+                    }
+                    if remove {
+                        c.remove = Some(hole.id);
+                    }
                 }
                 // Vorher/Nachher (auf einer gebohrten Kopie gerechnet)
                 ui.add_space(2.0);
@@ -364,40 +351,24 @@ fn hole_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize, width: f32) {
         let full = holes::hole_line(model, h, k);
         let this = HoleSel { model: model.id, id: h.id, preview: false };
         let picked = sel == Some(this);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let w = width - SHOW_WIDTH - REMOVE_WIDTH - 12.0;
-            ui.allocate_ui(vec2(w, 0.0), |ui| {
-                ui.set_width(w);
-                // Klick auf die Zeile wählt das Loch (Ø-Feld, ⌘⌫ wirken darauf)
-                let color = if picked { st.value } else { st.label };
-                let row = ui.horizontal(|ui| {
-                    let resp = ui.add(Label::new(RichText::new(format!("   {text}")).size(11.5).color(color)).truncate().sense(Sense::click()));
-                    if flagged {
-                        visible_tag(ui, st);
-                    }
-                    resp
-                });
-                let resp = row.inner;
-                if picked {
-                    ui.painter().vline(resp.rect.left() + 4.0, resp.rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
-                }
-                let tip = format!("{full}\n{}", tr!("Select this hole"));
-                if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-                    pick = Some(this);
-                }
-            });
-            let label = RichText::new(crate::i18n::tr_ctx("risk zone", "Show")).size(11.0).color(st.value);
-            if (ui.add_sized(vec2(SHOW_WIDTH, 18.0), Button::new(label).corner_radius(CornerRadius::same(2))))
-                .on_hover_text(tr!("Move the view to this hole"))
-                .clicked()
-            {
-                show = Some(h.clone());
-            }
-            if remove_button(ui, ("drilled", model.id.raw(), h.id), k, holes::delete_blocked(model, this)) {
-                remove = Some(this);
-            }
+        let color = if picked { st.value } else { st.label };
+        let (resp, shown, removed) = hole_row(ui, st, width, ("drilled", model.id.raw(), h.id), k, flagged, holes::delete_blocked(model, this), |ui| {
+            // Klick auf die Zeile wählt das Loch (Ø-Feld, ⌘⌫ wirken darauf)
+            ui.add(Label::new(RichText::new(format!("   {text}")).size(11.5).color(color)).truncate().sense(Sense::click()))
         });
+        if picked {
+            ui.painter().vline(resp.rect.left() + 4.0, resp.rect.y_range(), Stroke::new(2.0_f32, crate::interface::theme::ACCENT));
+        }
+        let tip = format!("{full}\n{}", tr!("Select this hole"));
+        if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+            pick = Some(this);
+        }
+        if shown {
+            show = Some(h.clone());
+        }
+        if removed {
+            remove = Some(this);
+        }
     }
     if let Some(h) = show {
         holes::show(&mut app.state, &app.project.models[i], &h, false);
@@ -410,6 +381,57 @@ fn hole_rows(app: &mut App, ui: &mut Ui, st: &Style, i: usize, width: f32) {
     }
 }
 
+/// Eine Loch-Zeile der Breite `width`: links der Text (`left`, gekürzt mit „…“), rechts bündig
+/// ggf. das Etikett „Sichtfläche“, „Zeigen“ und „×“ (M2). Deren Breite wird vorab gemessen und
+/// freigehalten, so bleiben sie immer ganz sichtbar; angelegt werden die Widgets aber in
+/// Lesereihenfolge (Text → Zeigen → ×), damit Tab und Bedienungshilfen dieser Reihenfolge folgen
+/// und nicht zuerst auf „×“ landen. Liefert die Antwort von `left`, „Zeigen“ geklickt, „×“
+/// geklickt.
+#[allow(clippy::too_many_arguments)]
+fn hole_row<R>(
+    ui: &mut Ui,
+    st: &Style,
+    width: f32,
+    key: impl std::hash::Hash,
+    index: usize,
+    flagged: bool,
+    remove_blocked: Option<&str>,
+    left: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool, bool) {
+    const GAP: f32 = 6.0;
+    ui.allocate_ui_with_layout(vec2(width, 18.0), Layout::left_to_right(Align::Min), |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.x = GAP;
+        let tag = if flagged { visible_tag_width(ui) + GAP } else { 0.0 };
+        let reserved = tag + SHOW_WIDTH + GAP + REMOVE_WIDTH + GAP;
+        let rest = (width - reserved).max(0.0);
+        let inner = ui.allocate_ui_with_layout(vec2(rest, 18.0), Layout::left_to_right(Align::Min), |ui| {
+            ui.set_width(rest);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            left(ui)
+        });
+        if flagged {
+            visible_tag(ui, st);
+        }
+        let label = RichText::new(crate::i18n::tr_ctx("risk zone", "Show")).size(11.0).color(st.value);
+        let show = (ui.add_sized(vec2(SHOW_WIDTH, 18.0), Button::new(label).corner_radius(CornerRadius::same(2))))
+            .on_hover_text(tr!("Move the view to this hole"))
+            .clicked();
+        let remove = remove_button(ui, key, index, remove_blocked);
+        (inner.inner, show, remove)
+    })
+    .inner
+}
+
+/// Breite des Etiketts „Sichtfläche“ ([`visible_tag`]: Text, Innenabstand, Rahmen).
+fn visible_tag_width(ui: &Ui) -> f32 {
+    let galley = ui.painter().layout_no_wrap(tr!("Visible face").to_owned(), egui::FontId::proportional(10.5), egui::Color32::WHITE);
+    galley.size().x + 2.0 * TAG_MARGIN as f32 + 2.0
+}
+
+/// Innenabstand links/rechts des Etiketts „Sichtfläche“.
+const TAG_MARGIN: i8 = 4;
+
 /// H: kleines gelbes Etikett „Sichtfläche“ an einer Loch-Zeile (Öffnung trifft eine
 /// festgelegte Sichtfläche), mit Erklärung im Tooltip.
 fn visible_tag(ui: &mut Ui, st: &Style) {
@@ -417,7 +439,7 @@ fn visible_tag(ui: &mut Ui, st: &Style) {
     Frame::new()
         .stroke(Stroke::new(1.0_f32, st.warn))
         .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::symmetric(4, 0))
+        .inner_margin(Margin::symmetric(TAG_MARGIN, 0))
         .show(ui, |ui| ui.add(Label::new(text).wrap_mode(egui::TextWrapMode::Extend)))
         .response
         .on_hover_text(tr!("The hole touches a defined visible face"));
@@ -651,6 +673,59 @@ mod tests {
         let got = [draw(0.1, vec![ax_click(id)], None).1, draw(0.5, vec![ax_click(id)], Some("busy")).1, draw(0.5, vec![ax_click(id)], None).1];
         assert_eq!(got, [false, false, false]);
         assert!(draw(0.5, vec![ax_click(id)], None).1);
+    }
+
+    /// M2: In einer schmalen Loch-Zeile mit langem Text und Etikett „Sichtfläche“ bleiben
+    /// „Sichtfläche“, „Zeigen“ und „×“ ganz innerhalb der Zeile; gekürzt wird der Text. Tab
+    /// folgt der Lesereihenfolge (Text → Zeigen → ×), das Etikett ist nicht fokussierbar.
+    #[test]
+    fn hole_row_keeps_buttons_inside_in_reading_order() {
+        let st = super::super::style(Theme::Dark);
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let width = 180.0;
+        let long = "1 · Belüftung · Ø 3 mm · sehr langer Text, der nicht in die Zeile passt";
+        let tab = || egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut on = true;
+        let mut draw = |events: Vec<egui::Event>| {
+            let (mut row_rect, mut text_rect) = (Rect::NOTHING, Rect::NOTHING);
+            let out = frame(&ctx, events, |ui| {
+                let left = ui.cursor().left();
+                let (resp, _, _) = hole_row(ui, &st, width, ("t", 1_u32), 0, true, None, |ui| ui.add(Checkbox::new(&mut on, long)));
+                row_rect = Rect::from_x_y_ranges(left..=left + width, resp.rect.y_range());
+                text_rect = resp.rect;
+            });
+            (out, row_rect, text_rect)
+        };
+        let (out, row_rect, text_rect) = draw(vec![]);
+        let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+        let node = |label: &str| {
+            (nodes.iter())
+                .find(|(_, n)| n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("{label} fehlt"))
+                .clone()
+        };
+        let remove_label = tr!("Remove hole {n}").replace("{n}", "1");
+        let show_label = crate::i18n::tr_ctx("risk zone", "Show");
+        let (remove, show) = (node(&remove_label).1.bounds().unwrap(), node(show_label).1.bounds().unwrap());
+        let tag = node(tr!("Visible face")).1.bounds().unwrap();
+        for (name, b) in [("×", remove), ("Zeigen", show), ("Sichtfläche", tag)] {
+            assert!(b.x0 as f32 >= row_rect.left() - 0.5 && b.x1 as f32 <= row_rect.right() + 0.5, "{name} außerhalb: {b:?} / {row_rect:?}");
+        }
+        assert!(text_rect.right() <= tag.x0 as f32 && tag.x1 <= show.x0 && show.x1 <= remove.x0, "Reihenfolge links → rechts");
+
+        // Tab: Häkchen → Zeigen → × (das Etikett wird übersprungen)
+        let ids: std::collections::HashMap<u64, String> = (nodes.iter())
+            .filter_map(|(id, n)| n.label().map(|l| (id.0, l.to_string())))
+            .collect();
+        let mut order = Vec::new();
+        for _ in 0..3 {
+            draw(vec![tab()]);
+            draw(vec![]);
+            let focused = ctx.memory(|m| m.focused()).expect("Fokus");
+            order.push(ids.get(&focused.value()).cloned().unwrap_or_else(|| format!("{focused:?}")));
+        }
+        assert_eq!(order, [long.to_owned(), show_label.to_owned(), remove_label]);
     }
 
     /// U4: Die Zeile „> Löcher n“ der Objekte-Karte ist ein Aufklapper „Löcher“, den eine

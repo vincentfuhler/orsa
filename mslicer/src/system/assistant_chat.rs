@@ -674,17 +674,33 @@ fn build_command(
 /// Leitfaden für den eingebauten Chat im mslicer-ai-Repo (zusätzlich zu `CLAUDE.md`).
 const CHAT_PROMPT: &str = "prompts/chat.md";
 
-/// Zusätzlicher Systemprompt: `CLAUDE.md` und `prompts/chat.md` des Arbeitsverzeichnisses. Gibt
-/// es beide, landen sie zusammen in einer Datei im Temp-Verzeichnis (die CLI nimmt die Option
-/// nur einmal).
+/// ORSA: Sprachvorgabe für alle Antworten – Sprache der Oberfläche. Deckt auch kurze
+/// Ereignismeldungen der App ab („Vorschlag verworfen“, Antworten auf Rückfragen) und
+/// Werkzeugergebnisse mit englischen Feldnamen, die sonst die Antwortsprache kippen lassen.
+pub(crate) fn language_instruction(language: crate::i18n::Language) -> &'static str {
+    match language {
+        crate::i18n::Language::German => {
+            "## Sprache\n\nAntworte immer auf Deutsch – das ist die Sprache der ORSA-Oberfläche. Das gilt auch \
+             für kurze Meldungen der App (z. B. „Vorschlag verworfen“, „Lage übernommen“, Antworten auf \
+             Rückfragen) und nach Werkzeugergebnissen mit englischen Feldnamen. Werkzeug- und Feldnamen \
+             nicht übersetzen."
+        }
+        crate::i18n::Language::English => {
+            "## Language\n\nAlways reply in English – the language of the ORSA interface. This also applies \
+             to short app event messages (e.g. \"Suggestion discarded\", answers to questions) and after \
+             tool results."
+        }
+    }
+}
+
+/// Zusätzlicher Systemprompt: `CLAUDE.md` und `prompts/chat.md` des Arbeitsverzeichnisses und
+/// die Sprachvorgabe ([`language_instruction`], Sprache der Oberfläche) zusammen in einer Datei
+/// im Temp-Verzeichnis (die CLI nimmt die Option nur einmal).
 fn system_prompt_file(cwd: &Path) -> Option<PathBuf> {
     let parts: Vec<PathBuf> = [cwd.join("CLAUDE.md"), cwd.join(CHAT_PROMPT)]
         .into_iter()
         .filter(|p| p.is_file())
         .collect();
-    if parts.len() < 2 {
-        return parts.into_iter().next();
-    }
     let mut text = String::new();
     for part in &parts {
         match std::fs::read_to_string(part) {
@@ -695,9 +711,18 @@ fn system_prompt_file(cwd: &Path) -> Option<PathBuf> {
             Err(err) => warn!("{}: {err}", part.display()),
         }
     }
+    text.push_str(language_instruction(crate::i18n::language()));
+    text.push('\n');
+    // Name nach Inhalt: gleichzeitige Starts (Tests) überschreiben sich nicht gegenseitig
+    let hash = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        h.finish()
+    };
     let path = std::env::temp_dir()
         .join(format!("orsa-chat-{}", std::process::id()))
-        .join("system-prompt.md");
+        .join(format!("system-prompt-{hash:016x}.md"));
     let written = std::fs::create_dir_all(path.parent().unwrap())
         .and_then(|()| std::fs::write(&path, text));
     match written {
@@ -2126,6 +2151,21 @@ pub fn process(app: &mut App) {
 mod tests {
     use super::*;
 
+    /// ORSA (N): Die Sprachvorgabe folgt der Oberfläche und steht im Systemprompt jedes Starts;
+    /// die Ereignismeldungen, die die App an Claude schickt, sind übersetzt (kein Englisch, das
+    /// die Antwortsprache kippt).
+    #[test]
+    fn replies_follow_ui_language() {
+        use crate::i18n::Language;
+        assert!(language_instruction(Language::German).contains("Antworte immer auf Deutsch"));
+        assert!(language_instruction(Language::English).contains("Always reply in English"));
+        let de: std::collections::HashMap<_, _> = crate::i18n::german_catalog().collect();
+        for event in ["{} applied", "{} discarded", "Placement applied", "Suggestion discarded", "Suggestion", "Context", "Tab", "Model"] {
+            let german = de.get(event).unwrap_or_else(|| panic!("keine Übersetzung für {event:?}"));
+            assert_ne!(german, &event, "{event:?} bliebe englisch");
+        }
+    }
+
     // Zeilen aus einem echten Lauf von Claude Code 2.1.337 (gekürzt, ohne persönliche Daten);
     // dieser Lauf endete mit abgelaufener Anmeldung.
     const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/tmp/x","session_id":"b258292a-0000-0000-0000-000000000000","tools":["Task","Bash","Read"],"mcp_servers":[{"name":"orsa","status":"connected","source":"user"}],"model":"claude-opus-5-5","permissionMode":"default","apiKeySource":"none","claude_code_version":"2.1.337","output_style":"default","capabilities":["interrupt_receipt_v1","interrupt_cancel_queued_v1"],"served_by_anthropic":true,"uuid":"1ae22517-0000-0000-0000-000000000000"}"#;
@@ -2340,10 +2380,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cmd = build_command(Path::new("/x/claude"), &dir, Some("abc"), "{}", None);
-        let args: Vec<_> = cmd
+        let mut args: Vec<_> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
+        // ORSA: Systemprompt (Sprachvorgabe) immer dabei – hier ohne den Pfad vergleichen
+        let p = args.iter().position(|a| a == "--append-system-prompt-file").expect("Sprachvorgabe");
+        args.drain(p..p + 2);
         assert_eq!(
             args,
             [
@@ -2428,9 +2471,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let cli = Path::new("/x/claude");
 
-        // ohne CLAUDE.md, ohne Modell: keine der beiden Optionen
+        let prompt = |a: &[String]| {
+            let i = a.iter().position(|x| x == "--append-system-prompt-file").expect("append-system-prompt-file");
+            std::fs::read_to_string(&a[i + 1]).unwrap()
+        };
+        // ohne CLAUDE.md, ohne Modell: nur die Sprachvorgabe, kein Modell
         let plain = args(&build_command(cli, &dir, None, "{}", None));
-        assert!(!plain.iter().any(|a| a.starts_with("--append-system-prompt")));
+        assert_eq!(plain.iter().filter(|a| a.starts_with("--append-system-prompt")).count(), 1);
+        assert!(prompt(&plain).contains(language_instruction(crate::i18n::language())));
         assert!(!plain.iter().any(|a| a == "--model"));
         // leeres Modell zählt nicht
         let blank = args(&build_command(cli, &dir, None, "{}", Some("  ")));
@@ -2439,12 +2487,8 @@ mod tests {
         // mit CLAUDE.md und Modell
         std::fs::write(dir.join("CLAUDE.md"), "# Regeln").unwrap();
         let full = args(&build_command(cli, &dir, None, "{}", Some("opus")));
-        let md = dir.join("CLAUDE.md").to_string_lossy().into_owned();
-        let i = full
-            .iter()
-            .position(|a| a == "--append-system-prompt-file")
-            .expect("append-system-prompt-file");
-        assert_eq!(full[i + 1], md);
+        let text = prompt(&full);
+        assert!(text.starts_with("# Regeln") && text.contains(language_instruction(crate::i18n::language())), "{text}");
         let i = full.iter().position(|a| a == "--model").expect("--model");
         assert_eq!(full[i + 1], "opus");
 
@@ -2460,8 +2504,8 @@ mod tests {
         // nur der Leitfaden
         std::fs::remove_file(dir.join("CLAUDE.md")).unwrap();
         let only = args(&build_command(cli, &dir, None, "{}", None));
-        let i = only.iter().position(|a| a == "--append-system-prompt-file").unwrap();
-        assert!(only[i + 1].ends_with("chat.md"), "{}", only[i + 1]);
+        let text = prompt(&only);
+        assert!(text.starts_with("# Chat") && !text.contains("# Regeln"), "{text}");
         // Projekt-Settings bleiben aus
         let i = full.iter().position(|a| a == "--setting-sources").unwrap();
         assert_eq!(full[i + 1], "");
