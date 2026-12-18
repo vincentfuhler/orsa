@@ -51,8 +51,7 @@ look clean, so supports and holes stay off them.
 
 On the **Supports** tab, **Generate Supports** places supports with the selected preset (**Fine**,
 **Normal**, **Heavy**). The **Hold** card then lists the risks like a traffic light: red means
-critical, yellow means check, green means no risks found (the label **Keine Risiken erkannt** is not
-translated yet). **Show** turns the view to the
+critical, yellow means check, green means no risks were found. **Show** turns the view to the
 zone, and the **Risks** button colours the zones on the model.
 
 ![Hold card with a critical suction cup and a yellow overhang](getting-started/en/05-risks.jpg)
