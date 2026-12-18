@@ -33,6 +33,10 @@ use crate::{core::App, system::live_query::TipAction};
 /// Umgebungsvariable mit dem Ordner des MCP-Servers (Arbeitsverzeichnis des Chats: CLAUDE.md,
 /// `prompts/chat.md`, `target/release/orsa-mcp`), falls `assistant_cwd` nicht gesetzt ist.
 pub const MCP_DIR_ENV: &str = "ORSA_MCP_DIR";
+/// Konfigurationsordner von ORSA für den MCP-Server (Harzprofile, Auswahl). Ohne ihn nähme der
+/// Server den Systemstandard – eine Instanz mit eigenem `ORSA_CONFIG_HOME` läse sonst die
+/// Konfiguration des Nutzers.
+const CONFIG_DIR_ENV: &str = "ORSA_CONFIG_DIR";
 /// Ordnernamen des MCP-Repos, die neben der App (in ihren übergeordneten Ordnern) gesucht werden.
 const MCP_DIR_NAMES: &[&str] = &["orsa-mcp", "orsa-ai", "mslicer-ai"];
 /// Einziger MCP-Server des Chats (Werkzeuge `mcp__orsa__*`).
@@ -662,6 +666,9 @@ fn build_command(
     for var in REMOVED_ENV {
         cmd.env_remove(var);
     }
+    if let Ok(dir) = crate::system::config_dir_path() {
+        cmd.env(CONFIG_DIR_ENV, dir);
+    }
     cmd.env("PATH", child_path(cli))
         .env("MSLICER_LIVE_CLIENT", crate::system::live::CHAT_CLIENT_PREFIX)
         .current_dir(cwd)
@@ -891,14 +898,14 @@ fn model_from_settings(text: &str) -> Option<String> {
 
 /// MCP-Konfiguration für `--mcp-config` mit genau dem Server `orsa`: Eintrag aus
 /// `~/.claude.json` (Projekt-Scope für `cwd` vor Nutzer-Scope, `orsa` vor dem früheren
-/// `mslicer-ai`), sonst [`mcp_binary`] mit `MSLICER_LIVE=1`. `MSLICER_LIVE_CLIENT` wird immer
-/// gesetzt.
+/// `mslicer-ai`), sonst [`mcp_binary`] mit `MSLICER_LIVE=1`. `MSLICER_LIVE_CLIENT` und
+/// `ORSA_CONFIG_DIR` (Konfigurationsordner von ORSA) werden immer gesetzt.
 fn mcp_config(cwd: &Path) -> String {
     let registered = dirs::home_dir()
         .and_then(|home| std::fs::read_to_string(home.join(".claude.json")).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|cfg| registered_server(&cfg, cwd));
-    mcp_config_from(registered, cwd)
+    mcp_config_from(registered, cwd, crate::system::config_dir_path().ok().as_deref())
 }
 
 fn registered_server(cfg: &Value, cwd: &Path) -> Option<Value> {
@@ -934,10 +941,12 @@ fn upgrade_legacy_command(mut server: Value) -> Value {
 /// sonst `orsa-mcp` neben der App (z. B. im Bundle unter `Contents/MacOS`); gibt es keins,
 /// der Pfad im cwd (die CLI meldet den Fehler dann).
 fn mcp_binary(cwd: &Path) -> PathBuf {
+    mcp_binary_for(cwd, std::env::current_exe().ok().as_deref())
+}
+
+fn mcp_binary_for(cwd: &Path, exe: Option<&Path>) -> PathBuf {
     let in_cwd = cwd.join("target/release").join(MCP_BINARY);
-    let beside_app = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join(MCP_BINARY)));
+    let beside_app = exe.and_then(|exe| Some(exe.parent()?.join(MCP_BINARY)));
     [Some(in_cwd.clone()), beside_app]
         .into_iter()
         .flatten()
@@ -945,18 +954,61 @@ fn mcp_binary(cwd: &Path) -> PathBuf {
         .unwrap_or(in_cwd)
 }
 
-/// Arbeitsverzeichnis des Chats, wenn `assistant_cwd` nicht gesetzt ist: `$ORSA_MCP_DIR`, sonst
-/// das MCP-Repo neben der App (ein übergeordneter Ordner der App enthält `orsa-mcp/`, `orsa-ai/`
-/// oder `mslicer-ai/` mit CLAUDE.md bzw. `prompts/chat.md`), sonst der Konfigurationsordner.
+/// Ordner der Assistenten-Dateien im macOS-Bundle (`ORSA.app/Contents/Resources/orsa-mcp`, neben
+/// `Contents/MacOS/orsa` und `Contents/MacOS/orsa-mcp`) und Name ihrer Kopie im
+/// Konfigurationsordner.
+const BUNDLED_MCP_DIR: &str = "orsa-mcp";
+
+/// Arbeitsverzeichnis des Chats, wenn `assistant_cwd` nicht gesetzt ist (in dieser Reihenfolge):
+/// 1. `$ORSA_MCP_DIR`,
+/// 2. das MCP-Repo neben der App (ein übergeordneter Ordner der App enthält `orsa-mcp/`,
+///    `orsa-ai/` oder `mslicer-ai/` mit CLAUDE.md bzw. `prompts/chat.md`; Entwickler-Checkout),
+/// 3. die Assistenten-Dateien im App-Bundle (`Contents/Resources/orsa-mcp`) – nie direkt: das
+///    signierte Bundle darf sich nicht ändern, Claude Code kann aber im Arbeitsverzeichnis
+///    schreiben. Sie werden nach `<Konfigurationsordner>/orsa-mcp` kopiert (nur geänderte
+///    Dateien; die Kopie gehört der App) und die Kopie ist das Arbeitsverzeichnis,
+/// 4. der Konfigurationsordner (auch wenn das Kopieren scheitert), sonst das Temp-Verzeichnis.
 pub fn default_cwd() -> PathBuf {
     static CWD: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     CWD.get_or_init(|| {
         let env = std::env::var_os(MCP_DIR_ENV).filter(|d| !d.is_empty()).map(PathBuf::from);
-        env.or_else(|| mcp_dir_near(&std::env::current_exe().ok()?))
-            .or_else(|| Some(crate::system::config_dir().ok()?.0))
-            .unwrap_or_else(std::env::temp_dir)
+        let exe = std::env::current_exe().ok();
+        let config = crate::system::config_dir().ok().map(|(dir, _)| dir);
+        resolve_cwd(env, exe.as_deref(), config).unwrap_or_else(std::env::temp_dir)
     })
     .clone()
+}
+
+/// [`default_cwd`] ohne Umgebung: `env` = `$ORSA_MCP_DIR`, `config` = Konfigurationsordner.
+fn resolve_cwd(env: Option<PathBuf>, exe: Option<&Path>, config: Option<PathBuf>) -> Option<PathBuf> {
+    if env.is_some() {
+        return env;
+    }
+    if let Some(dir) = exe.and_then(mcp_dir_near) {
+        return Some(dir);
+    }
+    let config = config?;
+    let Some(bundled) = exe.and_then(bundled_mcp_dir) else {
+        return Some(config);
+    };
+    let copy = config.join(BUNDLED_MCP_DIR);
+    match sync_dir(&bundled, &copy) {
+        Ok(written) => {
+            if written > 0 {
+                info!("Assistant files: {written} updated in `{}` from the app bundle", copy.display());
+            }
+            Some(copy)
+        }
+        Err(err) => {
+            warn!(
+                "Copying assistant files from `{}` to `{}` failed: {err:#}; using `{}`",
+                bundled.display(),
+                copy.display(),
+                config.display()
+            );
+            Some(config)
+        }
+    }
 }
 
 fn mcp_dir_near(exe: &Path) -> Option<PathBuf> {
@@ -967,7 +1019,40 @@ fn mcp_dir_near(exe: &Path) -> Option<PathBuf> {
     })
 }
 
-fn mcp_config_from(registered: Option<Value>, cwd: &Path) -> String {
+/// `<exe>/../../Resources/orsa-mcp`, wenn dort CLAUDE.md bzw. `prompts/chat.md` liegt.
+fn bundled_mcp_dir(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?.parent()?.join("Resources").join(BUNDLED_MCP_DIR);
+    (dir.join("CLAUDE.md").is_file() || dir.join(CHAT_PROMPT).is_file()).then_some(dir)
+}
+
+/// Kopiert die Dateien unter `from` rekursiv nach `to`; eine Datei wird nur geschrieben, wenn sie
+/// fehlt oder ihr Inhalt abweicht (Änderungen in der Kopie werden dabei überschrieben). Andere
+/// Dateien in `to` bleiben. Liefert die Zahl der geschriebenen Dateien.
+fn sync_dir(from: &Path, to: &Path) -> anyhow::Result<usize> {
+    use anyhow::Context;
+    std::fs::create_dir_all(to).with_context(|| format!("Creating {}", to.display()))?;
+    let mut written = 0;
+    let entries = std::fs::read_dir(from).with_context(|| format!("Reading {}", from.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type()?.is_dir() {
+            written += sync_dir(&src, &dst)?;
+            continue;
+        }
+        let bytes = std::fs::read(&src).with_context(|| format!("Reading {}", src.display()))?;
+        if std::fs::read(&dst).is_ok_and(|old| old == bytes) {
+            continue;
+        }
+        std::fs::write(&dst, &bytes).with_context(|| format!("Writing {}", dst.display()))?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// Wie [`mcp_config`]; `config_dir` (Konfigurationsordner von ORSA) geht als `ORSA_CONFIG_DIR`
+/// in die Umgebung des Servers und ersetzt einen dort eingetragenen Wert.
+fn mcp_config_from(registered: Option<Value>, cwd: &Path, config_dir: Option<&Path>) -> String {
     let mut server = registered.unwrap_or_else(|| {
         json!({
             "type": "stdio",
@@ -983,6 +1068,9 @@ fn mcp_config_from(registered: Option<Value>, cwd: &Path) -> String {
                 "MSLICER_LIVE_CLIENT".into(),
                 json!(crate::system::live::CHAT_CLIENT_PREFIX),
             );
+            if let Some(dir) = config_dir {
+                env.insert(CONFIG_DIR_ENV.into(), json!(dir));
+            }
         }
     }
     json!({"mcpServers": {MCP_SERVER: server}}).to_string()
@@ -2531,7 +2619,7 @@ mod tests {
             "projects": {"/w/orsa-mcp": {"mcpServers": {}}},
         });
         let parsed: Value =
-            serde_json::from_str(&mcp_config_from(registered_server(&cfg, cwd), cwd)).unwrap();
+            serde_json::from_str(&mcp_config_from(registered_server(&cfg, cwd), cwd, None)).unwrap();
         let servers = parsed["mcpServers"].as_object().unwrap();
         assert_eq!(servers.len(), 1);
         let server = &servers["orsa"];
@@ -2557,17 +2645,106 @@ mod tests {
         let parsed: Value = serde_json::from_str(&mcp_config_from(
             registered_server(&json!({"mcpServers": {"mslicer-ai": {"command": "/u/old"}}}), cwd),
             cwd,
+            None,
         ))
         .unwrap();
         assert!(parsed["mcpServers"].get("mslicer-ai").is_none());
         assert_eq!(parsed["mcpServers"]["orsa"]["command"], "/u/old");
 
         // Nicht registriert: Binary im cwd
-        let parsed: Value = serde_json::from_str(&mcp_config_from(None, cwd)).unwrap();
+        let parsed: Value = serde_json::from_str(&mcp_config_from(None, cwd, None)).unwrap();
         let server = &parsed["mcpServers"]["orsa"];
         assert_eq!(server["command"], "/w/orsa-mcp/target/release/orsa-mcp");
         assert_eq!(server["env"]["MSLICER_LIVE"], "1");
         assert_eq!(server["env"]["MSLICER_LIVE_CLIENT"], "orsa-chat");
+    }
+
+    /// ORSA_CONFIG_HOME allein genügt für Testinstanzen: Chat (CLI-Prozess, den der MCP-Server
+    /// beerbt) und MCP-Konfiguration bekommen den tatsächlichen Konfigurationsordner als
+    /// `ORSA_CONFIG_DIR`, auch gegen einen Wert im registrierten Eintrag.
+    #[test]
+    fn config_dir_passed_to_mcp_server() {
+        let cwd = Path::new("/w/orsa-mcp");
+        let dir = Path::new("/c/ORSA");
+        let parsed: Value = serde_json::from_str(&mcp_config_from(None, cwd, Some(dir))).unwrap();
+        assert_eq!(parsed["mcpServers"]["orsa"]["env"]["ORSA_CONFIG_DIR"], "/c/ORSA");
+        assert_eq!(parsed["mcpServers"]["orsa"]["env"]["MSLICER_LIVE"], "1");
+        let registered = json!({"command": "/u/mcp", "env": {"ORSA_CONFIG_DIR": "/home/x/ORSA", "A": "1"}});
+        let parsed: Value = serde_json::from_str(&mcp_config_from(Some(registered), cwd, Some(dir))).unwrap();
+        let env = &parsed["mcpServers"]["orsa"]["env"];
+        assert_eq!(env["ORSA_CONFIG_DIR"], "/c/ORSA");
+        assert_eq!(env["A"], "1");
+        // ohne Konfigurationsordner kein Eintrag
+        let parsed: Value = serde_json::from_str(&mcp_config_from(None, cwd, None)).unwrap();
+        assert!(parsed["mcpServers"]["orsa"]["env"].get("ORSA_CONFIG_DIR").is_none());
+
+        let cmd = build_command(Path::new("/x/claude"), &std::env::temp_dir(), None, "{}", None);
+        let set = cmd.get_envs().find(|(k, _)| *k == "ORSA_CONFIG_DIR").and_then(|(_, v)| v);
+        assert_eq!(set.map(PathBuf::from), Some(crate::system::config_dir_path().unwrap()));
+    }
+
+    /// Release-Layout: Assistenten-Dateien in `X.app/Contents/Resources/orsa-mcp`. Sie werden in
+    /// den Konfigurationsordner kopiert (das Bundle ist nie das Arbeitsverzeichnis), nur bei
+    /// geändertem Inhalt neu geschrieben; das MCP-Binary bleibt `Contents/MacOS/orsa-mcp`.
+    #[test]
+    fn bundled_assistant_files_copied_to_config() {
+        let root = std::env::temp_dir().join(format!("orsa-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let contents = root.join("X.app/Contents");
+        let exe = contents.join("MacOS/orsa");
+        let bundled = contents.join("Resources/orsa-mcp");
+        let config = root.join("config/ORSA");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        std::fs::write(contents.join("MacOS/orsa-mcp"), "").unwrap();
+        std::fs::create_dir_all(contents.join("Resources")).unwrap();
+        std::fs::write(contents.join("Resources/License.txt"), "GPL").unwrap();
+
+        // ohne Assistenten-Dateien: Konfigurationsordner
+        assert_eq!(bundled_mcp_dir(&exe), None);
+        assert_eq!(resolve_cwd(None, Some(&exe), Some(config.clone())), Some(config.clone()));
+
+        std::fs::create_dir_all(bundled.join("prompts")).unwrap();
+        std::fs::write(bundled.join("CLAUDE.md"), "# Regeln").unwrap();
+        std::fs::write(bundled.join("prompts/chat.md"), "# Chat").unwrap();
+        std::fs::write(bundled.join("LICENSE"), "GPL").unwrap();
+        assert_eq!(bundled_mcp_dir(&exe), Some(bundled.clone()));
+        assert_eq!(mcp_dir_near(&exe), None);
+
+        // erster Start: Kopie im Konfigurationsordner ist das Arbeitsverzeichnis
+        let copy = config.join("orsa-mcp");
+        assert_eq!(resolve_cwd(None, Some(&exe), Some(config.clone())), Some(copy.clone()));
+        assert_eq!(std::fs::read_to_string(copy.join("CLAUDE.md")).unwrap(), "# Regeln");
+        assert_eq!(std::fs::read_to_string(copy.join("prompts/chat.md")).unwrap(), "# Chat");
+        assert!(copy.join("LICENSE").is_file());
+        assert!(!copy.join("orsa-mcp").exists() && !copy.join("target").exists());
+        // MCP-Binary trotz kopiertem cwd aus dem Bundle
+        assert_eq!(mcp_binary_for(&copy, Some(&exe)), contents.join("MacOS/orsa-mcp"));
+
+        // unverändert: nichts geschrieben; geändert: nur die geänderte Datei
+        assert_eq!(sync_dir(&bundled, &copy).unwrap(), 0);
+        std::fs::write(bundled.join("prompts/chat.md"), "# Chat v2").unwrap();
+        assert_eq!(sync_dir(&bundled, &copy).unwrap(), 1);
+        assert_eq!(std::fs::read_to_string(copy.join("prompts/chat.md")).unwrap(), "# Chat v2");
+        // in der Kopie geändert: die App überschreibt sie wieder
+        std::fs::write(copy.join("CLAUDE.md"), "bearbeitet").unwrap();
+        assert_eq!(resolve_cwd(None, Some(&exe), Some(config.clone())), Some(copy.clone()));
+        assert_eq!(std::fs::read_to_string(copy.join("CLAUDE.md")).unwrap(), "# Regeln");
+
+        // Vorrang: ORSA_MCP_DIR, dann ein Entwickler-Ordner neben der App
+        let env = root.join("env-mcp");
+        assert_eq!(resolve_cwd(Some(env.clone()), Some(&exe), Some(config.clone())), Some(env));
+        std::fs::create_dir_all(root.join("orsa-mcp")).unwrap();
+        std::fs::write(root.join("orsa-mcp/CLAUDE.md"), "dev").unwrap();
+        assert_eq!(resolve_cwd(None, Some(&exe), Some(config.clone())), Some(root.join("orsa-mcp")));
+        std::fs::remove_dir_all(root.join("orsa-mcp")).unwrap();
+
+        // Kopieren scheitert (an der Stelle der Kopie liegt eine Datei): Konfigurationsordner
+        let blocked = root.join("blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::write(blocked.join("orsa-mcp"), "").unwrap();
+        assert_eq!(resolve_cwd(None, Some(&exe), Some(blocked.clone())), Some(blocked));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
