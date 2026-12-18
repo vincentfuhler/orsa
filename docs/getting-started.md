@@ -11,7 +11,8 @@ Download ORSA from the [Releases page](https://github.com/vincentfuhler/orsa/rel
 from source as described in the [README](../Readme.md#try-it). On first start the welcome dialog
 appears (**Step 1 of 2**); **Next** takes you to the printer. The chat uses your Claude subscription
 through the Claude Code CLI: install it, run `claude` in a terminal and log in with `/login`. No API
-key is needed – ORSA refuses to run the chat on API billing. When it works, the chat header says
+key is needed: if the CLI is logged in with API billing, ORSA does not start the chat, so no API
+costs arise. When it works, the chat header says
 **connected**.
 
 ![Welcome dialog, step 1 of 2](getting-started/en/01-start.jpg)
@@ -20,7 +21,8 @@ key is needed – ORSA refuses to run the chat on API billing. When it works, th
 
 In **Step 2 of 2** ("Which printer do you have?") search for your model, select it and click
 **Apply**; printers marked **Tested in ORSA** have been tested. The printer sets the build plate and
-the file format. You can change it any time with the printer chip in the title bar. If ORSA does not
+the file format. You can change it any time with the printer chip in the title bar. **Later** continues without a
+choice; the chip then stays yellow, and ORSA asks again before the first slice. If ORSA does not
 know your printer's file format, it asks "Which file format does your printer accept?" – pick it
 and click **Apply Format**.
 
@@ -49,7 +51,8 @@ look clean, so supports and holes stay off them.
 
 On the **Supports** tab, **Generate Supports** places supports with the selected preset (**Fine**,
 **Normal**, **Heavy**). The **Hold** card then lists the risks like a traffic light: red means
-critical, yellow means check, nothing listed means nothing found. **Show** turns the view to the
+critical, yellow means check, green means no risks found (the label **Keine Risiken erkannt** is not
+translated yet). **Show** turns the view to the
 zone, and the **Risks** button colours the zones on the model.
 
 ![Hold card with a critical suction cup and a yellow overhang](getting-started/en/05-risks.jpg)
@@ -59,16 +62,19 @@ zone, and the **Risks** button colours the zones on the model.
 Hollow parts can trap resin or act as suction cups. **Suggest hole** next to a risk – or
 **Suggest Holes** on the **Orient** tab – shows drain or vent holes as a preview with the risk
 before and after; **Drill** cuts them into the model (undo with ⌘Z). With **Place Hole** you click
-the model to place a hole yourself and drag it to move it; **Esc** ends.
+the model to place a hole yourself; drag a placed hole to move it. Where no hole fits, the pointer
+turns red. **Esc** ends the tool.
 
 ![Suggested vent hole as a preview with Drill and Discard](getting-started/en/06-holes.jpg)
 
 ## 7. Slice and print
 
 Choose your resin on the **Slice** tab and click **Slice** (⌘R). The **Slice Result** card shows
-print time, resin usage and whether every hole stays open in the layers. On the **Print** tab,
-**Save as .goo** (or **Other Formats**) writes the file for a USB stick; for printers with a Chitu
-mainboard, **Enable Remote Print** lets you upload the file and use **Start Print**.
+print time, resin usage and whether every hole stays open in the layers; **Continue to "Print"**
+takes you to the **Print** tab. There, **Save as …** writes the file for a USB stick (the button
+shows your printer's file format, e.g. .goo; others under **Other Formats**). For printers with a
+Chitu mainboard: **Enable Remote Print**, then **Upload** – this only transfers the file. Printing
+starts only with **Start Print**.
 
 ![Slice result with print time, resin usage and open holes](getting-started/en/07-slice.jpg)
 

@@ -11,8 +11,8 @@ Lade ORSA auf der [Release-Seite](https://github.com/vincentfuhler/orsa/releases
 es aus dem Quelltext, wie im [README](../Readme.md#try-it) beschrieben. Beim ersten Start erscheint
 die Begrüßung (**Schritt 1 von 2**); **Weiter** führt zur Druckerwahl. Der Chat nutzt dein
 Claude-Abo über die Claude-Code-CLI: Installiere sie, starte `claude` in einem Terminal und melde
-dich mit `/login` an. Ein API-Schlüssel ist nicht nötig – über API-Abrechnung startet ORSA den Chat
-gar nicht. Wenn alles passt, steht im Chat-Kopf **verbunden**.
+dich mit `/login` an. Ein API-Schlüssel ist nicht nötig: Ist die CLI über API-Abrechnung angemeldet,
+startet ORSA den Chat nicht – so entstehen keine API-Kosten. Wenn alles passt, steht im Chat-Kopf **verbunden**.
 
 ![Begrüßung, Schritt 1 von 2](getting-started/de/01-start.jpg)
 
@@ -21,7 +21,8 @@ gar nicht. Wenn alles passt, steht im Chat-Kopf **verbunden**.
 In **Schritt 2 von 2** („Welchen Drucker hast du?“) suchst du dein Modell, wählst es aus und
 klickst **Übernehmen**; Drucker mit **In ORSA geprüft** sind getestet. Der Drucker legt die
 Druckplatte und das Dateiformat fest. Ändern kannst du ihn jederzeit über den Drucker-Chip in der
-Titelleiste. Kennt ORSA das Dateiformat deines Druckers nicht, fragt es „Welches Dateiformat nimmt
+Titelleiste. Mit **Später** geht es ohne Wahl weiter; der Chip bleibt dann gelb, und vor dem ersten
+Slicen fragt ORSA nach. Kennt ORSA das Dateiformat deines Druckers nicht, fragt es „Welches Dateiformat nimmt
 dein Drucker an?“ – wähle es und klicke **Format übernehmen**.
 
 ![Druckerwahl in Schritt 2 von 2](getting-started/de/02-printer.jpg)
@@ -50,7 +51,7 @@ sauber bleiben sollen – Stützen und Löcher halten sich davon fern.
 
 Im Reiter **Stützen** setzt **Stützen generieren** Stützen mit der gewählten Voreinstellung
 (**Fein**, **Normal**, **Schwer**). Die Karte **Halt** zeigt danach die Risiken als Ampel: Rot heißt
-kritisch, Gelb heißt prüfen, keine Einträge heißt nichts gefunden. **Zeigen** dreht die Ansicht zur
+kritisch, Gelb heißt prüfen, Grün: **Keine Risiken erkannt**. **Zeigen** dreht die Ansicht zur
 Zone, die Schaltfläche **Risiken** färbt die Zonen am Modell ein.
 
 ![Karte Halt mit kritischem Saugnapf und gelbem Überhang](getting-started/de/05-risks.jpg)
@@ -60,18 +61,20 @@ Zone, die Schaltfläche **Risiken** färbt die Zonen am Modell ein.
 Hohle Teile können Harz einschließen oder wie ein Saugnapf wirken. **Loch vorschlagen** neben einem
 Risiko – oder **Löcher vorschlagen** im Reiter **Ausrichten** – zeigt Ablauf- oder
 Belüftungslöcher als Vorschau mit dem Risiko vorher und nachher; **Bohren** schneidet sie ins
-Modell (rückgängig mit ⌘Z). Mit **Loch setzen** klickst du selbst aufs Modell, ziehst ein Loch zum
-Verschieben; **Esc** beendet.
+Modell (rückgängig mit ⌘Z). Mit **Loch setzen** klickst du aufs Modell, um selbst ein Loch zu
+setzen; ein gesetztes Loch verschiebst du per Ziehen. Wo kein Loch passt, wird der Zeiger rot.
+**Esc** beendet das Werkzeug.
 
 ![Vorgeschlagenes Belüftungsloch als Vorschau mit Bohren und Verwerfen](getting-started/de/06-holes.jpg)
 
 ## 7. Slicen und drucken
 
 Wähle im Reiter **Slicen** dein Harz und klicke **Slicen** (⌘R). Die Karte **Slice-Ergebnis** zeigt
-Druckzeit, Harzverbrauch und ob alle Löcher in den Schichten offen bleiben. Im Reiter **Drucken**
-schreibt **Speichern als .goo** (oder **Weitere Formate**) die Datei für den USB-Stick; bei Druckern
-mit Chitu-Mainboard lädst du sie nach **Netzwerkdruck einschalten** hoch und startest mit
-**Druck starten**.
+Druckzeit, Harzverbrauch und ob alle Löcher in den Schichten offen bleiben; **Weiter zu „Drucken“**
+führt in den Reiter **Drucken**. Dort schreibt **Speichern als …** die Datei für den USB-Stick (der
+Knopf trägt das Dateiformat deines Druckers, z. B. .goo; andere unter **Weitere Formate**). Für
+Drucker mit Chitu-Mainboard: **Netzwerkdruck einschalten**, dann **Hochladen** – das überträgt nur
+die Datei. Gedruckt wird erst mit **Druck starten**.
 
 ![Slice-Ergebnis mit Druckzeit, Harzverbrauch und offenen Löchern](getting-started/de/07-slice.jpg)
 
