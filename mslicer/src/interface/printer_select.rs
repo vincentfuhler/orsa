@@ -957,8 +957,8 @@ fn chooser_modal(ctx: &Context, config: &Config, chooser: &mut Chooser, kind: Ch
                     ui,
                     "orsa_printer_format_buttons",
                     [
-                        (tr!("Back"), "Dateiformat: Zurück", &mut || to_list = true),
-                        (tr!("Apply Format"), "Dateiformat: Übernehmen", &mut || apply = true),
+                        (tr!("Back"), "File format: back", &mut || to_list = true),
+                        (tr!("Apply Format"), "File format: apply", &mut || apply = true),
                     ],
                     1,
                 ),
@@ -966,9 +966,9 @@ fn chooser_modal(ctx: &Context, config: &Config, chooser: &mut Chooser, kind: Ch
                     ui,
                     "orsa_welcome_format_buttons",
                     [
-                        (tr!("Back"), "Begrüßung Dateiformat: Zurück", &mut || to_list = true),
-                        (tr!("Later"), "Begrüßung Dateiformat: Später", &mut || later = true),
-                        (tr!("Apply Format"), "Begrüßung Dateiformat: Übernehmen", &mut || apply = true),
+                        (tr!("Back"), "Welcome file format: back", &mut || to_list = true),
+                        (tr!("Later"), "Welcome file format: later", &mut || later = true),
+                        (tr!("Apply Format"), "Welcome file format: apply", &mut || apply = true),
                     ],
                     2,
                 ),
@@ -985,8 +985,8 @@ fn chooser_modal(ctx: &Context, config: &Config, chooser: &mut Chooser, kind: Ch
                     ui,
                     "orsa_printer_chooser_buttons",
                     [
-                        (tr!("Cancel"), "Druckerwahl: Abbrechen", &mut || cancel = true),
-                        (tr!("Apply"), "Druckerwahl: Übernehmen", &mut || apply = true),
+                        (tr!("Cancel"), "Printer choice: cancel", &mut || cancel = true),
+                        (tr!("Apply"), "Printer choice: apply", &mut || apply = true),
                     ],
                     1,
                     [true, can_apply],
@@ -995,9 +995,9 @@ fn chooser_modal(ctx: &Context, config: &Config, chooser: &mut Chooser, kind: Ch
                     ui,
                     "orsa_welcome_printer_buttons",
                     [
-                        (tr!("Back"), "Begrüßung: Zurück", &mut || back = true),
-                        (tr!("Later"), "Begrüßung: Später", &mut || later = true),
-                        (tr!("Apply"), "Begrüßung: Übernehmen", &mut || apply = true),
+                        (tr!("Back"), "Welcome: back", &mut || back = true),
+                        (tr!("Later"), "Welcome: later", &mut || later = true),
+                        (tr!("Apply"), "Welcome: apply", &mut || apply = true),
                     ],
                     2,
                     [true, true, can_apply],
@@ -1144,8 +1144,8 @@ fn inherited_prompt(app: &mut App, ctx: &Context) {
         "orsa_printer_inherited",
         &text,
         body,
-        (tr!("Change …"), "Drucker übernommen: Ändern"),
-        (tr!("Correct"), "Drucker übernommen: Stimmt"),
+        (tr!("Change …"), "Printer taken over: change"),
+        (tr!("Correct"), "Printer taken over: correct"),
     );
     if correct {
         app.config.printer.confirmation = app.config.printer.confirmation.confirm();
@@ -1168,8 +1168,8 @@ fn ask_slice(app: &mut App, ctx: &Context) {
         "orsa_printer_ask_slice",
         &title,
         &body,
-        (tr!("Choose Printer …"), "Slicen für: Drucker wählen"),
-        (tr!("Yes"), "Slicen für: Ja"),
+        (tr!("Choose Printer …"), "Slice for: choose printer"),
+        (tr!("Yes"), "Slice for: yes"),
     );
     if yes {
         app.state.printer_ui.ask_slice = false;
@@ -1198,8 +1198,8 @@ fn fit_warning(app: &mut App, ctx: &Context) {
         "orsa_printer_fit",
         &title,
         tr!("“Fit” moves them onto the plate without scaling. Slice results made before stay marked as outdated."),
-        (tr!("Leave as Is"), "Passt nicht: So lassen"),
-        (tr!("Fit"), "Passt nicht: Einpassen"),
+        (tr!("Leave as Is"), "Does not fit: leave as is"),
+        (tr!("Fit"), "Does not fit: fit"),
     );
     if fit {
         app.state.printer_ui.fit_warning = None;

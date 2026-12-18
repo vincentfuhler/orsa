@@ -64,6 +64,10 @@ pub struct Current {
     /// `ctb-legacy` = v4, `nanodlp`); unbekannt: `goo` (Standard beim Speichern)
     #[serde(default)]
     pub output_format: Option<String>,
+    /// ORSA: Oberflächensprache (`de` bzw. `en`) – in dieser Sprache schreibt der MCP-Server
+    /// Karten, Statuszeilen und Risikotexte. Fehlt sie (ältere ORSA), gilt Deutsch.
+    #[serde(default)]
+    pub ui_language: Option<String>,
 }
 
 pub fn resin_dir(config_dir: &Path) -> PathBuf {
@@ -93,7 +97,7 @@ pub fn load_all(config_dir: &Path) -> Vec<(String, Resin)> {
             match toml::from_str::<Resin>(&text) {
                 Ok(r) => Some((stem, r)),
                 Err(err) => {
-                    tracing::warn!("Harzprofil {} ungültig: {err}", e.path().display());
+                    tracing::warn!("Resin profile {} invalid: {err}", e.path().display());
                     None
                 }
             }
@@ -107,7 +111,7 @@ pub fn save(config_dir: &Path, stem: &str, resin: &Resin) -> Result<()> {
     let dir = resin_dir(config_dir);
     fs::create_dir_all(&dir)?;
     let text = toml::to_string_pretty(resin)?;
-    fs::write(dir.join(format!("{stem}.toml")), text).context("Harzprofil speichern")
+    fs::write(dir.join(format!("{stem}.toml")), text).context("Saving resin profile")
 }
 
 pub fn write_current(config_dir: &Path, current: &Current) -> Result<()> {

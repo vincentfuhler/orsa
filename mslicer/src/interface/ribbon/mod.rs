@@ -505,7 +505,7 @@ fn holes_controls(ui: &mut Ui, s: HolesState, diameter: &mut crate::interface::h
         let resp = resp.on_hover_text(crate::interface::glyphs::symbols(tr!(
             "Click the model to place a hole with the current Ø along the surface normal (⌘4). Drag a hole to move it, ⌘{backspace} deletes the selected one; Esc ends."
         )));
-        clicks.tool = chat::armed_click(ui, &resp, "Loch setzen (Menüband)").is_some();
+        clicks.tool = chat::armed_click(ui, &resp, "Place hole (ribbon)").is_some();
         ui.vertical(|ui| {
             let free = s.model && !s.busy && !s.preview && !s.placement;
 
@@ -516,7 +516,7 @@ fn holes_controls(ui: &mut Ui, s: HolesState, diameter: &mut crate::interface::h
             let resp = blocked(resp).on_hover_text(tr!(
                 "Suggests drain and vent holes for suction cups, resin traps and cavities as a preview – nothing is drilled yet."
             ));
-            clicks.suggest = chat::armed_click(ui, &resp, "Löcher vorschlagen (Menüband)").is_some();
+            clicks.suggest = chat::armed_click(ui, &resp, "Suggest holes (ribbon)").is_some();
 
             ui.horizontal(|ui| {
                 // ohne Symbol (ein Kreis sähe wie ein Auswahlknopf aus); „Ø“ steht in der Spalte der
@@ -565,7 +565,7 @@ fn holes_controls(ui: &mut Ui, s: HolesState, diameter: &mut crate::interface::h
                 blocked(resp)
             };
             let resp = resp.on_hover_text(tr!("Removes all drilled holes – the model is the original again (undo with ⌘Z)"));
-            clicks.remove_all = chat::armed_click(ui, &resp, "Alle Löcher entfernen (Menüband)").is_some();
+            clicks.remove_all = chat::armed_click(ui, &resp, "Remove all holes (ribbon)").is_some();
         });
     });
     clicks

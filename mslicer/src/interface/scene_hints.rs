@@ -140,13 +140,13 @@ pub(crate) fn preview_buttons(ui: &mut Ui, width: Option<f32>) -> Option<bool> {
         ui.horizontal(|ui| {
             let apply = Button::new(RichText::new(tr!("Apply")).color(Color32::WHITE)).fill(ACCENT).min_size(size);
             let resp = ui.add(apply).on_hover_text(tr!("Rotate the model into this placement and lay it on the build plate (undo with ⌘Z)"));
-            if let Some(origin) = chat::armed_click(ui, &resp, "Lage-Vorschau übernehmen") {
-                tracing::info!("Lage-Vorschau übernehmen über Knopf ({origin})");
+            if let Some(origin) = chat::armed_click(ui, &resp, "Apply orientation preview") {
+                tracing::info!("Apply orientation preview via button ({origin})");
                 clicked = Some(true);
             }
             let resp = ui.add(Button::new(tr!("Discard")).min_size(size)).on_hover_text(tr!("Keep the model as it was"));
-            if let Some(origin) = chat::armed_click(ui, &resp, "Lage-Vorschau verwerfen") {
-                tracing::info!("Lage-Vorschau verwerfen über Knopf ({origin})");
+            if let Some(origin) = chat::armed_click(ui, &resp, "Discard orientation preview") {
+                tracing::info!("Discard orientation preview via button ({origin})");
                 clicked = Some(false);
             }
         });
@@ -180,7 +180,7 @@ pub(crate) fn resolve(app: &mut App, apply: bool) {
     let message = preview_message(app, apply);
     let result = if apply { live::apply_preview(app) } else { live::discard_preview(app) };
     if let Err(err) = result {
-        tracing::warn!("Lage-Vorschau: {err}");
+        tracing::warn!("Orientation preview: {err}");
         return;
     }
     // Rückmeldung an Claude im eingebauten Chat (wie ein Klick auf die Antwort im Chat)

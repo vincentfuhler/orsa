@@ -589,18 +589,21 @@ fn collapsed(b: &CardBlock) -> bool {
 }
 
 /// Farbe eines Tags; Risiko-Tags der Engine: „<Stufe> · unkalibriert“ – die Stufe bestimmt sie.
+/// Der MCP-Server schreibt in der Oberflächensprache (`ui_language`): deutsche und englische
+/// Wörter gelten gleich (ältere Server schreiben immer deutsch).
 fn tag_tone(tag: &str) -> Tone {
-    match tag.split(" · ").next().unwrap_or("") {
-        "Kritisch" => Tone::Bad,
-        "offen" | "unkalibriert" | "Prüfen" => Tone::Warn,
-        "bestanden" | "geschlossen" | "Keine Risiken erkannt" => Tone::Ok,
+    match tag.split(" · ").next().unwrap_or("").trim() {
+        "Kritisch" | "Critical" => Tone::Bad,
+        "offen" | "unkalibriert" | "Prüfen" | "open" | "uncalibrated" | "Check" => Tone::Warn,
+        "bestanden" | "geschlossen" | "Keine Risiken erkannt" | "passed" | "closed" | "No risks found" => Tone::Ok,
         _ => Tone::Weak,
     }
 }
 
-/// Zeigt ein Block des Assistenten den Hinweis „Große flache Unterseite“ (Text der Engine)?
+/// Zeigt ein Block des Assistenten den Hinweis „Große flache Unterseite“ (Text der Engine, in
+/// jeder Sprache)?
 fn block_has_flat_underside(b: &CardBlock) -> bool {
-    b.rows.iter().any(|r| r.first().is_some_and(|a| a == supportgen::risk::FLAT_UNDERSIDE_DE))
+    b.rows.iter().any(|r| r.first().is_some_and(|a| supportgen::risk::is_flat_underside_text(a)))
 }
 
 /// Modell, auf das sich die Kennzahlen beziehen: das einzeln gewählte, sonst das einzige.
@@ -1018,7 +1021,7 @@ fn keybinds(app: &mut App, ctx: &Context) {
     if crate::interface::holes::delete_keys_for_holes(app) {
         let delete = kb.consume(ctx, Keybind::Delete) || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
         if delete {
-            tracing::info!("Loch löschen über Tastatur");
+            tracing::info!("Delete hole via keyboard");
             crate::interface::holes::delete_selected(app);
             return;
         }
@@ -1152,7 +1155,18 @@ fn result(app: &mut App, ctx: &Context, viewport: Rect, tab: RibbonTab, st: &Sty
             let focus = (tab == RibbonTab::Supports).then(|| focus_model(app)).flatten();
             let zones: Vec<_> = focus
                 .and_then(|i| app.project.models[i].supports.risks())
-                .map(|m| m.zones.iter().map(|z| (z.text.clone(), z.level, z.id, ZoneFilter::of_zone(z))).collect())
+                .map(|m| {
+                    // Zeilen der Assistenten-Karte in der Oberflächensprache, von älteren
+                    // MCP-Servern deutsch: beide Texte jeder Zone erkennen
+                    let lang = crate::i18n::engine_lang();
+                    (m.zones.iter())
+                        .flat_map(|z| {
+                            let own = z.plain(lang)[0].clone();
+                            let de = (own != z.text).then(|| z.text.clone());
+                            [Some(own), de].into_iter().flatten().map(|t| (t, z.level, z.id, ZoneFilter::of_zone(z)))
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             let hole_ok = focus.is_some_and(|i| hole_suggest_enabled(app, i));
             let mut clicked = None;
@@ -1460,13 +1474,15 @@ fn braces_hidden_note(ui: &mut Ui, st: &Style) -> bool {
 }
 
 /// Kopf des Blocks mit den Stützen-Kennzahlen in der Karte des Assistenten (mslicer-mcp
-/// `cards::supports`).
-const ASSISTANT_SUPPORTS_HEAD: &str = "Stützen";
+/// `cards::supports`), je nach Sprache des MCP-Servers deutsch oder englisch.
+fn is_assistant_supports_head(head: &str) -> bool {
+    matches!(head, "Stützen" | "Supports")
+}
 
 /// Karte des Assistenten, Reiter Stützen: Hinweis „Streben ausgeblendet“ unter dem Block
 /// „Stützen“ (wie in der Halt-Karte von ORSA). `true` bei Klick auf den Hinweis.
 fn assistant_braces_note(ui: &mut Ui, st: &Style, b: &CardBlock, braces_hidden: bool) -> bool {
-    if !braces_hidden || b.head != ASSISTANT_SUPPORTS_HEAD {
+    if !braces_hidden || !is_assistant_supports_head(&b.head) {
         return false;
     }
     let mut clicked = false;
@@ -1509,12 +1525,16 @@ fn risks_block(app: &mut App, ui: &mut Ui, st: &Style, i: usize) {
         block(ui, st, tr!("Risks"), tag, Tone::Weak, |_| {});
         return;
     };
-    let tag = map.tag();
+    let lang = crate::i18n::engine_lang();
+    let tag = map.tag_in(lang);
     // Auswahl und Texte der Engine wie in der Karte des Assistenten: Top-3 (Stützen- und
     // Analyse-Risiken wie Saugnapf, Hohlraum, Harzfalle), „flache Unterseite“ immer, Rest
     // aufklappbar. Jede Risiko-Zeile in der Farbe ihrer Stufe mit Ampelpunkt und „Zeigen“.
     type Line = (u32, supportgen::risk::Level, String, String, Option<ZoneFilter>);
-    let line = |z: &supportgen::RiskZone| (z.id, z.level, z.text.clone(), z.value_text.clone(), ZoneFilter::of_zone(z));
+    let line = |z: &supportgen::RiskZone| {
+        let [text, value] = z.plain(lang);
+        (z.id, z.level, text, value, ZoneFilter::of_zone(z))
+    };
     let shown: Vec<Line> = map.shown(3).into_iter().map(line).collect();
     let rest: Vec<Line> = map.zones.iter().filter(|z| !shown.iter().any(|s| s.0 == z.id)).map(line).collect();
     let (level, total, flat) = (map.level, map.zones.len(), map.flat_underside().is_some());
@@ -2072,7 +2092,7 @@ mod tests {
         let card = Card {
             title: "Halt".into(),
             blocks: vec![
-                CardBlock { head: ASSISTANT_SUPPORTS_HEAD.into(), rows: vec![vec!["Anzahl".into(), "181".into()]], ..Default::default() },
+                CardBlock { head: "Stützen".into(), rows: vec![vec!["Anzahl".into(), "181".into()]], ..Default::default() },
                 CardBlock { head: "Risiken".into(), tag: "Kritisch · unkalibriert".into(), ..Default::default() },
             ],
         };

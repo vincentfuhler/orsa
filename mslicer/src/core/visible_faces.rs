@@ -22,10 +22,7 @@ use common::color::{LinearRgb, OkLab, SRgb};
 use nalgebra::{Vector2, Vector3};
 use slicer::geometry::mesh::{Mesh, MeshId};
 
-use crate::{
-    core::project::model::ModelId,
-    i18n::{Language, language},
-};
+use crate::core::project::model::ModelId;
 
 /// Höchste Abweichung der Normalen benachbarter Dreiecke innerhalb einer gekrümmten Fläche (Grad).
 pub const SMOOTH_DEG: f32 = 13.0;
@@ -558,21 +555,16 @@ impl Side {
         }
     }
 
+    /// Richtung in der Oberflächensprache („oben“ bzw. „top“).
     pub fn label(self) -> &'static str {
-        let de = language() == Language::German;
-        match (self, de) {
-            (Side::Top, true) => "oben",
-            (Side::Bottom, true) => "unten",
-            (Side::Front, true) => "vorne",
-            (Side::Back, true) => "hinten",
-            (Side::Left, true) => "links",
-            (Side::Right, true) => "rechts",
-            (Side::Top, false) => "top",
-            (Side::Bottom, false) => "bottom",
-            (Side::Front, false) => "front",
-            (Side::Back, false) => "back",
-            (Side::Left, false) => "left",
-            (Side::Right, false) => "right",
+        use crate::i18n::tr_ctx;
+        match self {
+            Side::Top => tr_ctx("hole side", "top"),
+            Side::Bottom => tr_ctx("hole side", "bottom"),
+            Side::Front => tr_ctx("hole side", "front"),
+            Side::Back => tr_ctx("hole side", "back"),
+            Side::Left => tr_ctx("hole side", "left"),
+            Side::Right => tr_ctx("hole side", "right"),
         }
     }
 }
@@ -591,13 +583,10 @@ pub fn summary(sides: &[Side]) -> String {
         }
     }
     let list = labels.join(", ");
-    match (language() == Language::German, sides.len()) {
-        (true, 0) => "Keine Sichtflächen gewählt".into(),
-        (true, 1) => format!("1 Sichtfläche gewählt ({list})"),
-        (true, n) => format!("{n} Sichtflächen gewählt ({list})"),
-        (false, 0) => "No visible faces selected".into(),
-        (false, 1) => format!("1 visible face selected ({list})"),
-        (false, n) => format!("{n} visible faces selected ({list})"),
+    match sides.len() {
+        0 => tr!("No visible faces selected").into(),
+        1 => tr!("1 visible face selected ({list})").replace("{list}", &list),
+        n => tr!("{n} visible faces selected ({list})").replace("{n}", &n.to_string()).replace("{list}", &list),
     }
 }
 

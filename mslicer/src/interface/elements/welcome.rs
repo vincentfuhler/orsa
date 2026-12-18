@@ -128,8 +128,8 @@ pub fn ui(app: &mut App, ctx: &Context) {
                     ui,
                     "orsa_about_buttons",
                     [
-                        (primary_label(false), "Über ORSA: Schließen", &mut || app.config.ui.about = false),
-                        (tr!("Getting started with ORSA"), "Über ORSA: Erste Schritte", &mut || {
+                        (primary_label(false), "About ORSA: close", &mut || app.config.ui.about = false),
+                        (tr!("Getting started with ORSA"), "About ORSA: getting started", &mut || {
                             let _ = open::that_detached(getting_started_url());
                         }),
                     ],
@@ -148,8 +148,8 @@ pub fn ui(app: &mut App, ctx: &Context) {
                 ui,
                 "orsa_welcome_intro",
                 [
-                    (tr!("Later"), "Begrüßung: Später", &mut || later = true),
-                    (primary_label(true), "Begrüßung: Weiter", &mut || next = true),
+                    (tr!("Later"), "Welcome: later", &mut || later = true),
+                    (primary_label(true), "Welcome: next", &mut || next = true),
                 ],
                 1,
             );

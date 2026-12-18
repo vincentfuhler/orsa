@@ -1036,8 +1036,8 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
     };
     // Klick-Protokoll (P1): Entscheidungen über die Vorschau per Werkzeug mit Herkunft
     match query {
-        Some(Query::ApplyPreview) => info!("Lage-Vorschau übernehmen über {}", Origin::Tool(from.clone())),
-        Some(Query::DiscardPreview) => info!("Lage-Vorschau verwerfen über {}", Origin::Tool(from.clone())),
+        Some(Query::ApplyPreview) => info!("Apply orientation preview via {}", Origin::Tool(from.clone())),
+        Some(Query::DiscardPreview) => info!("Discard orientation preview via {}", Origin::Tool(from.clone())),
         _ => {}
     }
     if let Some(query) = query {
@@ -1060,7 +1060,7 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         | Command::HolePreview { .. }
         | Command::ApplyHolePreview { .. }
         | Command::DiscardHolePreview { .. }
-        | Command::OpenFile { .. } => unreachable!("oben beantwortet"),
+        | Command::OpenFile { .. } => unreachable!("answered above"),
         Command::Scene {
             title,
             platform,
@@ -1169,11 +1169,11 @@ pub fn process(app: &mut App, _ctx: &Context) {
     for msg in messages {
         match msg {
             Message::Log(text, level) => {
-                info!("Live-Kanal: {text}");
+                info!("Live channel: {text}");
                 app.live.as_mut().unwrap().push_log_level(text, level);
             }
             Message::Notice(text, level) => {
-                info!("Live-Kanal: {text}");
+                info!("Live channel: {text}");
                 app.assistant_chat.push_system(text.clone());
                 app.live.as_mut().unwrap().push_log_level(text, level);
             }

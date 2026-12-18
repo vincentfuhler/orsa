@@ -268,7 +268,7 @@ fn open_fusion_setup(app: &mut App) {
         armed_dialog_buttons(
             ui,
             "orsa_integration_fusion_setup",
-            [(tr!("Cancel"), "Fusion einrichten: Abbrechen", &mut || cancel = true), (label, "Fusion einrichten: bestätigt", &mut || ok = true)],
+            [(tr!("Cancel"), "Set up Fusion: cancel", &mut || cancel = true), (label, "Set up Fusion: confirmed", &mut || ok = true)],
             1,
         );
         if ok {
@@ -299,7 +299,7 @@ fn open_undo(app: &mut App, target: Target, backup: PathBuf) {
         armed_dialog_buttons(
             ui,
             ("orsa_integration_undo", target.name()),
-            [(tr!("Cancel"), "Integration rückgängig: Abbrechen", &mut || cancel = true), (tr!("Restore"), "Integration rückgängig: bestätigt", &mut || ok = true)],
+            [(tr!("Cancel"), "Undo integration: cancel", &mut || cancel = true), (tr!("Restore"), "Undo integration: confirmed", &mut || ok = true)],
             1,
         );
         if ok {
@@ -332,7 +332,7 @@ fn result_body(ui: &mut Ui, text: &str) -> bool {
     ui.add(Label::new(text).wrap());
     ui.add_space(8.0);
     let mut close = false;
-    armed_dialog_buttons(ui, "orsa_integration_result", [(tr!("Close"), "Integration: Schließen", &mut || close = true)], 0);
+    armed_dialog_buttons(ui, "orsa_integration_result", [(tr!("Close"), "Integration: close", &mut || close = true)], 0);
     close
 }
 

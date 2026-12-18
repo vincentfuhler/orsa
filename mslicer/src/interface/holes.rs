@@ -222,7 +222,7 @@ pub fn suggest(app: &mut App, index: usize, filter: Option<ZoneFilter>) {
         return;
     }
     let diameter = app.state.hole_diameter.get();
-    tracing::info!("Löcher vorschlagen für „{}“ ({filter:?}, Ø {diameter} mm)", model.name);
+    tracing::info!("Suggest holes for \"{}\" ({filter:?}, Ø {diameter} mm)", model.name);
     let task = HolePreviewTask::new_preview(model, PreviewJob::Suggest(filter, diameter));
     app.tasks.add(task);
 }
@@ -320,7 +320,7 @@ pub fn apply_diameter(app: &mut App, index: usize) {
         }
         app.state.hole_diameter.resize = false;
         if let Some(new) = manual::resize_selected(&mut app.project.models[i], sel, diameter) {
-            tracing::info!("Ø {diameter} mm für Loch {} von „{}“", sel.id, app.project.models[i].name);
+            tracing::info!("Ø {diameter} mm for hole {} of \"{}\"", sel.id, app.project.models[i].name);
             app.state.hole_selection = Some(new);
             app.state.hole_diameter.bound = Some(new);
             refresh_effects(app, i);
@@ -343,7 +343,7 @@ pub fn apply_diameter(app: &mut App, index: usize) {
     if resized == preview.holes {
         return;
     }
-    tracing::info!("Loch-Vorschau für „{}“ mit Ø {diameter} mm", model.name);
+    tracing::info!("Hole preview for \"{}\" with Ø {diameter} mm", model.name);
     // Löcher, Häkchen und „ersetzt gebohrtes Loch“ bleiben; nur Vorher/Nachher neu
     preview.holes = resized;
     manual::stale(preview);
@@ -357,7 +357,7 @@ pub fn remove_all(app: &mut App, index: usize) {
     let Some(id) = app.project.models.get(index).map(|m| m.id) else { return };
     match crate::core::project::holes::remove_all(&mut app.project, &mut app.history, id) {
         Ok(done) => {
-            tracing::info!("Alle Löcher entfernt: {}", done.reply);
+            tracing::info!("All holes removed: {}", done.reply);
             if app.state.hole_focus.as_ref().is_some_and(|f| f.model == id) {
                 app.state.hole_focus = None;
             }
@@ -389,7 +389,7 @@ pub fn enlarge(app: &mut App, index: usize, effect: &ZoneEffect) {
     if bigger.is_empty() {
         return suggest(app, index, Some(rest_filter(effect)));
     }
-    tracing::info!("Ø vergrößern für „{}“: {} Loch/Löcher", model.name, bigger.len());
+    tracing::info!("Enlarge Ø for \"{}\": {} hole(s)", model.name, bigger.len());
     let task = HolePreviewTask::new_preview(model, PreviewJob::Holes(bigger));
     app.tasks.add(task);
 }
@@ -453,13 +453,13 @@ pub(crate) fn decision_buttons(ui: &mut Ui, width: Option<f32>, can_drill: bool,
                 .add_enabled(can_drill, drill)
                 .on_hover_text(tr!("Drill the ticked holes into the model (undo with ⌘Z)"))
                 .on_disabled_hover_text(tr!("Tick at least one hole"));
-            if let Some(origin) = chat::armed_click(ui, &resp, "Löcher bohren") {
-                tracing::info!("Löcher bohren über Knopf ({origin})");
+            if let Some(origin) = chat::armed_click(ui, &resp, "Drill holes") {
+                tracing::info!("Drill holes via button ({origin})");
                 clicked = Some(true);
             }
             let resp = ui.add_enabled(can_discard, Button::new(tr!("Discard")).min_size(size)).on_hover_text(tr!("Keep the model without these holes"));
-            if let Some(origin) = chat::armed_click(ui, &resp, "Loch-Vorschau verwerfen") {
-                tracing::info!("Loch-Vorschau verwerfen über Knopf ({origin})");
+            if let Some(origin) = chat::armed_click(ui, &resp, "Discard hole preview") {
+                tracing::info!("Discard hole preview via button ({origin})");
                 clicked = Some(false);
             }
         });
@@ -791,7 +791,7 @@ pub fn viewport_drag(app: &mut App, response: &egui::Response, ui: &Ui, rect: Re
                     CursorState::Fits
                 }
                 Err(e) => {
-                    tracing::debug!("Loch ziehen: {e:#}");
+                    tracing::debug!("Drag hole: {e:#}");
                     let d = drag.sel.hole(model).map_or(app.state.hole_diameter.get(), |h| manual::world_diameter(model, h));
                     match manual::spot_at(model, &probes, &hit, d, drag.sel.id) {
                         manual::Spot::No(e) => CursorState::No(e.text()),
@@ -809,7 +809,7 @@ pub fn viewport_drag(app: &mut App, response: &egui::Response, ui: &Ui, rect: Re
     if drag.moved
         && let Some(i) = app.project.models.iter().position(|m| m.id == drag.sel.model)
     {
-        tracing::info!("Loch {} von „{}“ verschoben", drag.sel.id, app.project.models[i].name);
+        tracing::info!("Hole {} of \"{}\" moved", drag.sel.id, app.project.models[i].name);
         refresh_effects(app, i);
     }
     true
@@ -843,7 +843,7 @@ pub fn viewport_hover(app: &mut App, response: &egui::Response, rect: Rect) {
     if let Some(c) = app.state.hole_tool.confirm
         && !c.holds(hit.as_ref(), pos)
     {
-        tracing::debug!("Bestätigung für Loch auf Sichtfläche aufgehoben (Zeiger weg)");
+        tracing::debug!("Confirmation for hole on visible face cancelled (pointer left)");
         app.state.hole_tool.confirm = None;
     }
 }
@@ -884,28 +884,28 @@ fn place(app: &mut App, rect: Rect, pos: Pos2) {
     // A: die Engine prüft die Stelle; solange sie vorbereitet wird, setzt ein Klick nichts
     let hole = match spot(app, &hit, diameter, id) {
         None => {
-            tracing::info!("Loch setzen: Prüfung wird noch vorbereitet");
+            tracing::info!("Place hole: check is still being prepared");
             return;
         }
         Some(manual::Spot::No(e)) => {
-            tracing::info!("Kein Loch an der Stelle: {}", e.text());
+            tracing::info!("No hole at this spot: {}", e.text());
             return;
         }
         Some(manual::Spot::Fits(h)) => h,
         Some(manual::Spot::Visible(h)) => {
             let confirmed = app.state.hole_tool.confirm.is_some_and(|c| c.holds(Some(&hit), Some(pos)));
             if !confirmed {
-                tracing::info!("Loch auf Sichtfläche: auf Bestätigung warten");
+                tracing::info!("Hole on visible face: waiting for confirmation");
                 app.state.hole_tool.confirm = Some(HoleConfirm { model: hit.model, at: hit.world, screen: pos });
                 return;
             }
-            tracing::info!("Loch auf Sichtfläche bestätigt");
+            tracing::info!("Hole on visible face confirmed");
             h
         }
     };
     app.state.hole_tool.confirm = None;
     let model = &mut app.project.models[i];
-    tracing::info!("Loch {id} gesetzt auf „{}“ (Ø {diameter} mm)", model.name);
+    tracing::info!("Hole {id} placed on \"{}\" (Ø {diameter} mm)", model.name);
     manual::preview_add(model, hole, false);
     select(app, Some(HoleSel { model: hit.model, id, preview: true }));
     refresh_effects(app, i);
@@ -953,7 +953,7 @@ pub fn delete(app: &mut App, sel: HoleSel) {
         if model.holes.busy == Some(HoleBusy::Drilling) || !manual::preview_remove(model, sel.id) {
             return;
         }
-        tracing::info!("Vorschau-Loch {} entfernt", sel.id);
+        tracing::info!("Preview hole {} removed", sel.id);
         refresh_effects(app, i);
     } else {
         // im Hintergrund wie das Bohren: ein Verlaufsschritt „Loch entfernt“, Stützen neu
@@ -964,7 +964,7 @@ pub fn delete(app: &mut App, sel: HoleSel) {
                 return;
             }
         };
-        tracing::info!("Loch {} von „{}“ entfernen", sel.id, model.name);
+        tracing::info!("Remove hole {} of \"{}\"", sel.id, model.name);
         let task = DrillHoles::start(model, list, true, Vec::new(), false, None);
         app.tasks.add(task);
         app.state.hole_focus = None;

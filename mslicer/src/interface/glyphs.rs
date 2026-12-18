@@ -136,6 +136,11 @@ mod tests {
         assert!(maps.iter().map(|m| m.zones.len()).sum::<usize>() >= 3, "Beispieldaten ohne Risiken");
         for map in &maps {
             texts.push(("supportgen::risk tag".into(), shown(&map.tag()).into_owned()));
+            texts.push(("supportgen::risk tag_in(En)".into(), shown(&map.tag_in(meshkit::Lang::En)).into_owned()));
+            for (_, [a, b]) in map.summary_levels(usize::MAX, meshkit::Lang::En) {
+                texts.push(("supportgen::risk summary_levels(En)".into(), shown(&a).into_owned()));
+                texts.push(("supportgen::risk summary_levels(En)".into(), shown(&b).into_owned()));
+            }
             for (_, [a, b]) in map.summary_levels_de(usize::MAX) {
                 texts.push(("supportgen::risk summary_de".into(), shown(&a).into_owned()));
                 texts.push(("supportgen::risk summary_de".into(), shown(&b).into_owned()));
