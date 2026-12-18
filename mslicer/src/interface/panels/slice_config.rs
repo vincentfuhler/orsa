@@ -120,10 +120,13 @@ pub fn post_processing(app: &mut App, ui: &mut Ui) {
     }
 }
 
-pub(crate) fn printer_presets(ui: &mut Ui, config: &mut Config, state: &mut UiState) {
+/// Druckerliste (Menü). ORSA: liefert die angeklickte Wahl; übernommen wird sie vom Aufrufer
+/// ([`crate::interface::printer_select::switch_printer`], ein ⌘Z-Schritt).
+pub(crate) fn printer_presets(ui: &mut Ui, config: &Config, state: &UiState) -> Option<SelectedPrinter> {
+    let mut chosen = None;
     let this_selected = matches!(state.selected_printer, SelectedPrinter::Project);
     if ui.selectable_label(this_selected, tr!("Custom")).clicked() {
-        state.selected_printer = SelectedPrinter::Project;
+        chosen = Some(SelectedPrinter::Project);
     }
 
     ui.add_enabled_ui(!config.printers.is_empty(), |ui| {
@@ -136,7 +139,7 @@ pub(crate) fn printer_presets(ui: &mut Ui, config: &mut Config, state: &mut UiSt
                     .on_hover_ui(|ui| preset_hover(ui, printer))
                     .clicked()
                 {
-                    state.selected_printer = SelectedPrinter::Custom(i);
+                    chosen = Some(SelectedPrinter::Custom(i));
                 }
             }
         });
@@ -156,11 +159,12 @@ pub(crate) fn printer_presets(ui: &mut Ui, config: &mut Config, state: &mut UiSt
                     .on_hover_ui(|ui| preset_hover(ui, &printer.into()))
                     .clicked()
                 {
-                    state.selected_printer = SelectedPrinter::Preset(i, j);
+                    chosen = Some(SelectedPrinter::Preset(i, j));
                 }
             }
         });
     }
+    chosen
 }
 
 fn preset_hover(ui: &mut Ui, preset: &Printer) {
@@ -181,6 +185,14 @@ fn preset_hover(ui: &mut Ui, preset: &Printer) {
             .map(|x| x.get::<Micrometer>())
             .component_div(&res.cast::<f32>());
         ui.label(format!("{}×{}", px.x, px.y));
+        ui.end_row();
+
+        // ORSA: Ausgabeformat des Druckers
+        ui.label(tr!("File Format"));
+        ui.label(match preset.format {
+            Some(format) => crate::core::config::printers::format_label(format),
+            None => tr!("unknown (.goo)").to_owned(),
+        });
         ui.end_row();
     });
 
@@ -526,9 +538,14 @@ fn elephant_foot_fixer(this: &mut ElephantFootFixer, ui: &mut Ui) -> bool {
 
 /// mslicer-ai: Name des gewählten Druckers (Menüband und Ergebnis-Karte).
 pub fn printer_name(app: &App) -> String {
-    match app.state.selected_printer {
+    selected_name(&app.config, app.state.selected_printer)
+}
+
+/// ORSA: Name einer Auswahl („Elegoo Saturn 4 Ultra 16K“, eigener Name, „Eigener Drucker“).
+pub fn selected_name(config: &Config, selected: SelectedPrinter) -> String {
+    match selected {
         SelectedPrinter::Project => tr!("Custom Printer").to_owned(),
-        SelectedPrinter::Custom(i) => app.config.printers[i].name.to_string(),
+        SelectedPrinter::Custom(i) => config.printers.get(i).map(|p| p.name.to_string()).unwrap_or_default(),
         SelectedPrinter::Preset(brand, model) => {
             let brand = DEFAULT_PRINTERS[brand];
             format!("{} {}", brand.0, brand.1[model].name)
@@ -538,12 +555,16 @@ pub fn printer_name(app: &App) -> String {
 
 /// mslicer-ai: Druckerauswahl für das Menüband (Reiter Slicen).
 pub fn printer_combo(app: &mut App, ui: &mut Ui) {
+    let mut chosen = None;
     ComboBox::from_id_salt("printer")
         .width(200.0)
         .selected_text(printer_name(app))
         .show_ui(ui, |ui| {
-            printer_presets(ui, &mut app.config, &mut app.state);
+            chosen = printer_presets(ui, &app.config, &app.state);
         });
+    if let Some(selected) = chosen {
+        crate::interface::printer_select::switch_printer(app, selected);
+    }
 }
 
 /// mslicer-ai: Schichthöhe für das Menüband (mit Verlauf wie zuvor).
@@ -562,30 +583,16 @@ pub fn layer_height_field(app: &mut App, ui: &mut Ui) {
 }
 
 /// mslicer-ai: Druckermaße aus der Auswahl übernehmen (läuft jeden Frame, unabhängig vom
-/// sichtbaren Bereich) und als Vorgabe für neue Projekte merken.
+/// sichtbaren Bereich) und als Vorgabe für neue Projekte merken. ORSA: Ein Wechsel übernimmt
+/// [`crate::interface::printer_select::switch_printer`] sofort; hier bleiben Änderungen an eigenen
+/// Druckern (Vorlagen bearbeiten) – als ein Verlaufsschritt je Änderung.
 pub fn sync_platform(app: &mut App) {
-    let printer = match app.state.selected_printer {
-        SelectedPrinter::Project => return,
-        SelectedPrinter::Custom(idx) => match app.config.printers.get(idx) {
-            Some(p) => p.clone(),
-            None => return,
-        },
-        SelectedPrinter::Preset(brand, model) => Printer::from(&DEFAULT_PRINTERS[brand].1[model]),
+    let Some(printer) = crate::core::config::printers::resolve(&app.config, app.state.selected_printer) else {
+        return;
     };
-    let slice_config = &mut app.project.slice_config;
-    let (old_resolution, old_size) = (slice_config.platform_resolution, slice_config.platform_size);
-    if old_resolution == printer.resolution && old_size == printer.volume {
+    if !crate::core::config::printers::apply_platform(&mut app.project, &mut app.history, &printer) {
         return;
     }
-    slice_config.platform_resolution = printer.resolution;
-    slice_config.platform_size = printer.volume;
-    if old_resolution != printer.resolution {
-        app.history.track(SliceConfigAction::PlatformResolution(old_resolution).into());
-    }
-    if old_size != printer.volume {
-        app.history.track(SliceConfigAction::PlatformSize(old_size).into());
-    }
-    (app.project.models.iter_mut()).for_each(|model| model.update_oob(&printer.volume));
 
     // Vorgabe für neue Projekte und den nächsten Start
     let default = &mut app.config.default_slice_config;

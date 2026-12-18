@@ -16,6 +16,7 @@ pub mod integrations;
 pub mod keybinds;
 pub mod panels;
 pub mod popup;
+pub mod printer_select;
 pub mod ribbon;
 pub mod risk_overlay;
 pub mod scene_hints;

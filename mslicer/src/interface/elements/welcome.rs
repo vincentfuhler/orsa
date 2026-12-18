@@ -3,7 +3,11 @@ use egui::{
 };
 use egui_phosphor::regular::INFO;
 
-use crate::{VERSION, core::App, interface::components::button_row};
+use crate::{
+    VERSION,
+    core::{App, config::printers::PrinterConfirmation},
+    interface::{components::button_row, popup::armed_dialog_buttons},
+};
 
 #[cfg(orsa_icon)]
 const LOGO: ImageSource = include_image!("../../../assets/orsa/orsa-256.png");
@@ -13,7 +17,6 @@ const BACKGROUND_TINT: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 100);
 
 const DESCRIPTION: &str = "Welcome to ORSA – Open Resin Slicing Assistant: a slicer for MSLA resin printers with a built-in AI assistant.";
 const BASED_ON: &str = "ORSA is based on mslicer by Connor Slade (GPL-3.0), a high-performance, open-source slicer for MSLA resin printers.";
-const NOT_AFFILIATED: &str = "ORSA is not affiliated with Anthropic. The assistant uses your own Claude subscription.";
 const UPDATE_CHECK_TIP: &str =
     "You can disable or customize the check frequency in Workspace panel later.";
 
@@ -21,17 +24,51 @@ const GITHUB_LINK: &str = "https://github.com/connorslade/mslicer";
 const HOMEPAGE_LINK: &str = "https://mslicer.com";
 const GETTING_STARTED_LINK: &str = "https://mslicer.com/docs/getting-started";
 
+/// Seite des Begrüßungsdialogs (ORSA: 1 Willkommen, 2 Drucker).
+fn page_id() -> Id {
+    Id::new("orsa_welcome_page")
+}
+
 pub fn ui(app: &mut App, ctx: &Context) {
+    // ORSA (D1): neue Konfiguration ohne Druckerwahl → Begrüßung mit Schritt „Drucker“
+    let printer_step = app.config.printer.confirmation.wants_welcome_step();
+    if !app.config.ui.about && app.config.printer.confirmation == PrinterConfirmation::Fresh {
+        app.config.ui.about = true;
+    }
     if !app.config.ui.about {
         return;
     }
+    let mut page: u8 = ctx.data(|d| d.get_temp(page_id())).unwrap_or(1);
+    if !printer_step {
+        page = 1;
+    }
+    // Seite 2: eigener Dialog fester Größe (Auswahl mit Liste und Skizze)
+    if page == 2 {
+        use crate::interface::printer_select::{WelcomeOutcome, welcome_page};
+        match welcome_page(app, ctx) {
+            WelcomeOutcome::Stay => {}
+            WelcomeOutcome::Back => page = 1,
+            WelcomeOutcome::Close => {
+                app.config.ui.about = false;
+                page = 1;
+            }
+        }
+        ctx.data_mut(|d| d.insert_temp(page_id(), page));
+        return;
+    }
+    let focus_before = ctx.memory(|m| m.focused());
 
+    let mut close = false;
+    let mut later = false;
     let modal = Modal::new(Id::new("about"))
         .backdrop_color(BACKGROUND_TINT)
         .frame(Frame::window(&ctx.style()))
         .show(ctx, |ui| {
             ui.set_width(400.0);
 
+            if printer_step {
+                ui.label(RichText::new(tr!("Step {n} of 2").replace("{n}", "1")).weak());
+            }
             ui.vertical_centered(|ui| {
                 Image::new(LOGO).max_width(80.0).ui(ui);
                 ui.heading(format!("ORSA v{VERSION}"));
@@ -42,8 +79,6 @@ pub fn ui(app: &mut App, ctx: &Context) {
             ui.label(crate::i18n::tr(DESCRIPTION));
             ui.add_space(5.0);
             ui.label(crate::i18n::tr(BASED_ON));
-            ui.add_space(5.0);
-            ui.label(RichText::new(crate::i18n::tr(NOT_AFFILIATED)).weak());
             ui.add_space(5.0);
 
             ui.horizontal_wrapped(|ui| {
@@ -71,18 +106,53 @@ pub fn ui(app: &mut App, ctx: &Context) {
             });
 
             ui.add_space(5.0);
-            button_row(
+            if !printer_step {
+                button_row(
+                    ui,
+                    [
+                        (tr!("Continue"), &mut || app.config.ui.about = false),
+                        (tr!("mslicer Getting Started Guide"), &mut || {
+                            let _ = open::that_detached(GETTING_STARTED_LINK);
+                        }),
+                    ],
+                );
+                return;
+            }
+            // ORSA: mit Druckerschritt – Weiter (Return) und Später (Esc)
+            ui.hyperlink_to(tr!("mslicer Getting Started Guide"), GETTING_STARTED_LINK);
+            ui.add_space(5.0);
+            let mut next = false;
+            armed_dialog_buttons(
                 ui,
+                "orsa_welcome_intro",
                 [
-                    (tr!("Continue"), &mut || app.config.ui.about = false),
-                    (tr!("mslicer Getting Started Guide"), &mut || {
-                        let _ = open::that_detached(GETTING_STARTED_LINK);
-                    }),
+                    (tr!("Later"), "Begrüßung: Später", &mut || later = true),
+                    (tr!("Next"), "Begrüßung: Weiter", &mut || next = true),
                 ],
+                1,
             );
+            let enter = focus_before.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none());
+            if next || enter {
+                page = 2;
+            }
         });
 
-    if ctx.input(|i| !i.keys_down.is_empty()) || modal.should_close() {
-        app.config.ui.about = false;
+    if printer_step {
+        // Esc wie „Später“ (nicht bei offenem Aufklapper, z. B. Formatwahl)
+        let esc = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if later || esc {
+            crate::interface::printer_select::welcome_later(app);
+            close = true;
+        }
+    } else if ctx.input(|i| !i.keys_down.is_empty()) || modal.should_close() {
+        close = true;
     }
+    if close {
+        app.config.ui.about = false;
+        app.state.printer_ui.welcome = None;
+        page = 1;
+    }
+    ctx.data_mut(|d| d.insert_temp(page_id(), page));
 }

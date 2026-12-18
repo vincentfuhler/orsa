@@ -1642,6 +1642,7 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
         }
         None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
     });
+    stale_slice_note(app, ui);
 }
 
 fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
@@ -1670,6 +1671,7 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
         }
         None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
     });
+    stale_slice_note(app, ui);
 
     fold(ui, st, "mslicer_ai_result_details", tr!("Details"), |ui| {
         let cfg = &app.project.slice_config;
@@ -1703,6 +1705,17 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
             });
         }
     });
+}
+
+/// ORSA (D5): Slice-Ergebnis passt nicht mehr zur Platte (Drucker gewechselt).
+fn stale_slice_note(app: &App, ui: &mut Ui) {
+    if let Some(text) = crate::interface::printer_select::stale_note(app) {
+        let color = crate::interface::theme::warn_text_for(ui.visuals());
+        Frame::new().inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+            ui.set_width(RIGHT_WIDTH - 24.0);
+            ui.add(Label::new(RichText::new(format!("{} {text}", egui_phosphor::regular::WARNING)).size(12.0).color(color)).wrap());
+        });
+    }
 }
 
 /// Einklappbarer Abschnitt der Ergebnis-Karte (Kopfzeile „▸ DETAILS“, anfangs zu).

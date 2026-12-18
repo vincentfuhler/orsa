@@ -5,6 +5,7 @@ use crate::core::project::supports::SupportId;
 
 use crate::core::project::model::ModelId;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectedPrinter {
     Project,
     Custom(usize),

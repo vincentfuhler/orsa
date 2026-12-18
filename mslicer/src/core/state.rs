@@ -110,6 +110,8 @@ pub struct UiState {
     pub select_start: Option<Vec2>,
     pub selected: SelectedModel,
     pub selected_printer: SelectedPrinter,
+    /// ORSA: Druckerwahl (Auswahlfenster, Rückfragen, Seite 2 der Begrüßung)
+    pub printer_ui: crate::interface::printer_select::PrinterUi,
     pub selected_supports: SelectedSupports,
     pub support_preview: Option<Mesh>,
     pub selected_remap_point: Option<u8>,

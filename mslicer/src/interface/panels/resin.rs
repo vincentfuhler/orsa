@@ -2,14 +2,12 @@
 
 use std::sync::Arc;
 
-use asset_data::DEFAULT_PRINTERS;
 use egui::{Color32, Id, RichText, TextEdit, Ui};
 
 use crate::{
     core::{
         App,
         resins::{self, Current, Resin},
-        selected::SelectedPrinter,
     },
     interface::popup::Popup,
 };
@@ -223,14 +221,7 @@ fn new_profile(app: &mut App, base: Option<Resin>) {
 
 /// Meldet Drucker + Harz an den mslicer-ai MCP-Server (nur bei Änderung).
 fn write_current(app: &App, ui: &Ui, modified: bool) {
-    let printer_name = match app.state.selected_printer {
-        SelectedPrinter::Project => tr!("Custom").to_owned(),
-        SelectedPrinter::Custom(i) => app.config.printers[i].name.to_string(),
-        SelectedPrinter::Preset(brand, model) => {
-            let brand = DEFAULT_PRINTERS[brand];
-            format!("{} {}", brand.0, brand.1[model].name)
-        }
-    };
+    let printer_name = crate::interface::panels::slice_config::printer_name(app);
     let cfg = &app.project.slice_config;
     let current = Current {
         printer_name,
@@ -238,6 +229,8 @@ fn write_current(app: &App, ui: &Ui, modified: bool) {
         build_volume_mm: [cfg.platform_size.x.raw(), cfg.platform_size.y.raw(), cfg.platform_size.z.raw()],
         resin: app.project.resin.clone(),
         modified,
+        printer_confirmed: app.config.printer.confirmation.is_confirmed(),
+        output_format: Some(crate::core::config::printers::format_key(crate::interface::printer_select::output_format(app)).to_owned()),
     };
     let last = ui.ctx().data(|d| d.get_temp::<Arc<Current>>(Id::new(LAST_CURRENT)));
     if last.as_deref() != Some(&current) {

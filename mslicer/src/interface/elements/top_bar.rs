@@ -34,7 +34,7 @@ const LINK_SOURCE_CODE: &str = "https://github.com/connorslade/mslicer";
 /// mslicer-ai: Titelzeile (ersetzt die klassische Menüzeile). Enthält nur, was nicht ins
 /// Menüband gehört: Datei-Menü (Projekt), Rückgängig/Wiederholen, Projektname,
 /// Hintergrundaufgaben, Hilfe, Einstellungen sowie rechts „Slicen“ (aus
-/// jedem Reiter erreichbar). Alles andere, auch die Druckerwahl (Slicen › Drucker), steht im
+/// jedem Reiter erreichbar) mit dem Drucker-Chip links daneben. Alles andere steht im
 /// Menüband. Den Assistent-Status zeigt allein der Kopf der Chat-Leiste.
 pub fn ui(app: &mut App, ctx: &Context) {
     shortcuts::handle(app, ctx);
@@ -65,6 +65,8 @@ pub fn ui(app: &mut App, ctx: &Context) {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     slice_button(app, ui, ctx);
+                    // ORSA (D3): Drucker-Chip links neben „Slicen“, in jedem Reiter
+                    crate::interface::printer_select::chip(app, ui);
                     ui.separator();
                     let tip = format!("{} ({})", tr!("Settings"), ctx.format_shortcut(&crate::interface::settings::SHORTCUT));
                     ui.button(egui_phosphor::regular::GEAR_SIX)
@@ -95,7 +97,11 @@ fn slice_button(app: &mut App, ui: &mut Ui, ctx: &Context) {
     if enabled {
         button = button.fill(ACCENT).stroke(Stroke::NONE);
     }
-    let response = ui.add_enabled(enabled, button);
+    let mut response = ui.add_enabled(enabled, button);
+    // ORSA (D2): ohne bewusst gewählten Drucker
+    if let Some(hint) = crate::interface::printer_select::slice_hint(app) {
+        response = response.on_hover_text(hint);
+    }
     let response = if app.is_slicing() {
         response.on_disabled_hover_text(tr!("Slicing…"))
     } else {

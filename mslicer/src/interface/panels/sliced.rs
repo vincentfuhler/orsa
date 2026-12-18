@@ -78,6 +78,8 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     // mslicer-ai: CentralPanel ohne Rahmen – Grund (u. a. hinter der Schichtleiste) folgt dem
     // Modus, sonst scheint die dunkle Löschfarbe durch und die Schrift ist kaum lesbar
     ui.painter().rect_filled(view_rect, CornerRadius::ZERO, ui.visuals().panel_fill);
+    // ORSA (D5): Ergebnis für einen anderen Drucker (vor dem Sperren des Ergebnisses ermitteln)
+    let stale = crate::interface::printer_select::stale_note(app);
     // idk man
     let ptr = app as *mut _;
 
@@ -249,6 +251,19 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
             ui.code(tr!("Ctrl+R"));
             ui.label(tr!("keyboard shortcut."));
         });
+    }
+
+    // ORSA (D5): Hinweis oben in der Schichtansicht
+    if let Some(text) = stale {
+        let color = crate::interface::theme::warn_text_for(ui.visuals());
+        egui::Area::new(egui::Id::new("orsa_stale_slice"))
+            .fixed_pos(view_rect.left_top() + egui::vec2(12.0, 12.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(egui::RichText::new(format!("{} {text}", egui_phosphor::regular::WARNING)).color(color));
+                });
+            });
     }
 
     // mslicer-ai: Karten wie im Entwurf auch über der Schichtansicht

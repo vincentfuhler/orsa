@@ -171,7 +171,7 @@ impl eframe::App for App {
         // Chat (vor allen Kürzeln: Buchstaben ändern nie das Projekt)
         let capturing = self.config.keybinds.is_editing();
         self.config.keybinds.update(ctx);
-        if !capturing {
+        if !capturing && !interface::printer_select::take_typing(self, ctx) {
             interface::chat::redirect_typing(self, ctx);
         }
         self.fps.update();

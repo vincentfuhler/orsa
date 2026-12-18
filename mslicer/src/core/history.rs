@@ -212,6 +212,8 @@ impl ModelState {
 #[derive(Clone, PartialEq)]
 pub enum SliceConfigAction {
     Mode(SliceMode),
+    /// ORSA: Druckerwechsel – Auflösung und Bauraum zusammen (ein ⌘Z)
+    Platform(Vector2<u32>, Vector3<Milimeters>),
     PlatformResolution(Vector2<u32>),
     PlatformSize(Vector3<Milimeters>),
     SliceHeight(Milimeters),
@@ -447,13 +449,27 @@ pub fn restored_by_undo(action: Option<&Action>) -> Option<ModelId> {
     }
 }
 
+/// ORSA: Ändert `action` die Plattform (Druckerwechsel, eigene Maße)?
+fn is_platform_change(action: Option<&Action>) -> bool {
+    matches!(
+        action,
+        Some(Action::SliceConfig(
+            SliceConfigAction::Platform(..) | SliceConfigAction::PlatformSize(_) | SliceConfigAction::PlatformResolution(_)
+        ))
+    )
+}
+
 impl<'a> HistoryRef<'a> {
     pub fn undo(&mut self) {
         let stand = matches!(self.history.back(), Some(Action::ModelState { .. }));
         // ORSA: ein wiederhergestelltes Modell ist danach ausgewählt (wie vor dem Löschen)
         let restored = restored_by_undo(self.history.back());
+        let platform = is_platform_change(self.history.back());
         let app = &mut *self.app;
         app.history.undo_in(&mut app.project);
+        if platform {
+            crate::interface::printer_select::sync_after_history(app);
+        }
         if let Some(id) = restored
             && app.project.models.iter().any(|m| m.id == id)
         {
@@ -471,8 +487,12 @@ impl<'a> HistoryRef<'a> {
 
     pub fn redo(&mut self) {
         let stand = matches!(self.future.back(), Some(Action::ModelState { .. }));
+        let platform = is_platform_change(self.future.back());
         let app = &mut *self.app;
         app.history.redo_in(&mut app.project);
+        if platform {
+            crate::interface::printer_select::sync_after_history(app);
+        }
         if stand {
             app.state.selected_supports.clear();
             if let Some(live) = app.live.as_mut() {
@@ -610,6 +630,7 @@ impl SliceConfigAction {
     pub fn description(&self) -> ActionDescription {
         match self {
             Self::Mode(_) => ActionDescription::new(tr!("Changed Slice Mode")),
+            Self::Platform(..) => ActionDescription::new(tr!("Changed Printer")),
             Self::PlatformResolution(_) => ActionDescription::new(tr!("Changed Platform Resolution")),
             Self::PlatformSize(_) => ActionDescription::new(tr!("Changed Platform Size")),
             Self::SliceHeight(_) => ActionDescription::new(tr!("Changed Slice Height")),
@@ -630,6 +651,15 @@ impl SliceConfigAction {
 
         Some(match self {
             Self::Mode(mode) => Self::Mode(mem::replace(&mut slice_config.mode, mode)),
+            Self::Platform(resolution, size) => {
+                let old = Self::Platform(
+                    mem::replace(&mut slice_config.platform_resolution, resolution),
+                    mem::replace(&mut slice_config.platform_size, size),
+                );
+                // ORSA: „außerhalb des Bauraums“ passend zur zurückgeholten Platte
+                (app.models.iter_mut()).for_each(|m| m.update_oob(&size));
+                old
+            }
             Self::PlatformResolution(resolution) => Self::PlatformResolution(mem::replace(
                 &mut slice_config.platform_resolution,
                 resolution,

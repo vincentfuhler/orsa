@@ -791,11 +791,18 @@ fn print_tab(app: &mut App, ui: &mut Ui) {
     let raster = export.as_ref().is_some_and(|e| e.0.mode == SliceMode::Raster);
 
     group(ui, tr!("File"), |ui| {
+        // ORSA: Format des gewählten Druckers (unbekannt: .goo wie bisher)
+        let printer_format = crate::interface::printer_select::output_format(app);
         let (label, format) = match export.as_ref().map(|e| e.0.mode) {
-            Some(SliceMode::Vector) => (tr!("Save as .svg"), Format::Vector(VectorFormat::Svg)),
-            _ => (tr!("Save as .goo"), Format::Raster(RasterFormat::Goo)),
+            Some(SliceMode::Vector) => (tr!("Save as .svg").to_owned(), Format::Vector(VectorFormat::Svg)),
+            _ => (
+                tr!("Save as {format}").replace("{format}", &crate::core::config::printers::format_label(printer_format)),
+                Format::Raster(printer_format),
+            ),
         };
-        let save = primary(ui, icon!("goo"), label, export.is_some()).on_disabled_hover_text(tr!("Slice first."));
+        let save = primary(ui, icon!("goo"), &label, export.is_some())
+            .on_hover_text(tr!("File format of the chosen printer. Other formats under “Other Formats”."))
+            .on_disabled_hover_text(tr!("Slice first."));
         if save.clicked()
             && let Some((config, preview, data, _)) = export.clone()
         {

@@ -62,4 +62,3 @@
 "3D Graphics" = "3D-Grafik"
 "There were (potential) slicing defects detected on {layers}. Try using the mesh repair tool and slicing again." = "Auf {layers} wurden (mögliche) Slice-Fehler erkannt. Reparieren Sie das Netz (Modell › Netz › Reparieren) und slicen Sie erneut."
 "ORSA is based on mslicer by Connor Slade (GPL-3.0), a high-performance, open-source slicer for MSLA resin printers." = "ORSA basiert auf mslicer von Connor Slade (GPL-3.0), einem schnellen Open-Source-Slicer für MSLA-Harzdrucker."
-"ORSA is not affiliated with Anthropic. The assistant uses your own Claude subscription." = "ORSA ist nicht mit Anthropic verbunden. Der Assistent nutzt das eigene Claude-Abo."

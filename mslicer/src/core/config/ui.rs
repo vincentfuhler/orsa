@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const B_PER_MIB: usize = 0x100000;
 /// ORSA: aktueller Stand von [`UiConfig::config_revision`] (siehe `Config::upgrade`).
-pub const CONFIG_REVISION: u32 = 2;
+pub const CONFIG_REVISION: u32 = 3;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
