@@ -108,6 +108,18 @@ pub enum Action {
         regen: Vec<ModelId>,
         merge_until: Option<Instant>,
     },
+    /// ORSA: mehrere Modelle in EINEM Schritt eingefügt (Kalibrier-Testkörper), optional mit
+    /// eigener Sammlung. Rückgängig entfernt alle zusammen.
+    ModelsAdded {
+        ids: Vec<ModelId>,
+        collection: Option<CollectionId>,
+    },
+    /// ORSA: Gegenstück zu [`Action::ModelsAdded`]: die entfernten Modelle (mit Index) und
+    /// ihre Sammlung.
+    ModelsRemoved {
+        models: Vec<(usize, Model)>,
+        collection: Option<(usize, Collection)>,
+    },
 }
 
 /// ORSA: Anlass eines [`Action::ModelState`] (Beschriftung im Verlauf).
@@ -327,6 +339,7 @@ impl History {
         let skip = match &action {
             Action::ModelRemoved { model, .. } => too_big(model),
             Action::ModelsReplaced { models, .. } => models.iter().any(too_big),
+            Action::ModelsRemoved { models, .. } => models.iter().any(|(_, m)| too_big(m)),
             _ => false,
         };
         if skip {
@@ -424,10 +437,11 @@ impl History {
     pub fn memory_size(&self, loaded_models: &HashMap<MeshId, usize>) -> usize {
         let mut models = 0;
         for action in self.history.iter().chain(self.future.iter()) {
-            let held: &[Model] = match action {
-                Action::ModelRemoved { model, .. } => std::slice::from_ref(&**model),
-                Action::ModelsReplaced { models, .. } => models,
-                _ => &[],
+            let held: Vec<&Model> = match action {
+                Action::ModelRemoved { model, .. } => vec![&**model],
+                Action::ModelsReplaced { models, .. } => models.iter().collect(),
+                Action::ModelsRemoved { models, .. } => models.iter().map(|(_, m)| m).collect(),
+                _ => Vec::new(),
             };
             for model in held {
                 if !loaded_models.contains_key(&model.mesh.mesh_id()) {
@@ -543,6 +557,8 @@ impl Action {
                 let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
                 ActionDescription::new(tr!("Replaced Model")).with_extra(names.join(", "))
             }
+            Self::ModelsAdded { ids, .. } => ActionDescription::new(tr!("Added Models")).with_extra(ids.len().to_string()),
+            Self::ModelsRemoved { models, .. } => ActionDescription::new(tr!("Removed Models")).with_extra(models.len().to_string()),
             Self::CollectionAdded { .. } => ActionDescription::new(tr!("Created Collection")),
             Self::CollectionRemoved { collection, .. } => {
                 ActionDescription::new(tr!("Removed Collection")).with_extra(collection.name.clone())
@@ -609,6 +625,34 @@ impl Action {
                 let index = index.min(app.models.len());
                 app.models.insert(index, *model);
                 Some(Self::ModelAdded { id })
+            }
+            Self::ModelsAdded { ids, collection } => {
+                let mut models = Vec::new();
+                // von hinten, damit die Indizes beim Wiedereinfügen (vorwärts) stimmen
+                for index in (0..app.models.len()).rev() {
+                    if ids.contains(&app.models[index].id) {
+                        models.push((index, app.models.remove(index)));
+                    }
+                }
+                models.reverse();
+                let collection = collection.and_then(|id| {
+                    let index = app.collections.iter().position(|x| x.id == id)?;
+                    Some((index, app.collections.remove(index)))
+                });
+                (!models.is_empty() || collection.is_some()).then_some(Self::ModelsRemoved { models, collection })
+            }
+            Self::ModelsRemoved { models, collection } => {
+                let collection = collection.map(|(index, collection)| {
+                    let id = collection.id;
+                    app.collections.insert(index.min(app.collections.len()), collection);
+                    id
+                });
+                let mut ids = Vec::new();
+                for (index, model) in models {
+                    ids.push(model.id);
+                    app.models.insert(index.min(app.models.len()), model);
+                }
+                Some(Self::ModelsAdded { ids, collection })
             }
             Self::CollectionAdded { id } => {
                 let index = app.collections.iter().position(|x| x.id == id)?;

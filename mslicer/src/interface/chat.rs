@@ -19,7 +19,10 @@
 //!   „<Modell> · <Reiter>“ (geht als Kontext mit), Modell bzw. Laufzeit und runder Knopf ↑ / ■.
 //!   Enter sendet, ⇧Enter macht einen Zeilenumbruch.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use egui::{
     Align, Align2, Button, CentralPanel, CollapsingHeader, Color32, Context, CornerRadius,
@@ -29,12 +32,12 @@ use egui::{
 };
 use egui_phosphor::regular::{
     ARROW_DOWN, ARROW_RIGHT, ARROW_UP, CARET_DOWN, CARET_RIGHT, CHECK, COPY,
-    CROSSHAIR_SIMPLE, DOTS_THREE,
+    CROSSHAIR_SIMPLE, DOTS_THREE, PAPERCLIP,
     PLUGS_CONNECTED, STOP, X,
 };
 
 use crate::{
-    core::{App, project::model::ModelId},
+    core::{App, project::model::{ModelId, ToolPart}},
     interface::{
         cards::{self, ASSIST_YELLOW},
         face_pick,
@@ -45,9 +48,10 @@ use crate::{
     },
     system::{
         assistant_chat::{
-            AssistantChat, ChatEntry, ChatError, ChatStatus, Connection, INSTALL_URL,
-            short_tool_name,
+            AssistantChat, Attachment, ChatEntry, ChatError, ChatStatus, Connection, INSTALL_URL,
+            Notified, short_tool_name,
         },
+        chat_attachments,
         live::{self, Live, LogLevel},
         live_query::TipAction,
     },
@@ -94,6 +98,12 @@ pub struct ChatUi {
     was_collapsed: bool,
     /// Anmeldung läuft über das Terminal (Hinweis „/login“ mit Kopierknopf)
     terminal_login: bool,
+    /// ORSA: angehängte, noch nicht gesendete Dateien (Kopien in `uploads/`)
+    attachments: Vec<Attachment>,
+    /// ORSA: Meldung zum letzten Anhängen (zu groß, falscher Typ …)
+    attach_error: Option<String>,
+    /// ORSA: im Dateidialog gewählte Dateien, die [`ui`] im nächsten Frame anhängt
+    picked: Vec<PathBuf>,
 }
 
 // ---------------------------------------------------------------- Klick-Schutz und -Protokoll
@@ -238,16 +248,82 @@ pub fn send(app: &mut App, ctx: &Context, text: &str, via_button: bool) -> bool 
 
 /// Wie [`send`]; im Verlauf steht `shown` statt `text` (Antwort auf eine Rückfrage).
 fn send_shown(app: &mut App, ctx: &Context, text: &str, via_button: bool, shown: Option<&str>) -> bool {
+    send_files(app, ctx, text, via_button, shown, &[])
+}
+
+/// ORSA: Wie [`send_shown`], mit angehängten Dateien.
+fn send_files(
+    app: &mut App,
+    ctx: &Context,
+    text: &str,
+    via_button: bool,
+    shown: Option<&str>,
+    attachments: &[Attachment],
+) -> bool {
     if live::blocked(app).is_some() {
         return false; // kein Lauf ins Leere
     }
     let full = match active_reference(app, ctx) {
-        Some(r) => format!("{} {}", r.prefix(), text.trim()),
+        Some(r) => format!("{} {}", r.prefix(), text.trim()).trim_end().to_owned(),
         None => text.to_owned(),
     };
     app.config.ui.assistant_collapsed = false;
     app.state.chat.scroll_to_end = true;
-    app.assistant_chat.send_shown(&full, via_button, shown).is_ok()
+    app.assistant_chat.send_message(&full, via_button, shown, attachments).is_ok()
+}
+
+/// ORSA: Meldet Claude ein Ereignis der App, auch während es arbeitet
+/// ([`AssistantChat::notify`]); frei mit Bezug wie [`send`]. `true`: als eigene Blase im
+/// Verlauf (sonst sieht der Nutzer es nur an der Systemzeile bzw. Antwort des Vorschlags).
+pub fn notify(app: &mut App, ctx: &Context, text: &str) -> bool {
+    if !usable(app) {
+        return false;
+    }
+    match app.assistant_chat.is_busy() {
+        false => send(app, ctx, text, true),
+        true => app.assistant_chat.notify(text) == Ok(Notified::Sent),
+    }
+}
+
+/// ORSA: Dateien an die nächste Nachricht hängen (Drag & Drop, Dateidialog): Kopie nach
+/// `<Arbeitsverzeichnis>/uploads/`; Fehler (zu groß, falscher Typ) stehen unter dem Eingabefeld.
+pub fn attach_files(app: &mut App, paths: impl IntoIterator<Item = PathBuf>) {
+    let cwd = app.assistant_chat.working_dir();
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let st = &mut app.state.chat;
+    st.attach_error = None;
+    for path in paths {
+        match chat_attachments::stage(&cwd, &path, &stamp) {
+            Ok(a) => {
+                tracing::info!("Chat attachment: {} → {}", path.display(), a.rel);
+                st.attachments.push(a);
+            }
+            Err(err) => {
+                tracing::warn!("Chat attachment: {}", err.message());
+                st.attach_error = Some(err.message());
+            }
+        }
+    }
+    st.focus = true;
+    app.config.ui.assistant_collapsed = false;
+}
+
+/// ORSA: Teilt fallengelassene Dateien in Anhänge für den Chat (PDF, Bild, Tabelle – nur mit
+/// eingeschaltetem Assistenten) und den Rest (Modelle, Projekte, Slices).
+pub fn split_attachable(app: &App, paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    match app.config.ui.assistant {
+        true => paths.into_iter().partition(|p| chat_attachments::is_attachable(p)),
+        false => (Vec::new(), paths),
+    }
+}
+
+/// Dateidialog „Datei anhängen …“; die Auswahl hängt [`ui`] im nächsten Frame an.
+fn pick_attachments(app: &mut App) {
+    use crate::task::MultiFileDialog;
+    app.tasks.add(MultiFileDialog::pick_files(
+        (tr!("Datasheet, image or table"), chat_attachments::EXTENSIONS),
+        |app, paths, _| app.state.chat.picked.extend(paths.into_iter().map(Path::to_path_buf)),
+    ));
 }
 
 /// Setzt `text` ins Eingabefeld (⌥-Klick auf einen Assistenten-Knopf), ohne zu senden.
@@ -313,6 +389,10 @@ pub fn ui(app: &mut App, ctx: &Context) {
     }
     shortcut(app, ctx);
     auth_checks(app, ctx);
+    let picked = std::mem::take(&mut app.state.chat.picked);
+    if !picked.is_empty() {
+        attach_files(app, picked);
+    }
     let len = app.assistant_chat.entries().len();
     app.state.chat.seen = app.state.chat.seen.min(len);
     if app.config.ui.assistant_collapsed {
@@ -505,7 +585,7 @@ fn strip(app: &mut App, ctx: &Context) {
 }
 
 /// Breite der Leiste aus dem gespeicherten Anteil (300 px bis 50 % des Fensters).
-fn panel_width(frac: f32, total: f32) -> f32 {
+pub(crate) fn panel_width(frac: f32, total: f32) -> f32 {
     let frac = if frac.is_finite() && frac > 0.0 { frac } else { 1.0 / 3.0 };
     (frac.min(MAX_FRAC) * total).clamp(MIN_WIDTH, (total * MAX_FRAC).max(MIN_WIDTH))
 }
@@ -642,7 +722,7 @@ fn header(app: &mut App, ui: &mut Ui) {
                     .changed()
                     .then(|| action = Some(HeadAction::Logs(logs)));
                 ui.button(tr!("Collapse Bar"))
-                    .on_hover_text("⌘J")
+                    .on_hover_text(crate::interface::keybinds::command_label("J"))
                     .clicked()
                     .then(|| action = Some(HeadAction::Collapse));
                 ui.separator();
@@ -872,9 +952,10 @@ fn transcript_text(entries: &[ChatEntry]) -> String {
         match e {
             // Zwischenbemerkung wie ein Schritt
             ChatEntry::Assistant(text) if notes[i] => out.push(format!("  · {}", text.trim())),
-            ChatEntry::User { text, shown, .. } => {
+            ChatEntry::User { text, shown, attachments, .. } => {
                 let text = shown.as_deref().unwrap_or(text);
-                out.push(format!("{}: {text}", tr!("You")))
+                let files: String = attachments.iter().map(|a| format!(" [{}]", a.name)).collect();
+                out.push(format!("{}: {text}{files}", tr!("You")))
             }
             ChatEntry::Assistant(text) => out.push(format!("Claude: {text}")),
             ChatEntry::ToolCall { name, input, .. } => {
@@ -906,10 +987,14 @@ fn transcript_text(entries: &[ChatEntry]) -> String {
 enum Act {
     /// Vorschlags-Chip: wie eine getippte Nachricht senden
     Send(String, Origin),
+    /// ORSA (Tankreinigung T1/T5): Chip „Tank reinigen“ – Dialog öffnen (Reiter vorgegeben oder
+    /// nach Stand) und, falls der Chat bereit ist, den Satz an Claude schicken
+    TankCleaning(String, Option<crate::interface::tank_cleaning::Tab>, Origin),
     /// Antwort auf den Vorschlag (Index, Antwort, Titel, Herkunft des Klicks)
     Answer(usize, String, String, Origin),
-    /// Nachricht unverändert erneut senden (Text inkl. Bezug, über Knopf, angezeigter Text)
-    Retry(String, bool, Option<String>),
+    /// Nachricht unverändert erneut senden (Text inkl. Bezug, über Knopf, angezeigter Text,
+    /// Anhänge)
+    Retry(String, bool, Option<String>, Vec<Attachment>),
     /// Karten-Chip: in den Reiter springen
     Jump(String),
     Restore,
@@ -953,12 +1038,13 @@ fn history(app: &mut App, ui: &mut Ui) {
             });
     } else {
         let can_restore = app.live.as_ref().is_some_and(Live::has_previous_scene);
+        let preview_open = app.live.as_ref().is_some_and(|l| l.preview().is_some());
         transcript(
             ui,
             &app.assistant_chat,
             &mut app.state.chat,
             can_restore,
-            app.history.state(),
+            (app.history.state(), preview_open),
             &undone,
             &mut acts,
         );
@@ -974,6 +1060,11 @@ fn history(app: &mut App, ui: &mut Ui) {
                 let sent = send(app, &ctx, &text, false);
                 tracing::info!("Starter suggestion \"{text}\" ({origin}){}", if sent { "" } else { " – not sent" });
             }
+            Act::TankCleaning(text, tab, origin) => {
+                crate::interface::tank_cleaning::open(app, tab);
+                let sent = usable(app) && !app.assistant_chat.is_busy() && send(app, &ctx, &text, false);
+                tracing::info!("Tank cleaning suggestion \"{text}\" ({origin}){}", if sent { "" } else { " – dialog only" });
+            }
             Act::Answer(index, choice, title, origin) => {
                 tracing::info!("Answer to question \"{title}\": \"{choice}\" ({origin})");
                 // „In der 3D-Ansicht wählen“: Wahlmodus starten; die Nachricht an Claude
@@ -988,17 +1079,25 @@ fn history(app: &mut App, ui: &mut Ui) {
                     Some(TipAction::DiscardPreview) => crate::interface::scene_hints::preview_message(app, false),
                     _ => format!("{choice} ({}: {title})", tr!("Suggestion")),
                 };
+                let outcome = match app.assistant_chat.tip_action(index, &choice) {
+                    Some(TipAction::ApplyPreview) => Some(true),
+                    Some(TipAction::DiscardPreview) => Some(false),
+                    _ => None,
+                };
                 // die eigene Blase zeigt nur die gewählte Antwort, Claude bekommt die Frage dazu
                 if send_shown(app, &ctx, &text, false, Some(&choice)) {
                     app.assistant_chat.answer_tip(index, &choice);
+                    if outcome.is_some() {
+                        app.assistant_chat.set_preview_outcome(outcome);
+                    }
                 }
             }
-            Act::Retry(text, via_button, shown) => {
+            Act::Retry(text, via_button, shown, attachments) => {
                 if live::blocked(app).is_some() {
                     continue;
                 }
                 app.state.chat.scroll_to_end = true;
-                let _ = app.assistant_chat.send_shown(&text, via_button, shown.as_deref());
+                let _ = app.assistant_chat.send_message(&text, via_button, shown.as_deref(), &attachments);
             }
             Act::Jump(tab) => {
                 if let Some(tab) = tab_from_key(&tab) {
@@ -1066,16 +1165,62 @@ fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             ui.add_space(4.0);
             let question = tr!("What can ORSA do?");
             starter_chip(ui, question, enabled, acts);
-            if ui.add(chip(tr!("Import model …"))).on_hover_text("⌘I").clicked() {
+            if ui.add(chip(tr!("Import model …"))).on_hover_text(crate::interface::keybinds::command_label("I")).clicked() {
                 acts.push(Act::Import);
             }
+            // ORSA (Tankreinigung T1): Wartung geht auch ohne Modell
+            tank_chip(ui, tr!("Clean the resin tank"), None, acts);
             return;
         };
-        for sentence in ribbon::suggestions(ribbon::active_tab(ui.ctx()))
+        // ORSA (K1-4): Werkzeugteile gewählt (Kalibrier-Testkörper, Griff) – passende Vorschläge
+        // statt „Bewerte das Netz …“, „Prüfe die Stützen …“
+        let tools = tool_part_kinds(app);
+        if !tools.is_empty() {
+            for kind in tools {
+                match kind {
+                    ToolPart::CalibrationBody => starter_chip(ui, tr!("How do I set the exposure times on the printer?"), enabled, acts),
+                    ToolPart::TankGrip => tank_chip(ui, tr!("How do I clean the tank?"), Some(crate::interface::tank_cleaning::Tab::Clean), acts),
+                }
+            }
+            return;
+        }
+        let tab = ribbon::active_tab(ui.ctx());
+        for sentence in ribbon::suggestions(tab)
             .into_iter()
             .take(SUGGESTIONS)
         {
             starter_chip(ui, &sentence.replace("{model}", &model), enabled, acts);
+        }
+        if tab == RibbonTab::Tools {
+            tank_chip(ui, tr!("Clean the resin tank"), None, acts);
+        }
+    });
+}
+
+/// ORSA (K1-4): Arten der gewählten Werkzeugteile (ohne Auswahl: die des Modells, auf das sich
+/// die Kennzahlen beziehen), je Art einmal.
+fn tool_part_kinds(app: &App) -> Vec<ToolPart> {
+    let selected: Vec<ModelId> = app.state.selected.selected_models().collect();
+    let mut kinds: Vec<ToolPart> = if selected.is_empty() {
+        cards::focus_model(app).and_then(|i| app.project.models[i].tool_part).into_iter().collect()
+    } else {
+        app.project.models.iter().filter(|m| selected.contains(&m.id)).filter_map(|m| m.tool_part).collect()
+    };
+    kinds.sort_by_key(|k| k.key());
+    kinds.dedup();
+    kinds
+}
+
+/// ORSA (Tankreinigung T1): Chip „Tank reinigen“ – immer bedienbar (öffnet den Dialog auch ohne
+/// Chat), feste Id aus dem Text, Klick erst nach [`ARM_DELAY`].
+fn tank_chip(ui: &mut Ui, text: &str, tab: Option<crate::interface::tank_cleaning::Tab>, acts: &mut Vec<Act>) {
+    let chip = Button::new(RichText::new(text).size(12.5))
+        .wrap()
+        .corner_radius(CornerRadius::same(12));
+    keyed(ui, ("orsa_chat_starter", text), |ui| {
+        let resp = ui.add(chip).on_hover_text(tr!("Opens the tank cleaning guide; Claude explains the steps."));
+        if let Some(origin) = armed_click(ui, &resp, &format!("Tank cleaning suggestion \"{text}\"")) {
+            acts.push(Act::TankCleaning(text.to_owned(), tab, origin));
         }
     });
 }
@@ -1539,13 +1684,14 @@ fn transcript_area() -> ScrollArea {
         .auto_shrink([false, false])
 }
 
-/// `scene` = aktueller Inhalts-Stand der Szene ([`crate::core::history::History::state`]).
+/// `scene` = aktueller Inhalts-Stand der Szene ([`crate::core::history::History::state`]) und ob
+/// eine Lage-Vorschau offen ist.
 fn transcript(
     ui: &mut Ui,
     chat: &AssistantChat,
     st: &mut ChatUi,
     can_restore: bool,
-    scene: u64,
+    (scene, preview_open): (u64, bool),
     undone: &std::collections::HashSet<usize>,
     acts: &mut Vec<Act>,
 ) {
@@ -1573,13 +1719,16 @@ fn transcript(
             for i in display_order(entries) {
                 let e = &entries[i];
                 match e {
-                    ChatEntry::User { text, via_button, shown } => {
-                        last_user = Some((text, *via_button, shown.as_deref()));
+                    ChatEntry::User { text, via_button, shown, attachments } => {
+                        last_user = Some((text, *via_button, shown.as_deref(), attachments));
                         // Bezug nur zeigen, wenn er sich seit der letzten eigenen Nachricht geändert hat
                         let context = split_context(text).0;
                         let show_context = context.is_some() && context != last_context;
                         last_context = context.or(last_context);
-                        user_bubble(ui, text, shown.as_deref(), *via_button, show_context);
+                        attachment_chips(ui, attachments, acts);
+                        if !split_context(text).1.trim().is_empty() || shown.is_some() {
+                            user_bubble(ui, text, shown.as_deref(), *via_button, show_context);
+                        }
                     }
                     // Zwischenbemerkung: steht im Schritte-Block
                     ChatEntry::Assistant(_) if notes[i] => {}
@@ -1611,14 +1760,25 @@ fn transcript(
                         ..
                     } => {
                         let restore = can_restore && Some(i) == last_tip;
+                        // ORSA: Vorschau schon entschieden (auch während Claude noch arbeitet) →
+                        // „✓ Bereits übernommen“ statt Knöpfen
+                        let settled = preview_settled(e, preview_open, chat.preview_outcome());
+                        let answer = answer.as_deref().or(match settled {
+                            Some(Settled::Done(label)) => Some(label),
+                            _ => None,
+                        });
+                        let inactive = match settled {
+                            Some(Settled::NoPreview) => Some(Inactive::NoPreview),
+                            _ => tip_inactive(entries, i, scene),
+                        };
                         let tip = TipView {
                             index: i,
                             title,
                             kind,
                             text,
                             options,
-                            answer: answer.as_deref(),
-                            inactive: tip_inactive(entries, i, scene),
+                            answer,
+                            inactive,
                         };
                         tip_block(ui, &tip, busy, restore, acts);
                     }
@@ -1650,7 +1810,7 @@ fn transcript(
 }
 
 /// Gesendete eigene Nachricht für „Erneut senden“: Text inkl. Bezug, über Knopf, angezeigter Text.
-type Sent<'a> = (&'a str, bool, Option<&'a str>);
+type Sent<'a> = (&'a str, bool, Option<&'a str>, &'a [Attachment]);
 
 /// Eigene Nachricht: rechtsbündig mit hellem Grund; Bezug (nur wenn `show_context`) klein darüber,
 /// „über Knopf“ darunter. `shown` ersetzt den Text (ohne Bezug) in der Blase.
@@ -1679,6 +1839,76 @@ fn user_bubble(ui: &mut Ui, text: &str, shown: Option<&str>, via_button: bool, s
             ui.label(RichText::new(tr!("via button")).size(11.0).color(weak));
         }
     });
+}
+
+/// ORSA: Angehängte Dateien einer eigenen Nachricht als Chips „📎 Name“ (rechtsbündig über der
+/// Blase); Klick zeigt die Kopie im Finder.
+fn attachment_chips(ui: &mut Ui, attachments: &[Attachment], acts: &mut Vec<Act>) {
+    if attachments.is_empty() {
+        return;
+    }
+    ui.with_layout(Layout::top_down(Align::Max), |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for a in attachments {
+            let chip = Button::new(RichText::new(format!("{PAPERCLIP} {}", a.name)).size(12.0))
+                .corner_radius(CornerRadius::same(10));
+            let resp = ui.add(chip).on_hover_text(format!(
+                "{}\n{}",
+                a.rel,
+                tr!("Click to show it in the Finder.")
+            ));
+            if resp.clicked() {
+                acts.push(Act::Reveal(a.path.to_string_lossy().into_owned()));
+            }
+        }
+    });
+}
+
+/// ORSA: Noch nicht gesendete Anhänge im Eingabekasten, je mit × zum Entfernen. → Index des
+/// entfernten Anhangs.
+fn staged_chips(ui: &mut Ui, attachments: &[Attachment]) -> Option<usize> {
+    let weak = ui.visuals().weak_text_color();
+    let mut removed = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for (i, a) in attachments.iter().enumerate() {
+            Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin { left: 8, right: 4, top: 1, bottom: 1 })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new(PAPERCLIP).size(11.5).color(weak));
+                        ui.add(Label::new(RichText::new(&a.name).size(11.5)).truncate())
+                            .on_hover_text(&a.rel);
+                        let remove = Button::new(RichText::new(X).size(11.5)).frame(false).small();
+                        let resp = keyed(ui, ("orsa_chat_attachment", &a.rel), |ui| ui.add(remove));
+                        let label = format!("{}: {}", tr!("Remove attachment"), a.name);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+                        if resp.on_hover_text(tr!("Remove attachment")).clicked() {
+                            removed = Some(i);
+                        }
+                    });
+                });
+        }
+    });
+    removed
+}
+
+/// ORSA: Knopf „📎“ (Datei anhängen …) links unten im Eingabekasten.
+fn attach_button(ui: &mut Ui) -> bool {
+    keyed(ui, "orsa_chat_attach", |ui| {
+        let weak = ui.visuals().weak_text_color();
+        let button = Button::new(RichText::new(PAPERCLIP).size(14.0).color(weak)).frame(false).small();
+        let resp = ui.add(button);
+        let label = tr!("Attach File…");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        let resp = resp
+            .on_hover_text(tr!("Attach a datasheet (PDF), image or table (CSV, XLSX) – or drop it onto the chat. Claude reads the values and can save them as a resin profile."))
+            .on_hover_cursor(CursorIcon::PointingHand);
+        armed_click(ui, &resp, "Attach file").is_some()
+    })
 }
 
 /// Systemereignis: kleine graue Zeile mittig.
@@ -1721,10 +1951,10 @@ fn not_sent_row(ui: &mut Ui, retry: Option<Sent>, acts: &mut Vec<Act>) {
             None => tr!("Not sent – Claude is not connected"),
         };
         ui.add(Label::new(RichText::new(text).size(12.0).color(weak)).wrap());
-        if let Some((text, via_button, shown)) = retry
+        if let Some((text, via_button, shown, attachments)) = retry
             && ui.small_button(tr!("Resend")).clicked()
         {
-            acts.push(Act::Retry(text.to_owned(), via_button, shown.map(str::to_owned)));
+            acts.push(Act::Retry(text.to_owned(), via_button, shown.map(str::to_owned), attachments.to_vec()));
         }
     });
 }
@@ -1755,10 +1985,10 @@ fn error_row(ui: &mut Ui, index: usize, err: &ChatError, retry: Option<Sent>, ac
                         ui.add(Label::new(RichText::new(rest.trim()).monospace().size(11.0).color(weak)).wrap());
                     });
             }
-            if let Some((text, via_button, shown)) = retry
+            if let Some((text, via_button, shown, attachments)) = retry
                 && ui.button(tr!("Try Again")).clicked()
             {
-                acts.push(Act::Retry(text.to_owned(), via_button, shown.map(str::to_owned)));
+                acts.push(Act::Retry(text.to_owned(), via_button, shown.map(str::to_owned), attachments.to_vec()));
             }
         });
 }
@@ -1797,6 +2027,33 @@ enum Inactive {
     SceneChanged,
     /// Eine neuere Rückfrage ersetzt sie
     Replaced,
+    /// ORSA: Lage-Vorschau-Frage, aber keine Vorschau offen (Entscheidung unbekannt)
+    NoPreview,
+}
+
+/// ORSA: Zustand einer offenen Lage-Vorschau-Frage, wenn keine Vorschau mehr offen ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Settled {
+    /// Schon entschieden: Anzeige statt Knöpfen („Bereits übernommen“)
+    Done(&'static str),
+    /// Keine Vorschau offen, Entscheidung unbekannt: Knöpfe gesperrt
+    NoPreview,
+}
+
+/// ORSA: Ist die Vorschau, die die Frage `entry` anbietet, schon entschieden? Gilt auch für eine
+/// Frage, die Claude erst danach (noch ohne die Meldung) erneut stellt. `outcome`:
+/// [`AssistantChat::preview_outcome`].
+fn preview_settled(entry: &ChatEntry, preview_open: bool, outcome: Option<bool>) -> Option<Settled> {
+    let ChatEntry::Tip { actions, answer: None, .. } = entry else { return None };
+    let offers_preview = (actions.iter().flatten()).any(|a| matches!(a, TipAction::ApplyPreview | TipAction::DiscardPreview));
+    if !offers_preview || preview_open {
+        return None;
+    }
+    Some(match outcome {
+        Some(true) => Settled::Done(tr!("Already applied")),
+        Some(false) => Settled::Done(tr!("Already discarded")),
+        None => Settled::NoPreview,
+    })
 }
 
 /// Gelten die Antwortknöpfe der Rückfrage `index` noch? `scene` = aktueller Stand der Szene.
@@ -1883,6 +2140,10 @@ fn tip_block(ui: &mut Ui, tip: &TipView, busy: bool, restore: bool, acts: &mut V
                 Inactive::Replaced => (
                     tr!("Replaced by a newer question"),
                     tr!("Claude has asked a newer question; answer that one or write in the chat."),
+                ),
+                Inactive::NoPreview => (
+                    tr!("No placement preview open"),
+                    tr!("The preview has already been closed. Ask Claude again or answer in the chat."),
                 ),
             });
             // feste Ids aus Eintrag, Frage und Optionen (nicht aus der Lage im Verlauf)
@@ -2617,7 +2878,7 @@ fn md_link(s: &str) -> Option<(&str, &str, &str)> {
     ))
 }
 
-/// Zeigt die Datei im Finder (macOS), sonst den Ordner.
+/// Zeigt die Datei im Finder (macOS) bzw. Explorer (Windows) markiert, sonst den Ordner.
 fn reveal(path: &str) {
     let path = match path.strip_prefix("~/") {
         Some(rest) => dirs::home_dir().map_or_else(|| PathBuf::from(path), |home| home.join(rest)),
@@ -2629,6 +2890,8 @@ fn reveal(path: &str) {
                 .arg("-R")
                 .arg(&path)
                 .status();
+        } else if cfg!(windows) && path.is_file() {
+            reveal_in_explorer(&path);
         } else {
             let dir = if path.is_dir() {
                 path.clone()
@@ -2639,6 +2902,19 @@ fn reveal(path: &str) {
         }
     });
 }
+
+/// Windows: `explorer /select,"<datei>"` (Explorer will die Anführungszeichen nach dem Komma,
+/// daher als Rohargument).
+#[cfg(windows)]
+fn reveal_in_explorer(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer")
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn();
+}
+
+#[cfg(not(windows))]
+fn reveal_in_explorer(_path: &Path) {}
 
 // ---------------------------------------------------------------- Eingabe
 
@@ -2700,7 +2976,10 @@ fn input(app: &mut App, ui: &mut Ui) {
     let mut dismiss = false;
     let mut restore = false;
     let mut settings = false;
+    let mut attach = false;
+    let mut unstage = None;
     let st = &mut app.state.chat;
+    let has_files = !st.attachments.is_empty();
     Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, if focused { ACCENT } else { line }))
@@ -2715,6 +2994,14 @@ fn input(app: &mut App, ui: &mut Ui) {
             ui.set_width(ui.available_width());
             if !enabled {
                 ui.disable();
+            }
+            if has_files {
+                unstage = staged_chips(ui, &st.attachments);
+                ui.add_space(2.0);
+            }
+            if let Some(err) = &st.attach_error {
+                let red = error_color(ui);
+                ui.add(Label::new(RichText::new(err).size(11.5).color(red)).wrap());
             }
             ScrollArea::vertical()
                 .id_salt("mslicer_ai_chat_input_scroll")
@@ -2753,6 +3040,7 @@ fn input(app: &mut App, ui: &mut Ui) {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                attach = attach_button(ui);
                 // Bezug-Chip links (höchstens so breit, dass rechts Platz bleibt)
                 let chip_w = (ui.available_width() - SEND_SIZE - 90.0).max(60.0);
                 if dismissed {
@@ -2767,7 +3055,7 @@ fn input(app: &mut App, ui: &mut Ui) {
                     dismiss = reference_chip(ui, &reference, chip_w);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (send, stop) = send_button(ui, busy, enabled && !st.input.trim().is_empty());
+                    let (send, stop) = send_button(ui, busy, enabled && (has_files || !st.input.trim().is_empty()));
                     submit |= send;
                     cancel = stop;
                     let status = Label::new(RichText::new(&status).size(11.5).color(weak))
@@ -2797,10 +3085,23 @@ fn input(app: &mut App, ui: &mut Ui) {
     if cancel {
         app.assistant_chat.cancel();
     }
-    if submit && enabled && !app.state.chat.input.trim().is_empty() {
+    if attach {
+        pick_attachments(app);
+    }
+    if let Some(i) = unstage {
+        let a = app.state.chat.attachments.remove(i);
+        chat_attachments::discard(&a);
+    }
+    let has_files = !app.state.chat.attachments.is_empty();
+    if submit && enabled && (has_files || !app.state.chat.input.trim().is_empty()) {
         let text = std::mem::take(&mut app.state.chat.input);
-        if !send(app, &ctx, &text, false) {
-            app.state.chat.input = text; // nicht gesendet (z. B. CLI-Fehler): Text bleibt stehen
+        let files = std::mem::take(&mut app.state.chat.attachments);
+        if send_files(app, &ctx, &text, false, None, &files) {
+            app.state.chat.attach_error = None;
+        } else {
+            // nicht gesendet (z. B. CLI-Fehler): Text und Anhänge bleiben stehen
+            app.state.chat.input = text;
+            app.state.chat.attachments = files;
         }
         app.state.chat.focus = true;
     }
@@ -3226,6 +3527,7 @@ mod tests {
                 text: "a".into(),
                 via_button: false,
                 shown: None,
+                attachments: vec![],
             },
             ChatEntry::Assistant("x".into()),
             call("1", "mcp__orsa__generate_supports"),
@@ -3241,6 +3543,7 @@ mod tests {
                 text: "b".into(),
                 via_button: true,
                 shown: None,
+                attachments: vec![],
             },
             call("4", "mcp__orsa__slice"),
         ];
@@ -3259,6 +3562,7 @@ mod tests {
             text: "a".into(),
             via_button: false,
             shown: None,
+            attachments: vec![],
         };
         let card = |tab: &str, title: &str| ChatEntry::Card {
             tab: tab.into(),
@@ -3302,7 +3606,7 @@ mod tests {
     /// Karten nach dem Zugende nachkommen; ältere Züge zeigen keine mehr.
     #[test]
     fn card_chips_only_at_the_last_turn() {
-        let user = || ChatEntry::User { text: "a".into(), via_button: false, shown: None };
+        let user = || ChatEntry::User { text: "a".into(), via_button: false, shown: None, attachments: vec![] };
         let card = |tab: &str, title: &str| ChatEntry::Card { tab: tab.into(), title: title.into() };
         let end = || ChatEntry::TurnEnd { duration: Duration::from_secs(1), is_error: false };
         let entries = vec![
@@ -3346,7 +3650,7 @@ mod tests {
     /// ihm am Ende des Zuges (auch hinter Karten und Systemzeilen) – fertig und noch laufend.
     #[test]
     fn question_stands_below_the_reasoning() {
-        let user = || ChatEntry::User { text: "a".into(), via_button: false, shown: None };
+        let user = || ChatEntry::User { text: "a".into(), via_button: false, shown: None, attachments: vec![] };
         let call = ChatEntry::ToolCall { id: "1".into(), name: "mcp__orsa__ask_choice".into(), input: String::new() };
         let result = ChatEntry::ToolResult { id: "1".into(), content: String::new(), is_error: false };
         let entries = vec![
@@ -3371,7 +3675,7 @@ mod tests {
     /// die Antwort, Begründungen vor Rückfragen und längere Texte bleiben sichtbar.
     #[test]
     fn interim_notes_move_into_the_steps() {
-        let user = || ChatEntry::User { text: "a".into(), via_button: false, shown: None };
+        let user = || ChatEntry::User { text: "a".into(), via_button: false, shown: None, attachments: vec![] };
         let call = |id: &str, name: &str| ChatEntry::ToolCall { id: id.into(), name: name.into(), input: String::new() };
         let result = |id: &str| ChatEntry::ToolResult { id: id.into(), content: String::new(), is_error: false };
         let end = || ChatEntry::TurnEnd { duration: Duration::from_secs(1), is_error: false };
@@ -3440,6 +3744,7 @@ mod tests {
             text: "Ja, kippen (Vorschlag: Gekippte Lage suchen?)".into(),
             via_button: false,
             shown: Some("Ja, kippen".into()),
+            attachments: vec![],
         }];
         let text = transcript_text(&entries);
         assert!(text.ends_with(": Ja, kippen"), "{text}");
@@ -3470,6 +3775,34 @@ mod tests {
         more.push(tip("Vorschau 2", preview(), None, Some(9)));
         assert_eq!(tip_inactive(&more, 0, 9), Some(Inactive::Replaced));
         assert_eq!(tip_inactive(&more, 4, 9), None, "eine Vorschau ersetzt keine Frage");
+    }
+
+    /// ORSA: Hat der Nutzer die Vorschau übernommen, während Claude noch arbeitete, und bietet
+    /// Claude danach erneut „Übernehmen“ an, steht an der Frage „✓ Bereits übernommen“ (grau,
+    /// ohne Knöpfe) – solange keine neue Vorschau offen ist.
+    #[test]
+    fn stale_preview_tip_renders_as_done() {
+        let preview = vec![Some(TipAction::ApplyPreview), Some(TipAction::DiscardPreview)];
+        let open = tip("Vorschau", preview.clone(), None, Some(1));
+        assert_eq!(preview_settled(&open, false, Some(true)), Some(Settled::Done(tr!("Already applied"))));
+        assert_eq!(preview_settled(&open, false, Some(false)), Some(Settled::Done(tr!("Already discarded"))));
+        assert_eq!(preview_settled(&open, false, None), Some(Settled::NoPreview));
+        assert_eq!(preview_settled(&open, true, Some(true)), None, "neue Vorschau offen: gilt");
+        let other = tip("Wie weiter?", vec![None, None], None, Some(1));
+        assert_eq!(preview_settled(&other, false, Some(true)), None, "keine Vorschau-Frage");
+        let answered = tip("Vorschau", preview, Some("Übernehmen"), Some(1));
+        assert_eq!(preview_settled(&answered, false, Some(true)), None, "schon beantwortet");
+
+        let options = vec![tr!("Apply").to_owned(), tr!("Discard").to_owned()];
+        let done = tr!("Already applied");
+        let view = TipView { answer: Some(done), ..tip_view("Vorschau", &options) };
+        let mut h = Ax::new();
+        let out = h.frame(0.0, vec![], |ui| tip_block(ui, &view, true, false, &mut Vec::new()));
+        let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+        let labels: Vec<String> = nodes.iter().filter_map(|(_, n)| n.label().or(n.value()).map(|l| l.to_string())).collect();
+        assert!(labels.iter().any(|l| l == &format!("{CHECK} {done}")), "{labels:?}");
+        let buttons = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button).count();
+        assert_eq!(buttons, 0, "keine Antwortknöpfe mehr");
     }
 
     // ------------------------------------------------------------ P1: kein Klick ohne Klick

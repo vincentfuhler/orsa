@@ -12,7 +12,21 @@ const INSTALL_PATH: &str = r"C:\Program Files\mslicer";
 const START_MENU_PATH: &str = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs";
 const EXECUTEABLE: &str = "mslicer.exe";
 
+/// ORSA: Windows-Ausgabe ist ein ZIP (`orsa.exe` mit `orsa-mcp.exe` und `orsa-mcp\` daneben,
+/// siehe `assistant_chat::AppLayout`). Der Installer von mslicer kopiert nur die eine exe nach
+/// `C:\Program Files\mslicer\mslicer.exe` und registriert „mslicer“ – das ließe den Assistenten
+/// ohne MCP-Server zurück. Deshalb aus: kein Startdialog, kein „Install“ im Datei-Menü, `--install`
+/// ohne Wirkung.
+// TODO(windows): eigener ORSA-Installer (ganzer Ordner, ProgId „ORSA“, Startmenü-Verknüpfung).
+pub const INSTALLER: bool = false;
+
 pub fn check_install(config: &mut Config, args: &Args) -> Result<()> {
+    if !INSTALLER {
+        if args.install {
+            tracing::warn!("--install is not supported by ORSA yet, ignoring.");
+        }
+        return Ok(());
+    }
     if args.install {
         install()?;
         return Ok(());

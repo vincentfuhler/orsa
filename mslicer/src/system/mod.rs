@@ -8,6 +8,8 @@ use egui::IconData;
 
 pub mod arguments;
 pub mod assistant_chat;
+pub mod chat_attachments;
+pub mod child_process;
 pub mod live;
 pub mod live_query;
 pub mod memory;

@@ -157,6 +157,15 @@ pub struct UiState {
     /// ORSA: Zeilen für den Chat-Verlauf aus Hintergrund-Aufgaben (z. B. „Löcher gebohrt: 2“),
     /// je mit dem Verlaufsschritt, zu dem sie gehören ([`crate::core::history::History::last_step`])
     pub chat_notes: Vec<(String, Option<u64>)>,
+    /// ORSA: Zonenraster der eingefügten Kalibrier-Testkörper (gezeichnet, solange eines der
+    /// Modelle da ist, siehe [`crate::core::calibration::CalibrationOverlay::active`])
+    pub calibration_overlay: Option<crate::core::calibration::CalibrationOverlay>,
+    /// ORSA: Raster-Vorschau des offenen Dialogs „Kalibrier-Testkörper“ (`None` = Einzelkörper,
+    /// kein Raster) mit dem Durchlauf, in dem sie zuletzt gesetzt wurde
+    pub calibration_preview: Option<(Option<crate::core::calibration::ZoneGrid>, u64)>,
+    /// ORSA (K1-1): Kamera, solange ein Dialog rechts steht (Kalibrier-Testkörper,
+    /// Tankreinigung): die Platte ist links daneben eingepasst, danach zurück
+    pub dialog_view: Option<crate::interface::popup::DialogView>,
 
     // slice preview
     pub preview_layer: usize,

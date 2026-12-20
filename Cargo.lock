@@ -3465,6 +3465,7 @@ dependencies = [
  "analyze",
  "anyhow",
  "asset_data",
+ "base64",
  "bitflags 2.9.4",
  "bytemuck",
  "chrono",
@@ -3498,6 +3499,7 @@ dependencies = [
  "open",
  "parking_lot",
  "poll-promise",
+ "quick-xml 0.37.5",
  "rand 0.10.2",
  "rayon",
  "remote_print",
@@ -3514,7 +3516,9 @@ dependencies = [
  "ureq",
  "wgpu",
  "windows-registry",
+ "windows-sys 0.61.2",
  "winres",
+ "zip",
 ]
 
 [[package]]

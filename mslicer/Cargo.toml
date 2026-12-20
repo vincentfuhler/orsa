@@ -21,6 +21,8 @@ holes = { path = "../../orsa-mcp/crates/holes" }
 
 ab_glyph.workspace = true
 anyhow.workspace = true
+# ORSA: Anhänge im Chat (base64-Blöcke, XLSX als CSV)
+base64 = "0.22"
 bitflags.workspace = true
 bytemuck.workspace = true
 chrono.workspace = true
@@ -31,13 +33,15 @@ dirs.workspace = true
 eframe.workspace = true
 egui-phosphor.workspace = true
 egui-wgpu.workspace = true
+quick-xml = "0.37.5"
+zip = { version = "7.2.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 egui.workspace = true
 egui_extras = { workspace = true, features = ["svg"] }
 egui_plot.workspace = true
 egui_tracing.workspace = true
 encase.workspace = true
 epaint_default_fonts.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["jpeg", "webp", "gif"] }
 imageproc.workspace = true
 itertools.workspace = true
 nalgebra.workspace = true
@@ -66,6 +70,8 @@ objc2-foundation = { version = "0.3.1", default-features = false, features = ["s
 
 [target.'cfg(windows)'.dependencies]
 windows-registry.workspace = true
+# ORSA: Job-Objekt für die Claude-CLI (beendet beim Abbruch auch node/MCP-Server)
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winres.workspace = true

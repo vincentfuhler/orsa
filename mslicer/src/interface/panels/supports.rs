@@ -228,6 +228,9 @@ pub fn generate_ask(project: &Project, model: usize) -> GenerateAsk {
 /// Mehr als [`ASK_LOCKED_ABOVE`] gesperrte Stützen: erst fragen, ob sie bleiben. Stützen vom
 /// Assistenten: erst fragen, ob seine Anpassungen verworfen werden sollen (⌘Z holt sie zurück).
 pub fn generate_support(app: &mut App, model: usize) {
+    if app.project.models[model].is_tool_part() {
+        return;
+    }
     let id = app.project.models[model].id;
     let (assistant, locked) = match generate_ask(&app.project, model) {
         GenerateAsk::No => {
@@ -281,6 +284,10 @@ pub fn generate_support(app: &mut App, model: usize) {
 pub fn start_generate(project: &mut Project, tasks: &mut TaskManager, model: ModelId, keep_locked: bool) {
     let params = project.support_config.params.clone();
     if let Some(model) = project.model(model) {
+        // ORSA: Werkzeugteile (Griff, Kalibrier-Testkörper) bleiben ohne Stützen
+        if model.is_tool_part() {
+            return;
+        }
         model.supports.error = None;
         tasks.add(GenerateSupports::generate(model, params, keep_locked));
     }

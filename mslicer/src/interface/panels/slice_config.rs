@@ -743,6 +743,12 @@ pub fn transition_tip() -> &'static str {
 }
 
 /// mslicer-ai: Belichtungszeiten für das Menüband (Slicen › Belichtung).
+/// ORSA: Belichtungszeit als Zahl wie im Feld des Menübands („2,55“, „2,5“, „30,0“) – dieselbe
+/// Darstellung nutzt die Ergebnis-Karte, damit beide Stellen nie verschieden runden.
+pub(crate) fn exposure_number(seconds: f64) -> String {
+    crate::i18n::format_number(seconds, 1..=3)
+}
+
 pub fn exposure_time_field(app: &mut App, ui: &mut Ui, bottom: bool) {
     let cfg = &mut app.project.slice_config;
     let (config, key) = if bottom {
@@ -752,6 +758,7 @@ pub fn exposure_time_field(app: &mut App, ui: &mut Ui, bottom: bool) {
     };
     let old = config.clone();
     let response = crate::interface::components::drag_value(config.exposure_time.raw_mut())
+        .custom_formatter(|v, _| exposure_number(v))
         .suffix(" s")
         .speed(0.1)
         .range(0.0..=f32::MAX)

@@ -34,6 +34,143 @@ pub struct Popup {
 
     close_button: bool,
     height: Option<f32>,
+    /// ORSA: rechts am Fensterrand statt in der Mitte, die Platte rückt links daneben
+    /// ([`dialog_view`]); verschiebbar
+    right: bool,
+}
+
+/// ORSA: Merkt die 3D-Ansicht des Frames (für Dialoge in der Kartenspalte, [`Popup::at_right`]).
+pub fn set_viewport_rect(ctx: &Context, rect: egui::Rect) {
+    ctx.data_mut(|d| d.insert_temp(viewport_id(), rect));
+}
+
+fn viewport_id() -> Id {
+    Id::new("orsa_popup_viewport_rect")
+}
+
+fn right_dialog_id() -> Id {
+    Id::new("orsa_popup_right_dialog_rect")
+}
+
+/// ORSA (K1-1): Lage des Dialogs rechts ([`Popup::at_right`]), falls einer in diesem oder dem
+/// vorigen Durchlauf gezeichnet wurde.
+pub fn right_dialog_rect(ctx: &Context) -> Option<egui::Rect> {
+    let (rect, pass) = ctx.data(|d| d.get_temp::<(egui::Rect, u64)>(right_dialog_id()))?;
+    (pass + 1 >= ctx.cumulative_pass_nr()).then_some(rect)
+}
+
+/// ORSA (K1-1): Kamera, solange ein Dialog rechts steht – die ganze Platte (samt Zonenraster und
+/// Beschriftung) ist in den Teil der 3D-Ansicht links davon eingepasst, den weder Karten noch der
+/// Dialog verdecken. Schließt der Dialog, gleitet die Kamera zurück, außer der Nutzer hat sie
+/// inzwischen selbst bewegt oder „Alles anzeigen“ steht an (Einfügen rahmt die neuen Teile ein).
+#[derive(Clone, Debug)]
+pub struct DialogView {
+    /// Kamera vor dem Öffnen (Ziel, Abstand)
+    saved: (nalgebra::Vector3<f32>, f32),
+    /// Zeitpunkt des Öffnens
+    since: std::time::Instant,
+    /// freier Bereich, in den zuletzt eingepasst wurde
+    free: Option<egui::Rect>,
+    /// der Nutzer hat die Kamera seit dem Öffnen bewegt: nicht mehr einpassen, nicht zurück
+    user: bool,
+}
+
+/// Abstand der Platte zu Karten, Dialog und Rändern (px).
+const PLATE_PAD: f32 = 24.0;
+/// Rand um die Platte (mm) für die Zonen-Beschriftung, die über die linke Kante ragen kann.
+const PLATE_LABEL_MM: f32 = 6.0;
+
+/// ORSA (K1-1): Jeden Frame aus der 3D-Ansicht (vor „Alles anzeigen“), `viewport` = Ansicht.
+pub(crate) fn dialog_view(app: &mut App, ctx: &Context, viewport: egui::Rect, now: std::time::Instant) {
+    let plate = app.project.slice_config.platform_size.map(|x| x.raw()).xy();
+    let projection = app.config.render.projection;
+    let dialog = right_dialog_rect(ctx);
+    update_dialog_view(&mut app.state, &app.camera, &app.config.ui, (projection, plate), viewport, dialog, now);
+}
+
+/// [`dialog_view`] ohne App (testbar): Kamera-Gleiten über `state.camera_fit`.
+pub(crate) fn update_dialog_view(
+    state: &mut UiState,
+    camera: &Camera,
+    ui: &crate::core::config::ui::UiConfig,
+    (projection, plate): (crate::core::config::render::Projection, nalgebra::Vector2<f32>),
+    viewport: egui::Rect,
+    dialog: Option<egui::Rect>,
+    now: std::time::Instant,
+) {
+    let Some(dialog) = dialog else {
+        if let Some(view) = state.dialog_view.take()
+            && !view.user
+            && !state.camera_fit.user_since(view.since)
+            && !state.pending_view_all
+        {
+            let (target, distance) = view.saved;
+            state.camera_fit.glide_to(camera, target, distance, now);
+        }
+        return;
+    };
+    let view = state.dialog_view.get_or_insert_with(|| DialogView {
+        saved: (camera.target, camera.distance),
+        since: now,
+        free: None,
+        user: false,
+    });
+    view.user |= state.camera_fit.user_since(view.since);
+    if view.user {
+        return;
+    }
+    let free = beside_dialog(crate::interface::cards::free_area_for(ui, viewport), dialog);
+    if view.free == Some(free) {
+        return;
+    }
+    view.free = Some(free);
+    if let Some((target, distance)) = plate_view(camera, projection, viewport, free, plate) {
+        state.camera_fit.glide_to(camera, target, distance, now);
+    }
+}
+
+/// Teil von `free`, den der Dialog `dialog` nicht verdeckt: die Seite neben ihm (über die ganze
+/// Höhe, wie bei den Karten).
+pub(crate) fn beside_dialog(mut free: egui::Rect, dialog: egui::Rect) -> egui::Rect {
+    let gap = crate::interface::cards::MARGIN;
+    if dialog.right() <= free.left() || dialog.left() >= free.right() {
+        return free;
+    }
+    if dialog.center().x >= free.center().x {
+        free.max.x = free.max.x.min(dialog.left() - gap);
+    } else {
+        free.min.x = free.min.x.max(dialog.right() + gap);
+    }
+    free
+}
+
+/// Ziel und Abstand der Kamera (Blickwinkel bleibt), mit denen die Platte `plate` (mm, Mitte im
+/// Ursprung) samt Beschriftungsrand ganz in `free` (Bildschirm, Teil von `viewport`) liegt.
+/// `None`, wenn dort zu wenig Platz ist.
+pub(crate) fn plate_view(
+    camera: &Camera,
+    projection: crate::core::config::render::Projection,
+    viewport: egui::Rect,
+    free: egui::Rect,
+    plate: nalgebra::Vector2<f32>,
+) -> Option<(nalgebra::Vector3<f32>, f32)> {
+    let free = free.shrink(PLATE_PAD).intersect(viewport);
+    if !(free.width() >= 60.0 && free.height() >= 60.0 && viewport.width() >= 8.0 && viewport.height() >= 8.0) {
+        return None;
+    }
+    let ndc = |p: egui::Pos2| {
+        nalgebra::Vector2::new(
+            (p.x - viewport.left()) / viewport.width() * 2.0 - 1.0,
+            1.0 - (p.y - viewport.top()) / viewport.height() * 2.0,
+        )
+    };
+    let r = plate.norm() / 2.0 + PLATE_LABEL_MM;
+    let mut fitted = camera.clone();
+    let aspect = viewport.width() / viewport.height();
+    let range = [ndc(free.left_bottom()), ndc(free.right_top())];
+    fitted
+        .fit_sphere(projection, aspect, nalgebra::Vector3::zeros(), r, range)
+        .then_some((fitted.target, fitted.distance))
 }
 
 pub struct PopupApp<'a> {
@@ -99,7 +236,7 @@ impl PopupManager {
     /// `keys`: Esc schließt ihn ohne Aktion (= Abbrechen), Return löst die primäre Aktion aus.
     /// Nicht, solange ein Menü oder Aufklapper offen ist (Esc schließt erst den) bzw. – für Return
     /// – ein Widget den Fokus hat (Textfeld; ein fokussierter Knopf reagiert selbst auf Return).
-    fn show(&mut self, ctx: &Context, app: &mut PopupApp, keys: bool) {
+    pub(crate) fn show(&mut self, ctx: &Context, app: &mut PopupApp, keys: bool) {
         let top = self.popups.len().checked_sub(1);
         let keys = keys && top.is_some() && !egui::Popup::is_any_open(ctx);
         let escape = keys && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -132,12 +269,22 @@ impl PopupManager {
             }
             let size = vec2(400.0, 0.0);
             // Titel als Fenstername: Bedienungshilfen nennen den Dialog (die Titelzeile bleibt aus)
-            Window::new(popup.title.clone())
+            let window = Window::new(popup.title.clone())
                 .id(popup.id)
                 .title_bar(false)
                 .resizable(false)
-                .default_size(size)
-                .default_pos((ctx.content_rect().size() - size).to_pos2() / 2.0)
+                .default_size(size);
+            // ORSA (K1-1): rechts oben am Fensterrand (über der Chat-Leiste, oben bündig mit der
+            // 3D-Ansicht); die Platte rückt links daneben ([`dialog_view`])
+            let window = if popup.right {
+                let content = ctx.content_rect();
+                let area = ctx.data(|d| d.get_temp::<egui::Rect>(viewport_id())).unwrap_or(content);
+                let margin = crate::interface::cards::MARGIN;
+                window.pivot(egui::Align2::RIGHT_TOP).default_pos(egui::pos2(content.right() - margin, area.top() + margin))
+            } else {
+                window.default_pos((ctx.content_rect().size() - size).to_pos2() / 2.0)
+            };
+            let shown = window
                 .show(ctx, |ui| {
                     if let Some(height) = popup.height {
                         ui.set_height(height);
@@ -167,10 +314,21 @@ impl PopupManager {
                     ui.separator();
                     close |= (popup.ui)(app, ui);
                 });
+            if popup.right
+                && let Some(shown) = shown
+            {
+                let pass = ctx.cumulative_pass_nr();
+                ctx.data_mut(|d| d.insert_temp(right_dialog_id(), (shown.response.rect, pass)));
+            }
             ctx.data_mut(|d| d.remove::<bool>(confirm_id()));
             close |= is_top && escape;
 
             if mem::take(&mut close) {
+                // ORSA (K1-1): geschlossen – die 3D-Ansicht sieht schon in diesem Durchlauf
+                // keinen Dialog mehr (Kamera zurück bzw. „Alles anzeigen“ nach dem Einfügen)
+                if self.popups[i].right {
+                    ctx.data_mut(|d| d.remove::<(egui::Rect, u64)>(right_dialog_id()));
+                }
                 self.popups.remove(i);
             } else {
                 i += 1;
@@ -417,6 +575,7 @@ impl Popup {
             ui: Box::new(ui),
             close_button: false,
             height: None,
+            right: false,
         }
     }
 
@@ -470,6 +629,15 @@ impl Popup {
 
     pub fn close_button(mut self, close_button: bool) -> Self {
         self.close_button = close_button;
+        self
+    }
+
+    /// ORSA (K1-1): Dialog rechts oben am Fensterrand (über der Chat-Leiste) statt in der Mitte
+    /// (bleibt verschiebbar); solange er offen ist, passt die 3D-Ansicht die Platte links daneben
+    /// ein ([`dialog_view`]). Eigene Id, damit eine gemerkte Mitte-Lage nicht greift.
+    pub fn at_right(mut self) -> Self {
+        self.right = true;
+        self.id = self.id.with("orsa_right");
         self
     }
 
@@ -1012,5 +1180,58 @@ mod tests {
         let area = covered.unwrap();
         let (_, node) = nodes(&out).into_iter().find(|(id, _)| *id == area).expect("Ziehfläche");
         assert!(node.bounds().is_none());
+    }
+
+    /// K1-1: Dialog rechts offen → Kamera gleitet zur Platte links daneben (einmal, nicht jeden
+    /// Frame); geschlossen → zurück. Hat der Nutzer die Kamera bewegt oder steht „Alles anzeigen“
+    /// an (Einfügen), bleibt sie, wo sie ist.
+    #[test]
+    fn camera_fits_plate_beside_dialog_and_returns() {
+        use std::time::{Duration, Instant};
+
+        use crate::core::config::{render::Projection, ui::UiConfig};
+
+        let ui = UiConfig::default();
+        let plate = nalgebra::Vector2::new(211.68f32, 118.37);
+        let viewport = Rect::from_min_max(egui::pos2(0.0, 150.0), egui::pos2(941.0, 840.0));
+        let dialog = Rect::from_min_size(egui::pos2(980.0, 166.0), vec2(416.0, 500.0));
+        let start = Camera::default();
+        let mut camera = start.clone();
+        let mut state = UiState::default();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_millis(s * 1000);
+        let update = |state: &mut UiState, camera: &Camera, dialog: Option<Rect>, now| {
+            update_dialog_view(state, camera, &ui, (Projection::Perspective, plate), viewport, dialog, now);
+        };
+
+        update(&mut state, &camera, Some(dialog), at(0));
+        assert!(state.camera_fit.gliding());
+        state.camera_fit.step(&mut camera, at(1));
+        let fitted = camera.clone();
+        assert!((fitted.target - start.target).norm() > 1.0, "Platte verschoben");
+        update(&mut state, &camera, Some(dialog), at(2));
+        assert!(!state.camera_fit.gliding(), "kein neues Einpassen ohne Änderung");
+
+        update(&mut state, &camera, None, at(3));
+        state.camera_fit.step(&mut camera, at(4));
+        assert_eq!(camera.key(), start.key(), "zurück");
+        assert!(state.dialog_view.is_none());
+
+        // Nutzer bewegt die Kamera, während der Dialog offen ist: bleibt
+        update(&mut state, &camera, Some(dialog), at(5));
+        state.camera_fit.step(&mut camera, at(6));
+        state.camera_fit.user_moved(at(7));
+        update(&mut state, &camera, None, at(8));
+        assert!(!state.camera_fit.gliding());
+        assert_eq!(camera.key(), fitted.key());
+
+        // „Alles anzeigen“ nach dem Einfügen: nicht zurück
+        let mut camera = start.clone();
+        let mut state = UiState::default();
+        update(&mut state, &camera, Some(dialog), at(10));
+        state.camera_fit.step(&mut camera, at(11));
+        state.pending_view_all = true;
+        update(&mut state, &camera, None, at(12));
+        assert!(!state.camera_fit.gliding());
     }
 }

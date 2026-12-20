@@ -12,6 +12,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    env::consts::EXE_SUFFIX,
     ffi::OsString,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -28,7 +29,12 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
-use crate::{core::App, system::live_query::TipAction};
+use crate::{
+    core::App,
+    system::{chat_attachments, child_process, live_query::TipAction},
+};
+
+pub use crate::system::chat_attachments::Attachment;
 
 /// Umgebungsvariable mit dem Ordner des MCP-Servers (Arbeitsverzeichnis des Chats: CLAUDE.md,
 /// `prompts/chat.md`, `target/release/orsa-mcp`), falls `assistant_cwd` nicht gesetzt ist.
@@ -97,6 +103,8 @@ pub enum ChatEntry {
         /// nur die gewählte Antwort, Claude bekommt die Frage dazu (bezieht sich die Antwort auf
         /// eine ältere Frage oder kam Text dazwischen, bleibt sie so eindeutig).
         shown: Option<String>,
+        /// ORSA: angehängte Dateien (Kopien in `uploads/`), als Chips über der Blase
+        attachments: Vec<Attachment>,
     },
     /// Antworttext von Claude; wird beim Streamen fortlaufend verlängert.
     Assistant(String),
@@ -299,11 +307,22 @@ enum CliEvent {
         is_error: bool,
         subtype: String,
         text: Option<String>,
+        /// `user_message_uuids`: Nachrichten, die dieser Zug aufgenommen hat (auch solche, die
+        /// zwischen zwei Werkzeugrunden dazukamen); `None` bei älteren CLIs.
+        consumed: Option<Vec<String>>,
+        /// `queued_turn_count`: noch wartende Nachrichten (je ein weiterer Zug folgt).
+        queued: Option<u64>,
     },
     ControlResponse {
         request_id: String,
         error: Option<String>,
+        /// Antwort auf einen Interrupt mit `cancel_queued`: verworfene wartende Nachrichten.
+        cancelled: Option<Vec<String>>,
     },
+}
+
+fn str_list(v: Option<&Value>) -> Option<Vec<String>> {
+    Some(v?.as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 fn str_field(v: &Value, key: &str) -> Option<String> {
@@ -372,6 +391,8 @@ fn parse_line(line: &str) -> Vec<CliEvent> {
             is_error: v.get("is_error").and_then(Value::as_bool).unwrap_or(false),
             subtype: subtype.to_string(),
             text: str_field(&v, "result"),
+            consumed: str_list(v.get("user_message_uuids")),
+            queued: v.get("queued_turn_count").and_then(Value::as_u64),
         }],
         ("control_response", _) => {
             let resp = v.get("response").unwrap_or(&Value::Null);
@@ -379,6 +400,7 @@ fn parse_line(line: &str) -> Vec<CliEvent> {
                 request_id: str_field(resp, "request_id").unwrap_or_default(),
                 error: (resp.get("subtype").and_then(Value::as_str) == Some("error"))
                     .then(|| str_field(resp, "error").unwrap_or_default()),
+                cancelled: str_list(resp.get("response").and_then(|r| r.get("cancelled"))),
             }]
         }
         _ => Vec::new(),
@@ -558,17 +580,35 @@ fn extract_reset(text: &str) -> Option<String> {
 // CLI suchen und Prozess bauen
 // ---------------------------------------------------------------------------------------------
 
-/// `which claude` über PATH, dann `~/.local/bin/claude`.
+/// Dateinamen der CLI: macOS/Linux `claude`; Windows `claude.exe` (nativer Installer) vor dem
+/// npm-Shim `claude.cmd` (das ebenfalls angelegte Shell-Skript `claude` ohne Endung läuft dort
+/// nicht).
+const CLI_NAMES: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
+
+/// `which claude` über PATH, dann die üblichen Installationsorte ([`cli_fallbacks`]).
 pub fn find_cli() -> Option<PathBuf> {
-    let from_path = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join("claude"))
-            .find(|p| is_executable(p))
-    });
-    from_path.or_else(|| {
-        let fallback = dirs::home_dir()?.join(".local/bin/claude");
-        is_executable(&fallback).then_some(fallback)
-    })
+    let path: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let from_path = CLI_NAMES
+        .iter()
+        .flat_map(|name| path.iter().map(move |dir| dir.join(name)))
+        .find(|p| is_executable(p));
+    from_path.or_else(|| cli_fallbacks().into_iter().find(|p| is_executable(p)))
+}
+
+/// Installationsorte außerhalb von PATH (aus dem Finder/Startmenü gestartete Apps sehen den PATH
+/// der Shell nicht): `~/.local/bin/claude` (nativer Installer); Windows:
+/// `%USERPROFILE%\.local\bin\claude.exe`, `%APPDATA%\npm\claude.cmd` (npm global).
+fn cli_fallbacks() -> Vec<PathBuf> {
+    let home = dirs::home_dir();
+    if cfg!(windows) {
+        let native = home.map(|h| h.join(".local").join("bin").join("claude.exe"));
+        let npm = dirs::data_dir().map(|appdata| appdata.join("npm").join("claude.cmd"));
+        [native, npm].into_iter().flatten().collect()
+    } else {
+        home.map(|h| h.join(".local").join("bin").join("claude")).into_iter().collect()
+    }
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -599,15 +639,37 @@ fn child_path(cli: &Path) -> OsString {
         .unwrap_or_default();
     let mut extra: Vec<PathBuf> = cli.parent().map(Path::to_path_buf).into_iter().collect();
     if let Some(home) = dirs::home_dir() {
-        extra.push(home.join(".local/bin"));
+        extra.push(home.join(".local").join("bin"));
     }
-    extra.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    if !cfg!(windows) {
+        extra.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    }
     for dir in extra {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
     }
     std::env::join_paths(dirs).unwrap_or_default()
+}
+
+/// Windows: `claude` in einem neuen Konsolenfenster (`cmd /c start "" "<cli>"`; cmd selbst
+/// bleibt unsichtbar, Pfade mit `"` gibt es unter Windows nicht).
+#[cfg(windows)]
+fn open_console_windows(cli: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("cmd");
+    cmd.raw_arg(format!("/c start \"\" \"{}\"", cli.display()));
+    for var in REMOVED_ENV {
+        cmd.env_remove(var);
+    }
+    cmd.env("PATH", child_path(cli));
+    child_process::hide_console(&mut cmd);
+    cmd.spawn().is_ok()
+}
+
+#[cfg(not(windows))]
+fn open_console_windows(_cli: &Path) -> bool {
+    false
 }
 
 /// Kommandozeile der CLI. Der Chat ist hart auf die mslicer-ai-MCP-Werkzeuge begrenzt:
@@ -675,6 +737,7 @@ fn build_command(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    child_process::hide_console(&mut cmd);
     cmd
 }
 
@@ -783,7 +846,9 @@ fn run_cli(cli: &Path, args: &[&str]) -> Result<(String, String), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    child_process::hide_console(&mut cmd);
     let mut child = cmd.spawn().map_err(|err| err.to_string())?;
+    let _tree = child_process::ProcessTree::adopt(&child);
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -853,6 +918,8 @@ struct Login {
     child: Child,
     /// offen halten, damit die CLI nicht auf das Ende der Eingabe reagiert
     _stdin: Option<ChildStdin>,
+    /// beendet beim Verwerfen auch Enkel (Windows: node hinter `claude.cmd`)
+    _tree: child_process::ProcessTree,
     output: Arc<Mutex<String>>,
 }
 
@@ -928,8 +995,8 @@ fn registered_server(cfg: &Value, cwd: &Path) -> Option<Value> {
 fn upgrade_legacy_command(mut server: Value) -> Value {
     let renamed = (server.get("command").and_then(Value::as_str))
         .map(Path::new)
-        .filter(|cmd| cmd.file_name().is_some_and(|n| n == LEGACY_MCP_BINARY))
-        .map(|cmd| cmd.with_file_name(MCP_BINARY))
+        .filter(|cmd| cmd.file_stem().is_some_and(|n| n == LEGACY_MCP_BINARY))
+        .map(|cmd| cmd.with_file_name(MCP_BINARY).with_extension(cmd.extension().unwrap_or_default()))
         .filter(|cmd| cmd.is_file());
     if let Some(cmd) = renamed {
         server["command"] = json!(cmd);
@@ -945,8 +1012,8 @@ fn mcp_binary(cwd: &Path) -> PathBuf {
 }
 
 fn mcp_binary_for(cwd: &Path, exe: Option<&Path>) -> PathBuf {
-    let in_cwd = cwd.join("target/release").join(MCP_BINARY);
-    let beside_app = exe.and_then(|exe| Some(exe.parent()?.join(MCP_BINARY)));
+    let in_cwd = cwd.join("target").join("release").join(mcp_binary_file(EXE_SUFFIX));
+    let beside_app = exe.and_then(AppLayout::of).map(|app| app.mcp_binary);
     [Some(in_cwd.clone()), beside_app]
         .into_iter()
         .flatten()
@@ -954,17 +1021,51 @@ fn mcp_binary_for(cwd: &Path, exe: Option<&Path>) -> PathBuf {
         .unwrap_or(in_cwd)
 }
 
-/// Ordner der Assistenten-Dateien im macOS-Bundle (`ORSA.app/Contents/Resources/orsa-mcp`, neben
-/// `Contents/MacOS/orsa` und `Contents/MacOS/orsa-mcp`) und Name ihrer Kopie im
+/// Ordner der mitgelieferten Assistenten-Dateien (siehe [`AppLayout`]) und Name ihrer Kopie im
 /// Konfigurationsordner.
 const BUNDLED_MCP_DIR: &str = "orsa-mcp";
+
+/// Dateiname des MCP-Binaries (`orsa-mcp`, unter Windows `orsa-mcp.exe`).
+fn mcp_binary_file(exe_suffix: &str) -> String {
+    format!("{MCP_BINARY}{exe_suffix}")
+}
+
+/// Wo eine ausgelieferte App ihre Assistenten-Dateien und den MCP-Server mitbringt – die eine
+/// Stelle mit dem Layout je Plattform:
+/// - macOS-Bundle: `ORSA.app/Contents/Resources/orsa-mcp/` und `ORSA.app/Contents/MacOS/orsa-mcp`
+///   (neben `Contents/MacOS/orsa`),
+/// - Windows (ZIP): `orsa-mcp\` und `orsa-mcp.exe` neben `orsa.exe` (der Name der App-exe
+///   spielt keine Rolle).
+struct AppLayout {
+    /// Assistenten-Dateien (CLAUDE.md, `prompts/chat.md`, Lizenz)
+    resources: PathBuf,
+    /// MCP-Server-Binary
+    mcp_binary: PathBuf,
+}
+
+impl AppLayout {
+    fn of(exe: &Path) -> Option<Self> {
+        Self::for_platform(exe, cfg!(target_os = "macos"), EXE_SUFFIX)
+    }
+
+    fn for_platform(exe: &Path, mac_bundle: bool, exe_suffix: &str) -> Option<Self> {
+        let dir = exe.parent()?;
+        let resources = match mac_bundle {
+            true => dir.parent()?.join("Resources").join(BUNDLED_MCP_DIR),
+            false => dir.join(BUNDLED_MCP_DIR),
+        };
+        let mcp_binary = dir.join(mcp_binary_file(exe_suffix));
+        Some(Self { resources, mcp_binary })
+    }
+}
 
 /// Arbeitsverzeichnis des Chats, wenn `assistant_cwd` nicht gesetzt ist (in dieser Reihenfolge):
 /// 1. `$ORSA_MCP_DIR`,
 /// 2. das MCP-Repo neben der App (ein übergeordneter Ordner der App enthält `orsa-mcp/`,
 ///    `orsa-ai/` oder `mslicer-ai/` mit CLAUDE.md bzw. `prompts/chat.md`; Entwickler-Checkout),
-/// 3. die Assistenten-Dateien im App-Bundle (`Contents/Resources/orsa-mcp`) – nie direkt: das
-///    signierte Bundle darf sich nicht ändern, Claude Code kann aber im Arbeitsverzeichnis
+/// 3. die mitgelieferten Assistenten-Dateien ([`AppLayout`]: `Contents/Resources/orsa-mcp`,
+///    unter Windows `orsa-mcp\` neben der exe) – nie direkt: das signierte Bundle bzw. der
+///    Programmordner darf sich nicht ändern, Claude Code kann aber im Arbeitsverzeichnis
 ///    schreiben. Sie werden nach `<Konfigurationsordner>/orsa-mcp` kopiert (nur geänderte
 ///    Dateien; die Kopie gehört der App) und die Kopie ist das Arbeitsverzeichnis,
 /// 4. der Konfigurationsordner (auch wenn das Kopieren scheitert), sonst das Temp-Verzeichnis.
@@ -1011,18 +1112,28 @@ fn resolve_cwd(env: Option<PathBuf>, exe: Option<&Path>, config: Option<PathBuf>
     }
 }
 
+/// MCP-Repo in einem übergeordneten Ordner der App (Entwickler-Checkout). Die mitgelieferten
+/// Assistenten-Dateien zählen nicht (unter Windows liegt `orsa-mcp\` direkt neben der exe):
+/// sie werden kopiert, siehe [`default_cwd`].
 fn mcp_dir_near(exe: &Path) -> Option<PathBuf> {
+    let bundled = AppLayout::of(exe).map(|app| app.resources);
     exe.ancestors().skip(1).find_map(|dir| {
         (MCP_DIR_NAMES.iter())
             .map(|name| dir.join(name))
-            .find(|d| d.join("CLAUDE.md").is_file() || d.join(CHAT_PROMPT).is_file())
+            .filter(|d| bundled.as_ref() != Some(d))
+            .find(|d| has_assistant_files(d))
     })
 }
 
-/// `<exe>/../../Resources/orsa-mcp`, wenn dort CLAUDE.md bzw. `prompts/chat.md` liegt.
+fn has_assistant_files(dir: &Path) -> bool {
+    dir.join("CLAUDE.md").is_file() || dir.join(CHAT_PROMPT).is_file()
+}
+
+/// Mitgelieferte Assistenten-Dateien ([`AppLayout::resources`]), wenn dort CLAUDE.md bzw.
+/// `prompts/chat.md` liegt.
 fn bundled_mcp_dir(exe: &Path) -> Option<PathBuf> {
-    let dir = exe.parent()?.parent()?.join("Resources").join(BUNDLED_MCP_DIR);
-    (dir.join("CLAUDE.md").is_file() || dir.join(CHAT_PROMPT).is_file()).then_some(dir)
+    let dir = AppLayout::of(exe)?.resources;
+    has_assistant_files(&dir).then_some(dir)
 }
 
 /// Kopiert die Dateien unter `from` rekursiv nach `to`; eine Datei wird nur geschrieben, wenn sie
@@ -1076,21 +1187,70 @@ fn mcp_config_from(registered: Option<Value>, cwd: &Path, config_dir: Option<&Pa
     json!({"mcpServers": {MCP_SERVER: server}}).to_string()
 }
 
+#[cfg(test)]
 fn user_line(text: &str) -> String {
+    user_message(vec![json!({"type": "text", "text": text})])
+}
+
+/// Nutzernachricht mit beliebigen Inhaltsblöcken (Text, `document`, `image`).
+fn user_message(content: Vec<Value>) -> String {
     json!({
         "type": "user",
-        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        "message": {"role": "user", "content": content},
     })
     .to_string()
 }
 
+/// ORSA: Ereignis der App (z. B. „Lage übernommen“) während eines laufenden Zuges. Die CLI nimmt
+/// die Nachricht an der nächsten Werkzeugrunde in den Zug auf; endet der Zug vorher, folgt ein
+/// eigener Zug dafür. `uuid` findet sich im `user_message_uuids` des Ergebnisses wieder.
+fn event_line(text: &str, uuid: &str) -> String {
+    json!({
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        "uuid": uuid,
+        "priority": "next",
+    })
+    .to_string()
+}
+
+/// Zufällige UUID (Version 4) für Ereignis-Nachrichten.
+fn new_uuid() -> String {
+    let n = (rand::random::<u128>() & !(0xf << 76) & !(0x3 << 62)) | (0x4 << 76) | (0x2 << 62);
+    let h = format!("{n:032x}");
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+/// Interrupt; `cancel_queued` (Fähigkeit `interrupt_cancel_queued_v1`, ältere CLIs übergehen
+/// das Feld) verwirft auch wartende Nachrichten – sonst liefe nach „Stopp“ ein neuer Zug für ein
+/// eben gemeldetes Ereignis an. Solche Ereignisse gehen mit der nächsten Nachricht mit.
 fn interrupt_line(request_id: &str) -> String {
     json!({
         "type": "control_request",
         "request_id": request_id,
-        "request": {"subtype": "interrupt"},
+        "request": {"subtype": "interrupt", "cancel_queued": true},
     })
     .to_string()
+}
+
+/// ORSA: Ereignis, das während eines Zuges an Claude ging (siehe [`AssistantChat::notify`]).
+#[derive(Clone, Debug)]
+struct QueuedEvent {
+    uuid: String,
+    text: String,
+    /// steht schon als eigene Nachricht im Verlauf (eigener Zug dafür)
+    shown: bool,
+}
+
+/// Wie [`AssistantChat::notify`] ein Ereignis an Claude gebracht hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notified {
+    /// Als neue Nachricht gesendet (Claude war frei; steht als eigene Blase im Verlauf)
+    Sent,
+    /// In den laufenden Zug geschrieben: Claude sieht es beim nächsten Werkzeugaufruf
+    Queued,
+    /// Geht mit der nächsten Nachricht mit (Abbruch läuft bzw. kein Prozess)
+    Deferred,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1104,6 +1264,8 @@ enum Msg {
 
 struct Proc {
     child: Child,
+    /// Beendet beim Verwerfen auch Enkel (Windows: node hinter `claude.cmd`, MCP-Server)
+    _tree: child_process::ProcessTree,
     stdin: Option<ChildStdin>,
     stderr: Arc<Mutex<String>>,
     stderr_thread: Option<thread::JoinHandle<()>>,
@@ -1158,8 +1320,20 @@ pub struct AssistantChat {
     /// auch nicht, falls er als `text_delta` käme.
     in_thinking: bool,
     turn_error: Option<ChatError>,
-    /// Nachricht, die vor der Init-Nachricht geschickt wurde (für Neustart ohne `--resume`).
+    /// Nachricht (fertige stream-json-Zeile), die vor der Init-Nachricht geschickt wurde (für
+    /// Neustart ohne `--resume`).
     pending: Option<String>,
+    /// ORSA: Ereignisse der App, die während eines Zuges an die CLI gingen und noch nicht als
+    /// aufgenommen gemeldet sind
+    queued_events: Vec<QueuedEvent>,
+    /// ORSA: Ereignisse, die Claude noch nicht erreicht haben (Abbruch, Prozessende) – gehen der
+    /// nächsten Nachricht voran
+    deferred_events: Vec<String>,
+    /// Ein Interrupt-Beleg hat die verworfenen Ereignisse schon genannt
+    cancel_receipt: bool,
+    /// ORSA: Wie die letzte Lage-Vorschau entschieden wurde (`true` übernommen, `false`
+    /// verworfen); `None`, solange eine Vorschau offen ist oder nichts bekannt ist
+    preview_outcome: Option<bool>,
     cancel_deadline: Option<Instant>,
     next_request: u64,
 
@@ -1221,6 +1395,10 @@ impl AssistantChat {
             in_thinking: false,
             turn_error: None,
             pending: None,
+            queued_events: Vec::new(),
+            deferred_events: Vec::new(),
+            cancel_receipt: false,
+            preview_outcome: None,
             cancel_deadline: None,
             next_request: 0,
             synced_token: None,
@@ -1410,6 +1588,7 @@ impl AssistantChat {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        child_process::hide_console(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
@@ -1441,6 +1620,7 @@ impl AssistantChat {
         }
         self.login = Some(Login {
             _stdin: child.stdin.take(),
+            _tree: child_process::ProcessTree::adopt(&child),
             child,
             output,
         });
@@ -1448,14 +1628,17 @@ impl AssistantChat {
         true
     }
 
-    /// Öffnet Terminal.app mit `claude` (dort `/login`): Ersatz, wenn die Anmeldung im
-    /// Browser nicht startet. Über ein temporäres `.command`-Skript, also ohne
-    /// Automatisierungs-Freigabe. Nur macOS.
+    /// Öffnet ein Terminal mit `claude` (dort `/login`): Ersatz, wenn die Anmeldung im
+    /// Browser nicht startet. macOS: Terminal.app über ein temporäres `.command`-Skript, also
+    /// ohne Automatisierungs-Freigabe. Windows: neues Konsolenfenster (`start`). Sonst `false`.
     pub fn open_login_terminal(&self) -> bool {
+        let cli = self.cli.clone().unwrap_or_else(|| PathBuf::from("claude"));
+        if cfg!(windows) {
+            return open_console_windows(&cli);
+        }
         if !cfg!(target_os = "macos") {
             return false;
         }
-        let cli = self.cli.clone().unwrap_or_else(|| PathBuf::from("claude"));
         let quoted = format!("'{}'", cli.to_string_lossy().replace('\'', "'\\''"));
         let script = std::env::temp_dir().join("orsa-claude-login.command");
         let body = format!("#!/bin/sh\nclear\nexec {quoted}\n");
@@ -1493,16 +1676,39 @@ impl AssistantChat {
     /// Wie [`Self::send_with`]; im Verlauf steht `shown` statt `text` (z. B. nur die gewählte
     /// Antwort einer Rückfrage, siehe [`ChatEntry::User`]).
     pub fn send_shown(&mut self, text: &str, via_button: bool, shown: Option<&str>) -> Result<(), SendError> {
+        self.send_message(text, via_button, shown, &[])
+    }
+
+    /// ORSA: Wie [`Self::send_shown`], mit angehängten Dateien ([`chat_attachments`]): Verweise
+    /// „[Datei angehängt: uploads/…]“ vor dem Text, der Inhalt als eigene Blöcke. Ohne Text
+    /// genügt ein Anhang. Noch nicht zugestellte Ereignisse ([`Self::notify`]) gehen voran.
+    pub fn send_message(
+        &mut self,
+        text: &str,
+        via_button: bool,
+        shown: Option<&str>,
+        attachments: &[Attachment],
+    ) -> Result<(), SendError> {
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() && attachments.is_empty() {
             return Err(SendError::Empty);
         }
         if self.is_busy() {
             return Err(SendError::Busy);
         }
 
+        let mut sent_text = text.to_owned();
+        if !self.deferred_events.is_empty() {
+            let events = self.deferred_events.join("\n");
+            sent_text = match text.is_empty() {
+                true => events,
+                false => format!("{events}\n\n{text}"),
+            };
+        }
+        let content = chat_attachments::message_content(&sent_text, attachments)
+            .map_err(|err| self.fail(ChatError::Other(err.message())))?;
         let started = self.ensure_process().map_err(|err| self.fail(err))?;
-        let line = user_line(text);
+        let line = user_message(content);
         let written = self.proc.as_mut().map(|p| p.write_line(&line));
         let started = match written {
             Some(Ok(())) => started,
@@ -1522,19 +1728,58 @@ impl AssistantChat {
             }
         };
 
+        self.deferred_events.clear();
         self.entries.push(ChatEntry::User {
             text: text.to_string(),
             via_button,
             shown: shown.map(str::trim).filter(|s| !s.is_empty() && *s != text).map(str::to_owned),
+            attachments: attachments.to_vec(),
         });
         self.begin_turn();
         if started {
-            self.pending = Some(text.to_string());
+            self.pending = Some(line);
             self.status = ChatStatus::Starting;
         } else {
             self.status = self.working(tr!("Thinking…"));
         }
         Ok(())
+    }
+
+    /// ORSA: Meldet Claude ein Ereignis der App (Lage übernommen/verworfen, Sichtflächen gewählt)
+    /// in der Sprache der Oberfläche – sofort, auch während Claude arbeitet:
+    /// - frei: als neue Nachricht (eigene Blase „über Knopf“, wie bisher),
+    /// - während eines Zuges: als wartende Nachricht auf stdin; die CLI nimmt sie an der
+    ///   nächsten Werkzeugrunde in den Zug auf (Claude sieht sie vor seiner Schlussantwort) bzw.
+    ///   startet nach dem Zug einen eigenen dafür,
+    /// - während eines Abbruchs bzw. ohne Prozess: mit der nächsten Nachricht.
+    pub fn notify(&mut self, text: &str) -> Result<Notified, SendError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(SendError::Empty);
+        }
+        if !self.is_busy() {
+            return self.send_with(text, true).map(|()| Notified::Sent);
+        }
+        if self.cancel_deadline.is_none() {
+            let uuid = new_uuid();
+            if let Some(Ok(())) = self.proc.as_mut().map(|p| p.write_line(&event_line(text, &uuid))) {
+                info!("Assistant chat: event sent during the turn: {text}");
+                self.queued_events.push(QueuedEvent { uuid, text: text.to_owned(), shown: false });
+                return Ok(Notified::Queued);
+            }
+        }
+        self.deferred_events.push(text.to_owned());
+        Ok(Notified::Deferred)
+    }
+
+    /// ORSA: Entscheidung über die Lage-Vorschau merken (für Vorschläge, die danach noch
+    /// „Übernehmen“ anbieten); `None`, sobald eine neue Vorschau offen ist.
+    pub fn set_preview_outcome(&mut self, outcome: Option<bool>) {
+        self.preview_outcome = outcome;
+    }
+
+    pub fn preview_outcome(&self) -> Option<bool> {
+        self.preview_outcome
     }
 
     /// Bricht den laufenden Zug ab: Interrupt per Control-Request, nach kurzer Frist (oder wenn
@@ -1584,6 +1829,9 @@ impl AssistantChat {
         self.stop_process();
         self.entries.clear();
         self.steps.clear();
+        self.queued_events.clear();
+        self.deferred_events.clear();
+        self.preview_outcome = None;
         self.session_id = session_id;
         self.status = ChatStatus::Idle;
         self.begin_turn();
@@ -1833,6 +2081,13 @@ impl AssistantChat {
     fn finish_cancel(&mut self) {
         self.cancel_deadline = None;
         self.pending = None;
+        // Ereignisse, die der Abbruch verworfen hat (bzw. ohne Beleg alle noch offenen): mit
+        // der nächsten Nachricht
+        if !std::mem::take(&mut self.cancel_receipt) {
+            let events = std::mem::take(&mut self.queued_events);
+            self.deferred_events.extend(events.into_iter().map(|e| e.text));
+        }
+        self.queued_events.clear();
         self.push_system(tr!("Cancelled"));
         self.status = ChatStatus::Idle;
     }
@@ -1910,6 +2165,7 @@ impl AssistantChat {
 
         self.proc = Some(Proc {
             stdin: child.stdin.take(),
+            _tree: child_process::ProcessTree::adopt(&child),
             child,
             stderr: stderr_buf,
             stderr_thread,
@@ -1970,6 +2226,13 @@ impl AssistantChat {
                 }
             }
             CliEvent::MessageStart { id } => {
+                // ORSA: Zug ohne eigene Nachricht – die CLI bearbeitet ein Ereignis, das nach dem
+                // letzten Zug noch wartete (ältere CLIs ohne `user_message_uuids`)
+                if !self.is_busy() && self.cancel_deadline.is_none() {
+                    self.begin_turn();
+                    self.announce_queued();
+                    self.status = self.working(tr!("Thinking…"));
+                }
                 self.current_message = Some(id);
                 self.text_open = false;
                 self.in_thinking = false;
@@ -2058,11 +2321,14 @@ impl AssistantChat {
                 is_error,
                 subtype,
                 text,
+                consumed,
+                queued,
             } => {
                 if session_id.is_some() {
                     self.session_id = session_id;
                 }
                 self.text_open = false;
+                let follow_up = self.settle_queued(consumed.as_deref(), queued);
                 if self.cancel_deadline.is_some() {
                     self.finish_cancel();
                     self.begin_turn();
@@ -2081,8 +2347,21 @@ impl AssistantChat {
                     None => ChatStatus::Idle,
                 };
                 self.begin_turn();
+                // ORSA: ein Ereignis kam erst nach der letzten Werkzeugrunde an – die CLI hängt
+                // einen eigenen Zug dafür an
+                if follow_up && self.status == ChatStatus::Idle {
+                    self.announce_queued();
+                    self.status = self.working(tr!("Thinking…"));
+                }
             }
-            CliEvent::ControlResponse { request_id, error } => {
+            CliEvent::ControlResponse { request_id, error, cancelled } => {
+                if let Some(cancelled) = cancelled.filter(|_| self.cancel_deadline.is_some()) {
+                    let (dropped, kept): (Vec<_>, Vec<_>) =
+                        std::mem::take(&mut self.queued_events).into_iter().partition(|e| cancelled.contains(&e.uuid));
+                    self.deferred_events.extend(dropped.into_iter().map(|e| e.text));
+                    self.queued_events = kept;
+                    self.cancel_receipt = true;
+                }
                 if let Some(error) = error {
                     warn!("Assistant chat: control request {request_id} failed: {error}");
                     if self.cancel_deadline.is_some() {
@@ -2090,6 +2369,47 @@ impl AssistantChat {
                     }
                 }
             }
+        }
+    }
+
+    /// ORSA: Ende eines Zuges – aufgenommene Ereignisse austragen. `true`: es warten noch
+    /// Ereignisse, die CLI hängt dafür einen Zug an.
+    fn settle_queued(&mut self, consumed: Option<&[String]>, queued: Option<u64>) -> bool {
+        if self.queued_events.is_empty() {
+            return false;
+        }
+        match consumed {
+            Some(ids) => {
+                self.queued_events.retain(|e| !ids.contains(&e.uuid));
+                !self.queued_events.is_empty()
+            }
+            // ältere CLI: nur die Zahl der wartenden Nachrichten (sonst als aufgenommen werten;
+            // ein späterer Zug wird an `message_start` erkannt)
+            None => {
+                let more = queued.unwrap_or(0) > 0;
+                if !more {
+                    self.queued_events.clear();
+                }
+                more
+            }
+        }
+    }
+
+    /// Wartende Ereignisse, für die die CLI einen eigenen Zug beginnt, als Nachricht „über
+    /// Knopf“ in den Verlauf (einmal).
+    fn announce_queued(&mut self) {
+        let mut texts = Vec::new();
+        for e in self.queued_events.iter_mut().filter(|e| !e.shown) {
+            e.shown = true;
+            texts.push(e.text.clone());
+        }
+        if !texts.is_empty() {
+            self.entries.push(ChatEntry::User {
+                text: texts.join("\n"),
+                via_button: true,
+                shown: None,
+                attachments: Vec::new(),
+            });
         }
     }
 
@@ -2139,15 +2459,18 @@ impl AssistantChat {
         {
             self.session_id = None;
             self.push_system(tr!("Previous conversation not found – starting a new one"));
-            if let Some(text) = self.pending.take() {
+            if let Some(line) = self.pending.take() {
                 let ok = self.spawn(None).and_then(|()| {
                     let proc = self.proc.as_mut().expect("just spawned");
-                    proc.write_line(&user_line(&text))
+                    proc.write_line(&line)
                         .map_err(|e| ChatError::Other(e.to_string()))
                 });
                 match ok {
                     Ok(()) => {
-                        self.pending = Some(text);
+                        // Ereignisse gingen an den alten Prozess: mit der nächsten Nachricht
+                        let events = std::mem::take(&mut self.queued_events);
+                        self.deferred_events.extend(events.into_iter().map(|e| e.text));
+                        self.pending = Some(line);
                         self.status = ChatStatus::Starting;
                     }
                     Err(err) => {
@@ -2160,6 +2483,8 @@ impl AssistantChat {
         }
 
         self.pending = None;
+        let events = std::mem::take(&mut self.queued_events);
+        self.deferred_events.extend(events.into_iter().map(|e| e.text));
         let err = match self.turn_error.take() {
             Some(err) => err,
             None => match classify_error(&stderr, None) {
@@ -2203,6 +2528,10 @@ pub fn process(app: &mut App) {
     // läuft nach `live::process`: neue Rückfragen dieses Frames bekommen den Stand danach
     // Inhalts-Stand: nach ⌘Z ⇧⌘Z gilt die Frage wieder (T17)
     app.assistant_chat.bind_tip_scene(app.history.state());
+    // ORSA: eine offene Lage-Vorschau ist noch nicht entschieden
+    if app.live.as_ref().is_some_and(|l| l.preview().is_some()) {
+        app.assistant_chat.set_preview_outcome(None);
+    }
     for action in app.assistant_chat.take_tip_actions() {
         crate::system::live_query::run_action(app, action);
     }
@@ -2687,6 +3016,7 @@ mod tests {
     /// den Konfigurationsordner kopiert (das Bundle ist nie das Arbeitsverzeichnis), nur bei
     /// geändertem Inhalt neu geschrieben; das MCP-Binary bleibt `Contents/MacOS/orsa-mcp`.
     #[test]
+    #[cfg(target_os = "macos")]
     fn bundled_assistant_files_copied_to_config() {
         let root = std::env::temp_dir().join(format!("orsa-bundle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -2744,6 +3074,45 @@ mod tests {
         std::fs::create_dir_all(&blocked).unwrap();
         std::fs::write(blocked.join("orsa-mcp"), "").unwrap();
         assert_eq!(resolve_cwd(None, Some(&exe), Some(blocked.clone())), Some(blocked));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Layout je Plattform: macOS-Bundle bzw. Windows-ZIP (`orsa-mcp\` und `orsa-mcp.exe` neben
+    /// der exe, egal wie sie heißt).
+    #[test]
+    fn app_layout_per_platform() {
+        let mac = AppLayout::for_platform(Path::new("/A/ORSA.app/Contents/MacOS/orsa"), true, "").unwrap();
+        assert_eq!(mac.resources, Path::new("/A/ORSA.app/Contents/Resources/orsa-mcp"));
+        assert_eq!(mac.mcp_binary, Path::new("/A/ORSA.app/Contents/MacOS/orsa-mcp"));
+        let win = AppLayout::for_platform(Path::new("/A/ORSA/orsa.exe"), false, ".exe").unwrap();
+        assert_eq!(win.resources, Path::new("/A/ORSA/orsa-mcp"));
+        assert_eq!(win.mcp_binary, Path::new("/A/ORSA/orsa-mcp.exe"));
+        let renamed = AppLayout::for_platform(Path::new("/A/ORSA/mslicer.exe"), false, ".exe").unwrap();
+        assert_eq!(renamed.mcp_binary, win.mcp_binary);
+    }
+
+    /// Windows-ZIP: `orsa-mcp\` neben der exe wird wie das Bundle in den Konfigurationsordner
+    /// kopiert (nie direkt Arbeitsverzeichnis), das Binary ist `orsa-mcp.exe` neben der exe.
+    #[test]
+    #[cfg(windows)]
+    fn windows_zip_layout() {
+        let root = std::env::temp_dir().join(format!("orsa-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("ORSA");
+        let exe = app.join("orsa.exe");
+        let config = root.join("config").join("ORSA");
+        std::fs::create_dir_all(app.join("orsa-mcp").join("prompts")).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        std::fs::write(app.join("orsa-mcp.exe"), "").unwrap();
+        std::fs::write(app.join("orsa-mcp").join("CLAUDE.md"), "# Regeln").unwrap();
+        std::fs::write(app.join("orsa-mcp").join("prompts").join("chat.md"), "# Chat").unwrap();
+
+        assert_eq!(mcp_dir_near(&exe), None);
+        assert_eq!(bundled_mcp_dir(&exe), Some(app.join("orsa-mcp")));
+        let copy = config.join("orsa-mcp");
+        assert_eq!(resolve_cwd(None, Some(&exe), Some(config.clone())), Some(copy.clone()));
+        assert!(copy.join("prompts").join("chat.md").is_file());
+        assert_eq!(mcp_binary_for(&copy, Some(&exe)), app.join("orsa-mcp.exe"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2846,6 +3215,7 @@ done
                     text: "Hallo".into(),
                     via_button: false,
                     shown: None,
+                    attachments: vec![],
                 },
                 ChatEntry::Assistant("Hallo key=unset turn=1".into()),
             ]
@@ -2876,6 +3246,7 @@ done
             text: sent.into(),
             via_button: false,
             shown: Some("Ja, kippen".into()),
+            attachments: vec![],
         }));
         let stdin = std::fs::read_to_string(dir.join("stdin.txt")).unwrap();
         assert!(stdin.lines().last().is_some_and(|l| l.contains(sent)), "{stdin}");
@@ -2947,6 +3318,143 @@ done
         assert_eq!(chat.session_id(), None);
 
         drop(chat);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ORSA: Ein Ereignis der App während eines laufenden Zuges (Nutzer übernimmt die Lage,
+    /// während Claude noch arbeitet) geht sofort als wartende Nachricht auf stdin – mit Text,
+    /// `uuid` und `priority`. Nimmt die CLI es in den Zug auf (`user_message_uuids`), ist der Zug
+    /// danach zu Ende, ohne eigene Blase.
+    #[cfg(unix)]
+    #[test]
+    fn fake_cli_event_during_turn_is_folded() {
+        let (dir, script) = fake_cli(
+            "event-fold",
+            r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$(dirname "$0")/stdin.txt"
+  case "$line" in
+    *'"priority":"next"'*)
+      uuid=$(printf '%s' "$line" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')
+      echo '{"type":"assistant","message":{"id":"msg_2","content":[{"type":"text","text":"Lage ist schon übernommen."}]},"parent_tool_use_id":null}'
+      echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":9,\"session_id\":\"s\",\"user_message_uuids\":[\"first\",\"$uuid\"],\"queued_turn_count\":0}"
+      ;;
+    *)
+      echo '{"type":"system","subtype":"init","session_id":"s","apiKeySource":"none"}'
+      echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1"}},"parent_tool_use_id":null}'
+      echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"mcp__orsa__analyze","input":{}}},"parent_tool_use_id":null}'
+      ;;
+  esac
+done
+"#,
+        );
+        let mut chat = AssistantChat::new(Some(script), Some(dir.clone()), None, None);
+        chat.send("Drehen").unwrap();
+        wait_until(&mut chat, |c| matches!(c.status(), ChatStatus::Working { task, .. } if task.ends_with("analyze")));
+
+        let event = tr!("Placement applied");
+        assert_eq!(chat.notify(event), Ok(Notified::Queued));
+        wait_until(&mut chat, |c| c.status() == &ChatStatus::Idle);
+
+        let stdin = std::fs::read_to_string(dir.join("stdin.txt")).unwrap();
+        let line: Value = serde_json::from_str(stdin.lines().nth(1).expect("Ereignis auf stdin")).unwrap();
+        assert_eq!(line["type"], "user");
+        assert_eq!(line["message"]["content"][0]["text"], event);
+        assert_eq!(line["priority"], "next");
+        assert_eq!(line["uuid"].as_str().map(str::len), Some(36));
+        let users = chat.entries().iter().filter(|e| matches!(e, ChatEntry::User { .. })).count();
+        assert_eq!(users, 1, "aufgenommen: keine eigene Blase");
+        assert!(chat.queued_events.is_empty());
+
+        drop(chat);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ORSA: Kommt das Ereignis erst nach der letzten Werkzeugrunde an, hängt die CLI einen
+    /// eigenen Zug an: Der Chat bleibt beschäftigt und zeigt das Ereignis als Nachricht davor.
+    #[cfg(unix)]
+    #[test]
+    fn fake_cli_event_after_last_round_gets_own_turn() {
+        let (dir, script) = fake_cli(
+            "event-turn",
+            r#"while IFS= read -r line; do
+  case "$line" in
+    *'"priority":"next"'*)
+      uuid=$(printf '%s' "$line" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')
+      echo '{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"Bitte übernehmen."}]},"parent_tool_use_id":null}'
+      echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":9,"session_id":"s","user_message_uuids":["first"],"queued_turn_count":1}'
+      echo '{"type":"system","subtype":"init","session_id":"s","apiKeySource":"none"}'
+      echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_2"}},"parent_tool_use_id":null}'
+      echo '{"type":"assistant","message":{"id":"msg_2","content":[{"type":"text","text":"Gesehen."}]},"parent_tool_use_id":null}'
+      echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":5,\"session_id\":\"s\",\"user_message_uuids\":[\"$uuid\"],\"queued_turn_count\":0}"
+      ;;
+    *)
+      echo '{"type":"system","subtype":"init","session_id":"s","apiKeySource":"none"}'
+      echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1"}},"parent_tool_use_id":null}'
+      ;;
+  esac
+done
+"#,
+        );
+        let mut chat = AssistantChat::new(Some(script), Some(dir.clone()), None, None);
+        chat.send("Drehen").unwrap();
+        wait_until(&mut chat, |c| matches!(c.status(), ChatStatus::Working { .. }));
+        assert_eq!(chat.notify("Lage A"), Ok(Notified::Queued));
+        wait_until(&mut chat, |c| c.entries().contains(&ChatEntry::Assistant("Gesehen.".into())));
+        wait_until(&mut chat, |c| c.status() == &ChatStatus::Idle);
+
+        let ends = chat.entries().iter().filter(|e| matches!(e, ChatEntry::TurnEnd { .. })).count();
+        assert_eq!(ends, 2);
+        let event = chat.entries().iter().position(|e| matches!(e, ChatEntry::User { text, via_button: true, .. } if text == "Lage A"));
+        let answer = chat.entries().iter().position(|e| e == &ChatEntry::Assistant("Gesehen.".into()));
+        assert!(event.is_some() && event < answer, "{:?}", chat.entries());
+
+        drop(chat);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ORSA: Ohne laufenden Prozess (bzw. während eines Abbruchs) wartet das Ereignis auf die
+    /// nächste Nachricht und geht ihr voran; Abbrechen verwirft auch wartende Nachrichten.
+    #[test]
+    fn event_without_process_goes_with_next_message() {
+        let mut chat = chat();
+        chat.status = ChatStatus::Working { since: Instant::now(), task: String::new() };
+        assert_eq!(chat.notify("Lage verworfen"), Ok(Notified::Deferred));
+        assert_eq!(chat.deferred_events, ["Lage verworfen"]);
+        let interrupt: Value = serde_json::from_str(&interrupt_line("x")).unwrap();
+        assert_eq!(interrupt["request"]["cancel_queued"], true);
+        // Ende eines Zuges mit Beleg: aufgenommene Ereignisse fallen heraus
+        chat.queued_events.push(QueuedEvent { uuid: "a".into(), text: "A".into(), shown: false });
+        chat.queued_events.push(QueuedEvent { uuid: "b".into(), text: "B".into(), shown: false });
+        assert!(chat.settle_queued(Some(&["a".to_owned()]), Some(0)), "b wartet noch");
+        assert!(!chat.settle_queued(Some(&["b".to_owned()]), None));
+    }
+
+    /// ORSA: Anhänge brauchen kein Lese-Werkzeug – der Inhalt geht als Block mit der Nachricht.
+    /// Der Chat bleibt auf die ORSA-Werkzeuge begrenzt (kein `Read`, das in `uploads/` nicht
+    /// einzugrenzen wäre).
+    #[test]
+    fn tools_stay_limited_with_attachments() {
+        assert_eq!(ALLOWED_TOOLS, "mcp__orsa__*");
+        let denied: Vec<&str> = DENIED_TOOLS.split(',').collect();
+        for tool in ["Read", "Glob", "Grep", "Bash", "Write", "Edit", "WebFetch"] {
+            assert!(denied.contains(&tool), "{tool} muss gesperrt bleiben");
+        }
+        let cmd = build_command(Path::new("/x/claude"), Path::new("/x"), None, "{}", None);
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let at = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].as_str());
+        assert_eq!(at("--tools"), Some(""));
+        assert_eq!(at("--allowedTools"), Some(ALLOWED_TOOLS));
+        assert_eq!(at("--disallowedTools"), Some(DENIED_TOOLS));
+
+        let dir = std::env::temp_dir().join(format!("orsa-chat-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("values.txt");
+        std::fs::write(&src, "exposure 2.5 s").unwrap();
+        let a = chat_attachments::stage(&dir, &src, "20261218-090000").unwrap();
+        let line: Value = serde_json::from_str(&user_message(chat_attachments::message_content("Speichere das", &[a]).unwrap())).unwrap();
+        let content = line["message"]["content"].as_array().unwrap();
+        assert!(content[0]["text"].as_str().unwrap().contains("uploads/20261218-090000-values.txt"));
+        assert!(content[1]["text"].as_str().unwrap().contains("exposure 2.5 s"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

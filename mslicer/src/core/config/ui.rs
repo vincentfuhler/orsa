@@ -55,6 +55,9 @@ pub struct UiConfig {
     /// mslicer-ai: Modell des Chats (`--model`); Standard = `model` aus
     /// `~/.claude/settings.json`, `None` = Standard der CLI
     pub assistant_model: Option<String>,
+    /// ORSA (Tankreinigung T1): ein Griff wurde eingefügt, die Reinigung ist noch nicht
+    /// abgehakt – „Tankreinigung …“ öffnet dann gleich Reiter 2
+    pub tank_grip_pending: bool,
 
     // Update Check
     pub update_check: UpdateCheckFrequency,
@@ -219,6 +222,7 @@ impl Default for UiConfig {
             assistant_cli: None,
             assistant_cwd: None,
             assistant_model: crate::system::assistant_chat::default_model(),
+            tank_grip_pending: false,
 
             update_check: UpdateCheckFrequency::EveryLaunch,
             last_update_check: None,

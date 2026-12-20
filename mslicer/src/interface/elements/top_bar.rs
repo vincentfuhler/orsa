@@ -176,7 +176,7 @@ fn file_menu(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
         ui.separator();
         #[cfg(windows)]
-        if app.config.portable && ui.button(tr!("Install")).clicked() {
+        if crate::system::windows::INSTALLER && app.config.portable && ui.button(tr!("Install")).clicked() {
             confirm_unsaved(app, |app| {
                 if launch_install().is_ok() {
                     app.config.portable = false;
@@ -234,6 +234,11 @@ fn help_menu(app: &mut App, ui: &mut Ui) {
             tr!("Getting started with ORSA"),
             super::welcome::getting_started_url(),
         );
+        // ORSA (Tankreinigung T1): derselbe Dialog wie Werkzeuge › Wartung
+        if ui.button(tr!("Clean the Tank with a Grip")).clicked() {
+            crate::interface::tank_cleaning::open(app, None);
+            chosen = true;
+        }
         chosen |= link_button(ui, tr!("ORSA on GitHub"), LINK_ORSA_SOURCE);
         chosen |= link_button(ui, tr!("Report a Problem"), LINK_ORSA_ISSUES);
 

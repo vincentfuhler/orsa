@@ -181,6 +181,10 @@ pub fn adopt_result(
     (set, report, frame): (SupportSet, &SupportReport, Frame),
     platform: &nalgebra::Vector3<common::units::Milimeters>,
 ) {
+    // ORSA (T3a): Werkzeugteile bekommen weder Stützen noch Raft noch Anhebung
+    if model.is_tool_part() {
+        return;
+    }
     let before = ModelState::of(model);
     let lift = set.model_z_offset() - frame.anchor[2];
     // Herkunft: Generieren gehört dem Menüband; Setzen ändert sie nicht (außer es gab keinen
@@ -214,6 +218,10 @@ impl CheckRisks {
     /// und keine läuft. `report`: Bericht der eben gerechneten Erzeugung/Änderung (sonst wird
     /// neu verifiziert).
     pub fn start(model: &mut Model, report: Option<SupportReport>) -> Option<Self> {
+        // ORSA: Werkzeugteile werden nie auf Risiken geprüft (stehen ohne Stützen auf der Platte)
+        if model.is_tool_part() {
+            return None;
+        }
         // zuerst die billige Prüfung (läuft jeden Frame); `start_risks` verlangt passende Stützen
         let epoch = model.supports.start_risks()?;
         let set = model.supports.active()?.clone();

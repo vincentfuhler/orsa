@@ -4,6 +4,7 @@ use egui::{CentralPanel, Context, Frame};
 
 use crate::core::App;
 
+pub mod calibration;
 pub mod cards;
 pub mod chat;
 pub mod components;
@@ -23,6 +24,7 @@ pub mod scene_hints;
 pub mod settings;
 pub mod shortcuts;
 pub mod signal;
+pub mod tank_cleaning;
 pub mod theme;
 pub mod tools;
 

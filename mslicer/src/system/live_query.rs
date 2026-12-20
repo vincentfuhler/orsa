@@ -7,7 +7,8 @@
 //! ```json
 //! {"cmd":"list_models"}
 //! → ok {"models":[{"name":"Hook","triangles":1200,"selected":true,"hidden":false,"origin":"file",
-//!        "file":"/x/hook.stl","size_mm":[20,10,30]}]}
+//!        "file":"/x/hook.stl","size_mm":[20,10,30],"preview":"pending"}],"preview":"pending",…}
+//!   (`preview` oben: `none|pending|applied|discarded`; am Modell nur, solange seine Vorschau offen ist)
 //! {"cmd":"export_model","name":"Hook"}      (name optional)
 //! → ok {"path":"/tmp/orsa-export/Hook.stl","name":"Hook","triangles":1200}
 //! {"cmd":"supports","id":7}                 (id bzw. name optional, sonst wie export_model)
@@ -16,8 +17,16 @@
 //! {"cmd":"list_resins"}
 //! → ok {"selected":"elegoo-grau","modified":false,"resins":[{"id":"elegoo-grau","name":"Elegoo Grau",…}]}
 //! {"cmd":"select_resin","name":"Elegoo Grau"}
-//! → ok {"id":"elegoo-grau","name":"Elegoo Grau","calibrated":false}
+//! → ok {"id":"elegoo-grau","name":"Elegoo Grau","calibrated":false,…}
+//! {"cmd":"save_resin","resin":{"name":"Elegoo Grau 8K","source":"Datenblatt",…},"id":"elegoo-grau-8k","overwrite":false}
+//! → ok {"ok":true,"id":"elegoo-grau-8k","created":true,"path":"/…/resins/elegoo-grau-8k.toml","defaulted":[…]}
 //! ```
+//! `list_resins`: jedes Profil mit allen Feldern von [`Resin`] plus `id`, `selected` und
+//! `official`; eingebaute Profile der Elegoo-Tabelle (Kennung `elegoo-official/…`, nur für den
+//! gewählten Elegoo-Drucker bzw. das gewählte) zusätzlich mit `source_url`, `printer`,
+//! `exposure_range_s` und `bottom_exposure_range_s` ([min, max]). `save_resin` schreibt ein eigenes
+//! Profil (siehe [`resins::save_user_profile`]; `name` und `source` Pflicht, fehlende Werte aus dem
+//! Platzhalter – stehen in `defaulted`), liest die Liste neu und wählt es nicht aus.
 //! `origin`: `file` (aus Datei importiert), `project` (aus dem Projekt geladen), `unsaved`
 //! (z. B. erzeugt oder eingefügt, ohne Datei) oder `assistant` (Live-Modell des Assistenten).
 //! Stützen und Marker des Assistenten erscheinen nicht. `export_model` wählt: das benannte
@@ -52,6 +61,7 @@ use super::live::{LiveRole, Placement};
 use crate::core::{
     App,
     project::{model::ModelId, supports::Frame},
+    official_resins,
     resins::{self, Resin},
     visible_faces,
 };
@@ -64,6 +74,8 @@ pub enum Query {
     Supports { id: Option<u32>, name: Option<String> },
     ListResins,
     SelectResin { name: String },
+    /// ORSA: eigenes Harzprofil schreiben (schreibend, nur der Besitzer)
+    SaveResin { resin: Value, id: Option<String>, overwrite: bool },
     /// ORSA (D6): gewählter Drucker und Vorlagen
     ListPrinters,
     /// ORSA (D6): Drucker wählen (Name der Vorlage oder eines eigenen Druckers)
@@ -82,6 +94,18 @@ pub enum Query {
     HolePreview { id: u32, holes: Vec<holes::Hole>, effects: Vec<holes::ZoneEffect>, regenerate_supports: bool },
     ApplyHolePreview { id: Option<u32> },
     DiscardHolePreview { id: Option<u32> },
+    /// ORSA (Tankreinigung T5): Dialog „Tankreinigung“ öffnen (Reiter 1 oder 2)
+    OpenTankCleaning { tab: Option<u8> },
+    /// ORSA (Tankreinigung T5): Griff(e) als Werkzeugteil einfügen – nur nach Zustimmung des Nutzers
+    InsertTankGrip(GripArgs),
+}
+
+/// ORSA (Tankreinigung T5): Werte für `insert_tank_grip` (fehlend: Breite aus dem Drucker, 1 Griff).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GripArgs {
+    pub width_mm: Option<f32>,
+    pub count: Option<u8>,
 }
 
 /// Antwort der UI. Das Schreiben der STL übernimmt der Listener-Thread ([`finish`]).
@@ -112,6 +136,11 @@ pub enum TipAction {
     SelectPrinter(String),
     /// ORSA (D6): Druckerauswahl öffnen („Anderer …“, `"action":"choose_printer"`)
     ChoosePrinter,
+    /// ORSA (Tankreinigung T5): Dialog öffnen (`"action":"open_tank_cleaning"`)
+    OpenTankCleaning,
+    /// ORSA (Tankreinigung T5): Klick = Zustimmung, ORSA fügt den Griff ein
+    /// (`"action":{"insert_tank_grip":{"width_mm":190,"count":1}}`)
+    InsertTankGrip(GripArgs),
 }
 
 static CTX: OnceLock<Context> = OnceLock::new();
@@ -142,6 +171,14 @@ pub struct ModelEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub size_mm: [f32; 3],
+    /// ORSA (T3): Werkzeugteil (`calibration_body` | `tank_grip`) – ohne Stützen, Risiken und
+    /// Löcher; fehlt bei gewöhnlichen Modellen
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_part: Option<&'static str>,
+    /// ORSA: `pending`, solange für dieses Modell eine Lage-Vorschau offen ist (sonst fehlt das
+    /// Feld; der Stand der letzten Vorschau steht oben in `list_models` unter `preview`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<&'static str>,
 }
 
 /// Modelle der Szene ohne Stützen/Marker des Assistenten.
@@ -173,6 +210,8 @@ pub fn models(app: &App) -> Vec<ModelEntry> {
             origin,
             file: m.file.as_ref().map(|p| p.display().to_string()),
             size_mm: [r2(size.x), r2(size.y), r2(size.z)],
+            tool_part: m.tool_part.map(|t| t.key()),
+            preview: app.live.as_ref().and_then(|l| l.preview()).filter(|p| p.model == m.id).map(|_| "pending"),
         });
     }
     out
@@ -462,38 +501,63 @@ pub fn find_resin(all: &[(String, Resin)], query: &str) -> Result<usize, String>
     if let Some(i) = all.iter().position(|(stem, _)| stem == q) {
         return Ok(i);
     }
-    if let Some(i) = all.iter().position(|(_, r)| r.name.to_lowercase() == lower) {
+    // ORSA: gespeicherter Name oder Anzeigename („Standardwerte (unkalibriert)“)
+    if let Some(i) = all
+        .iter()
+        .position(|(stem, r)| r.name.to_lowercase() == lower || resins::display_name(stem, r).to_lowercase() == lower)
+    {
         return Ok(i);
     }
     let words: Vec<&str> = lower.split_whitespace().collect();
     let hits: Vec<usize> = (0..all.len())
         .filter(|&i| {
-            let hay = format!("{} {}", all[i].0, all[i].1.name).to_lowercase();
+            let (stem, r) = &all[i];
+            let hay = format!("{stem} {} {}", r.name, resins::display_name(stem, r)).to_lowercase();
             !words.is_empty() && words.iter().all(|w| hay.contains(w))
         })
         .collect();
     if let [i] = hits[..] {
         return Ok(i);
     }
-    let names: Vec<String> = all.iter().map(|(_, r)| crate::i18n::quoted(&r.name)).collect();
+    // ORSA: mit der Elegoo-Tabelle kann die Liste lang sein – Treffer zuerst, höchstens 40
+    let pool: Vec<usize> = if hits.is_empty() { (0..all.len()).collect() } else { hits };
+    let mut names: Vec<String> =
+        pool.iter().take(40).map(|&i| crate::i18n::quoted(resins::display_name(&all[i].0, &all[i].1))).collect();
+    if pool.len() > 40 {
+        names.push("…".into());
+    }
     Err(tr!("No unique resin profile {query} – available: {names}")
         .replace("{query}", &crate::i18n::quoted(q))
         .replace("{names}", &names.join(", ")))
 }
 
-fn resin_json(stem: &str, r: &Resin) -> Value {
-    json!({
-        "id": stem,
-        "name": r.name,
-        "source": r.source,
-        "calibrated": r.calibrated,
-        "layer_height_mm": r.layer_height_mm,
-        "exposure_s": r.exposure_s,
-    })
+/// Profil als JSON: alle Felder von [`Resin`] plus `id` und `official` (eingebaute zusätzlich mit
+/// Quelle, Drucker und Spannen der Elegoo-Tabelle).
+pub(crate) fn resin_json(stem: &str, r: &Resin) -> Value {
+    let mut v = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
+    // ORSA: Anzeigename wie in der Oberfläche (mitgeliefertes Platzhalter-Profil: „Standardwerte
+    // (unkalibriert)“); Kennung und Datei bleiben
+    v["name"] = json!(resins::display_name(stem, r));
+    v["id"] = json!(stem);
+    v["official"] = json!(official_resins::is_official(stem));
+    if let Some(ranges) = official_resins::ranges(stem) {
+        v["source_url"] = json!(official_resins::source_url());
+        v["source_date"] = json!(official_resins::source_date());
+        v["printer"] = json!(official_resins::printer_of(stem).map(|p| format!("Elegoo {p}")));
+        v["exposure_range_s"] = json!(ranges.exposure_s);
+        v["bottom_exposure_range_s"] = json!(ranges.bottom_exposure_s);
+    }
+    v
+}
+
+/// Eigene Profile plus die eingebauten für den gewählten Elegoo-Drucker (wie die Harz-Auswahl).
+fn all_resins(app: &App) -> Vec<(String, Resin)> {
+    let printer = resins::official_printer(app.state.selected_printer);
+    resins::load_with_official(&app.config_dir, printer, app.project.resin.as_deref())
 }
 
 fn list_resins(app: &App) -> Value {
-    let all = resins::load_all(&app.config_dir);
+    let all = all_resins(app);
     let selected = app.project.resin.clone();
     let current = selected.as_ref().and_then(|s| all.iter().find(|(k, _)| k == s));
     let modified = current.is_none_or(|(_, r)| !r.matches(&app.project.slice_config, &app.config.sliced));
@@ -510,7 +574,7 @@ fn list_resins(app: &App) -> Value {
 
 /// Setzt das Harzprofil wie die Auswahl im Menüband (Werte übernehmen, Vorgabe für neue Projekte).
 pub fn select_resin(app: &mut App, query: &str) -> Result<(String, Resin), String> {
-    let all = resins::load_all(&app.config_dir);
+    let all = all_resins(app);
     let (stem, resin) = all[find_resin(&all, query)?].clone();
     resin.apply(&mut app.project.slice_config, &mut app.config.sliced);
     app.project.resin = Some(stem.clone());
@@ -526,6 +590,9 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
     match query {
         Query::ListModels => Ok(Reply::Json(json!({
             "models": models(app),
+            // ORSA: Lage-Vorschau `none|pending|applied|discarded` – hat der Nutzer schon
+            // übernommen, während Claude noch arbeitete?
+            "preview": app.live.as_ref().map_or("none", |l| l.preview_state()),
             "printer": crate::interface::printer_select::printer_json(app),
             // Oberflächensprache („de“/„en“): in ihr schreibt der MCP-Server Karten und Texte
             "ui_language": app.config.ui.language.code(),
@@ -557,9 +624,12 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
             Ok(Reply::Json(done.reply))
         }
         Query::DiscardHolePreview { id } => discard_hole_preview(app, id).map(Reply::Json),
+        Query::OpenTankCleaning { tab } => open_tank_cleaning(app, tab).map(Reply::Json),
+        Query::InsertTankGrip(args) => insert_tank_grip(app, &args).map(Reply::Json),
+        Query::SaveResin { resin, id, overwrite } => save_resin(app, &resin, id.as_deref(), overwrite).map(Reply::Json),
         Query::SelectResin { name } => {
             let (stem, resin) = select_resin(app, &name)?;
-            let text = format!("{} {}", tr!("Resin selected:"), resin.name);
+            let text = format!("{} {}", tr!("Resin selected:"), resins::display_name(&stem, &resin));
             app.assistant_chat.push_system(text.clone());
             if let Some(live) = app.live.as_mut() {
                 live.note(text);
@@ -569,12 +639,34 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
     }
 }
 
+/// ORSA: `save_resin` – eigenes Profil schreiben, Liste neu lesen, Systemzeile im Chat; die
+/// Auswahl bleibt unverändert.
+pub fn save_resin(app: &mut App, resin: &Value, id: Option<&str>, overwrite: bool) -> Result<Value, String> {
+    let saved = resins::save_user_profile(&app.config_dir, resin, id, overwrite)?;
+    if let Some(ctx) = CTX.get() {
+        crate::interface::panels::resin::invalidate(ctx);
+    }
+    let text = format!("{} {}", tr!("Resin profile saved:"), saved.resin.name);
+    app.assistant_chat.push_system(text.clone());
+    if let Some(live) = app.live.as_mut() {
+        live.note(text);
+    }
+    Ok(json!({
+        "ok": true,
+        "id": saved.id,
+        "created": saved.created,
+        "path": saved.path,
+        "backup": saved.backup,
+        "defaulted": saved.defaulted,
+    }))
+}
+
 /// Führt die Aktion einer angeklickten Antwortoption aus (z. B. Harz wählen).
 pub fn run_action(app: &mut App, action: TipAction) {
     match action {
         TipAction::SelectResin(name) => match select_resin(app, &name) {
-            Ok((_, resin)) => {
-                let text = format!("{} {}", tr!("Resin selected:"), resin.name);
+            Ok((stem, resin)) => {
+                let text = format!("{} {}", tr!("Resin selected:"), resins::display_name(&stem, &resin));
                 app.assistant_chat.push_system(text);
             }
             Err(err) => {
@@ -614,7 +706,71 @@ pub fn run_action(app: &mut App, action: TipAction) {
             }
         }
         TipAction::ChoosePrinter => crate::interface::printer_select::open_chooser(app, false),
+        TipAction::OpenTankCleaning => crate::interface::tank_cleaning::open(app, None),
+        // Klick des Nutzers = Zustimmung: ORSA fügt selbst ein
+        TipAction::InsertTankGrip(args) => {
+            if let Err(err) = insert_tank_grip(app, &args) {
+                app.assistant_chat.push_system(err);
+            }
+        }
     }
+}
+
+/// ORSA (Tankreinigung T5): `tank_cleaning` – Dialog öffnen; Antwort mit den Schritten von
+/// Reiter 2 (Oberflächensprache), damit Claude dieselben Worte nutzt und keine
+/// Belichtungszeiten erfindet.
+pub fn open_tank_cleaning(app: &mut App, tab: Option<u8>) -> Result<Value, String> {
+    use crate::interface::tank_cleaning::{self as dialog, Tab};
+    let tab = match tab {
+        None => None,
+        Some(1) => Some(Tab::Print),
+        Some(2) => Some(Tab::Clean),
+        Some(n) => return Err(format!("tab must be 1 or 2, not {n}")),
+    };
+    dialog::open(app, tab);
+    Ok(json!({
+        "opened": true,
+        "grip_on_plate": crate::core::tank_cleaning::grip_in(&app.project),
+        "grip_pending": app.config.ui.tank_grip_pending,
+        "steps": dialog::steps(),
+        "warning": dialog::metal_warning(),
+        "hint": dialog::tear_hint(),
+        "printer_menu_path": dialog::printer_menu_path(),
+    }))
+}
+
+/// ORSA (Tankreinigung T5): `insert_tank_grip` – Griff(e) als Werkzeugteil an freie Plätze,
+/// EIN ⌘Z-Schritt, Systemzeile im Chat. Breite ohne Angabe aus dem Drucker (sonst 80 mm).
+pub fn insert_tank_grip(app: &mut App, args: &GripArgs) -> Result<Value, String> {
+    use crate::core::tank_cleaning as grip;
+    let cfg = &app.project.slice_config;
+    let screen = (!crate::core::config::printers::is_default_platform(cfg)).then(|| cfg.platform_size.x.raw());
+    let width = args.width_mm.unwrap_or_else(|| grip::default_width(screen));
+    let count = args.count.unwrap_or(1);
+    if !(1..=grip::MAX_COUNT).contains(&count) {
+        return Err(format!("count must be 1 to {}, not {count}", grip::MAX_COUNT));
+    }
+    let out = grip::insert((&mut app.project, &mut app.history, &mut app.state), width, count)?;
+    app.tasks.extend_boxed(out.tasks);
+    app.config.ui.tank_grip_pending = true;
+    app.save_config();
+    let width_text = crate::i18n::format_number(width as f64, 0..=1);
+    let note = tr!("Tank cleaning grip added: {count} × {width} mm")
+        .replace("{count}", &out.ids.len().to_string())
+        .replace("{width}", &width_text);
+    app.state.chat_notes.push((note, app.history.last_step()));
+    let ml = grip::resin_ml(width) * out.ids.len() as f32;
+    Ok(json!({
+        "ids": out.ids.iter().map(|id| id.raw()).collect::<Vec<_>>(),
+        "names": out.names,
+        "width_mm": width,
+        "count": out.ids.len(),
+        "foot_mm": [width, grip::DEPTH],
+        "tab_height_mm": grip::HEIGHT,
+        "resin_ml": (ml * 10.0).round() / 10.0,
+        "printer_known": screen.is_some(),
+        "tool_part": "tank_grip",
+    }))
 }
 
 /// ORSA (D6): gewählter Drucker und alle Vorlagen (geprüfte zuerst).
@@ -678,6 +834,20 @@ fn model_index(app: &App, id: u32) -> Result<usize, String> {
         .ok_or_else(|| model_gone(id))
 }
 
+/// ORSA (T3): wie [`model_index`], Werkzeugteile (Griff, Kalibrier-Testkörper) abgelehnt.
+fn hole_model_index(app: &App, id: u32) -> Result<usize, String> {
+    let index = model_index(app, id)?;
+    match tool_part_hole_error(&app.project.models[index]) {
+        Some(err) => Err(err),
+        None => Ok(index),
+    }
+}
+
+/// ORSA (T3): Fehlertext, wenn `model` ein Werkzeugteil ist (keine Löcher).
+pub(crate) fn tool_part_hole_error(model: &crate::core::project::model::Model) -> Option<String> {
+    model.is_tool_part().then(|| tr!("{name} is a tool part and gets no holes").replace("{name}", &crate::i18n::quoted(&model.name)))
+}
+
 /// `set_holes`: volle Lochliste (Rahmen von `export_model`) bohren – ein ⌘Z-Schritt.
 pub fn set_holes(
     app: &mut App,
@@ -686,7 +856,7 @@ pub fn set_holes(
     regenerate: bool,
     effects: Vec<holes::ZoneEffect>,
 ) -> Result<Value, String> {
-    let index = model_index(app, id)?;
+    let index = hole_model_index(app, id)?;
     let (world, scale) = export_frame(app, index);
     let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
     let model_id = app.project.models[index].id;
@@ -704,7 +874,7 @@ pub fn hole_preview(
     effects: Vec<holes::ZoneEffect>,
     regenerate: bool,
 ) -> Result<Value, String> {
-    let index = model_index(app, id)?;
+    let index = hole_model_index(app, id)?;
     let (world, scale) = export_frame(app, index);
     let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
     let n = local.len();
@@ -739,7 +909,7 @@ pub fn set_holes_async(
     effects: Vec<holes::ZoneEffect>,
     done: crate::task::DrillDone,
 ) -> Result<(), String> {
-    let index = model_index(app, id)?;
+    let index = hole_model_index(app, id)?;
     let (world, scale) = export_frame(app, index);
     let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
     if local.len() > 64 {
@@ -804,7 +974,27 @@ mod tests {
             origin,
             file: None,
             size_mm: [1.0; 3],
+            tool_part: None,
+            preview: None,
         }
+    }
+
+    /// ORSA: `list_models` meldet den Stand der Lage-Vorschau – am Modell nur, solange sie offen
+    /// ist; oben `none|pending|applied|discarded`, damit Claude sieht, dass der Nutzer schon
+    /// übernommen hat.
+    #[test]
+    fn list_models_reports_preview_state() {
+        use crate::system::live::preview_state;
+        let mut m = entry("Hook", true, "file");
+        assert!(serde_json::to_value(&m).unwrap().get("preview").is_none(), "ohne Vorschau kein Feld");
+        m.preview = Some("pending");
+        assert_eq!(serde_json::to_value(&m).unwrap()["preview"], "pending");
+
+        assert_eq!(preview_state(false, None), "none");
+        assert_eq!(preview_state(true, None), "pending");
+        assert_eq!(preview_state(true, Some(true)), "pending", "neue Vorschau offen");
+        assert_eq!(preview_state(false, Some(true)), "applied");
+        assert_eq!(preview_state(false, Some(false)), "discarded");
     }
 
     #[test]
@@ -881,6 +1071,53 @@ mod tests {
         // Normale der ersten Fläche (Boden) zeigt nach unten
         assert!(f(84 + 8) < -0.99, "{}", f(84 + 8));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `list_resins` trägt jedes Profil vollständig (alle Felder von `Resin`), damit der
+    /// MCP-Server auch eingebaute Profile ohne Datei verwenden kann.
+    #[test]
+    fn resin_json_has_all_fields() {
+        let fields = |r: &Resin| serde_json::to_value(r).unwrap().as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let strip = |v: &Value| {
+            let mut v = v.clone();
+            for k in ["id", "official", "source_url", "source_date", "printer", "exposure_range_s", "bottom_exposure_range_s"] {
+                v.as_object_mut().unwrap().remove(k);
+            }
+            serde_json::from_value::<Resin>(v).unwrap()
+        };
+        let own: Resin = toml::from_str(resins::PLACEHOLDER).unwrap();
+        let v = resin_json("platzhalter", &own);
+        for k in fields(&own) {
+            assert!(v.get(&k).is_some(), "own profile lacks {k}");
+        }
+        assert_eq!(v["id"], "platzhalter");
+        assert_eq!(v["official"], false);
+        assert!(v.get("source_url").is_none());
+        // mitgeliefertes Platzhalter-Profil: Anzeigename wie in der Oberfläche (Sprache je nach
+        // Oberfläche, andere Tests schalten sie um), sonst alle Felder wie gespeichert
+        let name = v["name"].as_str().unwrap().to_owned();
+        assert!(["Default values (uncalibrated)", "Standardwerte (unkalibriert)"].contains(&name.as_str()), "{name}");
+        assert_ne!(name, own.name);
+        assert_eq!(strip(&v), Resin { name, ..own.clone() });
+        // umbenannt: eigener Name bleibt; gleicher Name unter anderer Kennung ebenso
+        let renamed = Resin { name: "Mein Grau".into(), ..own.clone() };
+        assert_eq!(strip(&resin_json("platzhalter", &renamed)), renamed);
+        assert_eq!(strip(&resin_json("kopie", &own)), own);
+
+        let id = "elegoo-official/saturn-4-ultra-16k/standard-1-0-grey";
+        let official = official_resins::get(id).unwrap();
+        let v = resin_json(id, &official);
+        for k in fields(&official) {
+            assert!(v.get(&k).is_some(), "official profile lacks {k}");
+        }
+        assert_eq!(v["official"], true);
+        assert_eq!(v["source_url"], official_resins::source_url());
+        assert_eq!(v["printer"], "Elegoo Saturn 4 Ultra 16K");
+        let range = v["exposure_range_s"].as_array().unwrap();
+        assert_eq!(range.len(), 2);
+        assert!(range[0].as_f64().unwrap() <= v["exposure_s"].as_f64().unwrap());
+        assert!(v["bottom_exposure_range_s"].as_array().is_some());
+        assert_eq!(strip(&v), official);
     }
 
     #[test]

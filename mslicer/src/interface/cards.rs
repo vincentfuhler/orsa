@@ -163,6 +163,7 @@ pub(crate) fn deg3(r: [f32; 3]) -> String {
 /// (Leiste am unteren Rand, Schichtregler rechts): dort keine Objekte-Karte und Ergebnis kompakt.
 pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
     keybinds(app, ctx);
+    crate::interface::popup::set_viewport_rect(ctx, viewport);
     let tab = ribbon::active_tab(ctx);
     let st = style(app.state.theme());
     let layers = !gizmo;
@@ -181,7 +182,11 @@ pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
 /// „Alles anzeigen“). Die Karten gelten über die ganze Höhe als belegt; bleibt zu wenig Platz,
 /// zählt die ganze Ansicht.
 pub(crate) fn free_area(app: &App, viewport: Rect) -> Rect {
-    let ui = &app.config.ui;
+    free_area_for(&app.config.ui, viewport)
+}
+
+/// [`free_area`] nach den Karten-Schaltern in `ui`.
+pub(crate) fn free_area_for(ui: &crate::core::config::ui::UiConfig, viewport: Rect) -> Rect {
     let room = viewport.width() >= LEFT_WIDTH + RIGHT_WIDTH + 2.0 + 2.0 * MARGIN + GAP;
     let mut free = viewport;
     if ui.objects_card && (room || !ui.result_card) {
@@ -395,9 +400,21 @@ fn block_filled(ui: &mut Ui, st: &Style, head: &str, tag: &str, tag_tone: Tone, 
     let (head, tag) = (&*glyphs::shown(head), &*glyphs::shown(tag));
     block_body(ui, st, active, |ui| {
         ui.horizontal(|ui| {
-            ui.add(Label::new(RichText::new(head).size(12.0).strong().color(st.value)).wrap());
+            // ORSA: der Kopf bricht nur in der Breite neben der Markierung um – die Markierung
+            // („unkalibriert“) bleibt bei langen Harznamen ganz lesbar
+            let tag_width = if tag.is_empty() {
+                0.0
+            } else {
+                let galley = ui.painter().layout_no_wrap(tag.to_owned(), FontId::proportional(11.0), Color32::PLACEHOLDER);
+                galley.size().x + ui.spacing().item_spacing.x
+            };
+            let head_width = (ui.available_width() - tag_width).max(0.0);
+            ui.allocate_ui_with_layout(vec2(head_width, 0.0), Layout::top_down(Align::LEFT), |ui| {
+                ui.set_max_width(head_width);
+                ui.add(Label::new(RichText::new(head).size(12.0).strong().color(st.value)).wrap());
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                (!tag.is_empty()).then(|| ui.label(RichText::new(tag).size(11.0).color(tag_tone.color(st))));
+                (!tag.is_empty()).then(|| ui.add(Label::new(RichText::new(tag).size(11.0).color(tag_tone.color(st))).extend()));
             });
         });
         add(ui);
@@ -839,6 +856,10 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         if model.hidden {
             name = format!("{EYE_SLASH} {name}");
         }
+        // ORSA (T2/T3): Werkzeugteil mit Werkzeug-Symbol
+        if model.is_tool_part() {
+            name = format!("{} {name}", egui_phosphor::regular::WRENCH);
+        }
         let color = if model.hidden { st.weak } else { st.value };
         // einzeilig, in der Mitte gekürzt; voller Name im Tooltip
         let font = egui::FontId::proportional(12.5);
@@ -853,6 +874,9 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         }
         if let Some(file) = &model.file {
             tip.push(file.display().to_string());
+        }
+        if model.is_tool_part() {
+            tip.push(tr!("Tool part – printed without supports").to_owned());
         }
         tooltip = (!tip.is_empty()).then(|| tip.join("\n"));
     } else {
@@ -923,6 +947,8 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
                 (tr!("Visible Faces"), visible),
             ]
         }
+        // ORSA (T3a): Werkzeugteile liegen ohne Raft auf der Platte – keine Raft-Zeile
+        RibbonTab::Supports if m.is_tool_part() => vec![(tr!("Supports"), supports)],
         RibbonTab::Supports => vec![
             (tr!("Supports"), supports),
             (tr!("Raft Height"), format!("{} mm", de(m.supports.active().map_or(app.project.support_config.params.raft_thickness_mm, |s| s.raft.thickness_mm), 1))),
@@ -1381,7 +1407,8 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
     let focus = focus_model(app);
     let model = focus.map(|i| &app.project.models[i]);
     let set = model.and_then(|m| m.supports.active());
-    let changed = focus.is_some_and(|i| crate::interface::panels::supports::settings_changed(&app.project, i));
+    let tool_part = model.is_some_and(|m| m.is_tool_part());
+    let changed = !tool_part && focus.is_some_and(|i| crate::interface::panels::supports::settings_changed(&app.project, i));
     // Zeilen nach Wichtigkeit; höchstens [`MAX_SUPPORT_ROWS`] im Block, der Rest unter „Details“
     let mut rows: Vec<(String, String, Tone)> = vec![(tr!("Count").to_owned(), count, Tone::Normal)];
     let sel = &app.state.selected_supports;
@@ -1419,7 +1446,9 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         for (a, b, tone) in rows {
             row(ui, st, &a, &b, tone);
         }
-        if changed {
+        if tool_part {
+            note(ui, st, tr!("Tool part – printed without supports"));
+        } else if changed {
             note(ui, st, tr!("Settings changed – generate again"));
         } else if model.is_some_and(|m| m.supports.from_assistant()) {
             note(ui, st, tr!("Adjusted by the assistant"));
@@ -1436,7 +1465,8 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         app.config.ui.show_braces = true;
         app.save_config();
     }
-    let with_set = focus.filter(|&i| app.project.models[i].supports.active().is_some());
+    // ORSA (T3): keine Risiken an Werkzeugteilen
+    let with_set = focus.filter(|&i| !app.project.models[i].is_tool_part() && app.project.models[i].supports.active().is_some());
     if let Some(i) = with_set {
         risks_block(app, ui, st, i);
     }
@@ -1631,9 +1661,9 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
     let cfg = &app.project.slice_config;
     let exposure = format!(
         "{} s · {} {} s",
-        de(cfg.exposure_config.exposure_time.raw(), 1),
+        slice_config::exposure_number(cfg.exposure_config.exposure_time.raw() as f64),
         tr!("bottom"),
-        de(cfg.first_exposure_config.exposure_time.raw(), 0)
+        slice_config::exposure_number(cfg.first_exposure_config.exposure_time.raw() as f64)
     );
     match &resin {
         Some((_, r)) => {
@@ -1669,7 +1699,7 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
             row(ui, st, tr!("Duration"), &duration_text(s), Tone::Normal);
             row(ui, st, tr!("Vector result"), tr!("see layer preview"), Tone::Weak);
         }
-        None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
+        None => row(ui, st, tr!("Not sliced yet"), &crate::interface::keybinds::command_label("R"), Tone::Weak),
     });
     stale_slice_note(app, ui);
 }
@@ -1698,7 +1728,7 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
             row(ui, st, tr!("Resin"), &resin_name, resin_tone);
             row(ui, st, tr!("Vector result"), tr!("see layer preview"), Tone::Weak);
         }
-        None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
+        None => row(ui, st, tr!("Not sliced yet"), &crate::interface::keybinds::command_label("R"), Tone::Weak),
     });
     stale_slice_note(app, ui);
 
@@ -1706,9 +1736,9 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
         let cfg = &app.project.slice_config;
         let exposure = format!(
             "{} s · {} {} s",
-            de(cfg.exposure_config.exposure_time.raw(), 1),
+            slice_config::exposure_number(cfg.exposure_config.exposure_time.raw() as f64),
             tr!("bottom"),
-            de(cfg.first_exposure_config.exposure_time.raw(), 0)
+            slice_config::exposure_number(cfg.first_exposure_config.exposure_time.raw() as f64)
         );
         let (tag, tag_tone) = match &resin {
             Some((_, r)) if r.calibrated => (tr!("calibrated"), Tone::Ok),

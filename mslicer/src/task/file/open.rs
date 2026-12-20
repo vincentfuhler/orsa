@@ -147,7 +147,7 @@ pub fn open_error(path: &Path, err: &io::Error) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -176,7 +176,9 @@ pub(crate) mod tests {
 
     /// Nicht lesbare Datei (chmod 000): verständliche Meldung statt „os error 13“.
     #[test]
+    #[cfg(unix)]
     fn unreadable_file_gives_readable_message() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempdir("unreadable");
         let path = dir.join("teil.stl");
         std::fs::write(&path, b"solid x\nendsolid x\n").unwrap();

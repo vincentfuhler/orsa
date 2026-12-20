@@ -255,6 +255,17 @@ impl CameraFit {
         self.user_at.is_some_and(|t| now.saturating_duration_since(t) < USER_QUIET_TIME)
     }
 
+    /// ORSA: Hat der Nutzer die Kamera nach `t` bewegt?
+    pub fn user_since(&self, t: Instant) -> bool {
+        self.user_at.is_some_and(|u| u > t)
+    }
+
+    /// ORSA: Läuft gerade ein Gleiten?
+    #[cfg(test)]
+    pub fn gliding(&self) -> bool {
+        self.glide.is_some()
+    }
+
     /// Gleiten von der aktuellen Kamera zu `target`/`distance` beginnen (ein laufendes Gleiten
     /// startet von der aktuellen Stelle neu, damit nichts springt).
     pub fn glide_to(&mut self, camera: &Camera, target: Vector3<f32>, distance: f32, now: Instant) {

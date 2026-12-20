@@ -18,6 +18,12 @@ pub mod solidcraft;
 
 use std::{fmt, path::PathBuf};
 
+/// Gibt es die Integrationen auf diesem System? Pfade (`~/Library/…`, `/Applications`) und die
+/// Prozessprüfung (`ps`) gibt es bisher nur für macOS; anderswo blendet die App den Bereich aus.
+// TODO(windows): Fusion (`%LOCALAPPDATA%\Autodesk\Neutron Platform\Options`?) und SolidCraft
+// unter Windows nachziehen (Pfade, Prozessprüfung ohne `ps`, Ziel `orsa.exe` statt `ORSA.app`).
+pub const SUPPORTED: bool = cfg!(target_os = "macos");
+
 /// Standardpfad der installierten App (siehe `scripts/bundle_macos_ai.sh --install`).
 pub const ORSA_APP: &str = "/Applications/ORSA.app";
 

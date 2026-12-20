@@ -37,6 +37,8 @@ Run the checks before you call a change done. For UI changes, also look at the r
 - **Assistant actions are previews:** anything the assistant changes in the scene must be visible
   and reversible (apply/discard, undo).
 - **Licensing:** GPL-3.0. Never copy code from incompatible licenses (e.g. AGPL projects such as
-  UVtools or PrusaSlicer) and never commit third-party models or printer/resin profiles.
+  UVtools or PrusaSlicer). Never commit third-party models, and no printer or resin profiles
+  copied from other slicers. Manufacturer data published for reuse (e.g. Elegoo's official resin
+  setting sheet in `assets/resins/`) may be included with source URL and date.
 - **No secrets, personal paths or IP addresses** in code, tests, docs or screenshots.
 - Small, focused commits with a message that says what changed and why.
