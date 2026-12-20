@@ -56,8 +56,10 @@ tells you what still needs checking – for example an exposure test for an unca
 - **Risk check** – a traffic light for suction cups, resin traps, cavities, overhangs and support
   hold, with **Show** to jump to each zone
 - **3MF import** and one-click hand-off from **Fusion** and **SolidCraft** ("send to slicer"
-  opens the part in ORSA; sending it again offers to replace the model)
-- **Resin profiles** as TOML files, selectable per project
+  opens the part in ORSA; sending it again offers to replace the model; macOS only for now)
+- **Resin profiles** as TOML files, selectable per project, plus Elegoo's official resin settings
+  as read-only starting values for Elegoo printers
+- **Calibration test body** and a guided **tank cleaning** with a printable grip
 - **Multilingual interface** – English and German, more to come
 - **Live channel** (opt-in, `--live`, TCP port 47830) so external tools can drive the app
 
@@ -79,7 +81,15 @@ supported by mslicer should work but are untested.
    claude   # then /login
    ```
 
-The app is signed and notarized. Intel Macs, Windows and Linux: build from source for now.
+The app is signed and notarized. Intel Macs and Linux: build from source for now.
+
+### Windows (preview)
+
+A Windows build (ZIP with `orsa.exe`, the MCP server and the assistant's files) is being prepared
+and will appear on the [Releases page](https://github.com/vincentfuhler/orsa/releases). Until then,
+build from source as below; you additionally need the Visual Studio C++ build tools and CMake. On
+Windows, ORSA keeps its settings in `%APPDATA%\ORSA`. The Fusion and SolidCraft integrations are
+not available on Windows yet.
 
 ### Build from source
 
