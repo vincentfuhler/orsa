@@ -1,5 +1,6 @@
 use eframe::CreationContext;
 use egui_wgpu::RenderState;
+use tracing::info;
 use wgpu::{
     Device, Queue, TextureFormat, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
@@ -19,6 +20,9 @@ pub mod interface;
 pub mod slice_preview;
 pub mod util;
 pub mod workspace;
+
+#[cfg(test)]
+mod shader_tests;
 
 pub const VERTEX_BUFFER_LAYOUT: VertexBufferLayout = VertexBufferLayout {
     array_stride: 4 * 3,
@@ -46,10 +50,17 @@ pub fn init_wgpu(cc: &CreationContext) -> RenderState {
     let render_state = cc.wgpu_render_state.as_ref().unwrap();
     let device = &render_state.device;
     let texture = render_state.target_format;
+    let adapter = render_state.adapter.get_info();
+    info!(
+        "Graphics adapter: {} ({:?}, {:?}, driver {} {})",
+        adapter.name, adapter.backend, adapter.device_type, adapter.driver, adapter.driver_info
+    );
+    // ORSA: FXC (DX12) übersetzt den Modell-Shader mit `front_facing` nicht, siehe BasePass::create
+    let split_faces = adapter.backend == wgpu::Backend::Dx12;
 
     let resources = &mut render_state.renderer.write().callback_resources;
     resources.insert(WorkspaceRenderResources {
-        model: ModelPipeline::new(device, texture),
+        model: ModelPipeline::new(device, texture, split_faces),
         support: SupportPipeline::new(device, texture),
         point: PointDispatch::new(device, texture),
         solid_line: LineDispatch::new(device, texture),

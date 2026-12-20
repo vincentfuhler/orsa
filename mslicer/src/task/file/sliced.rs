@@ -13,7 +13,10 @@ use image::RgbaImage;
 
 use super::open::OpenWatch;
 use crate::{
-    core::slice::{SliceOperation, result::GenericSliceData},
+    core::{
+        config::printers::GooTarget,
+        slice::{SliceOperation, result::GenericSliceData},
+    },
     task::{PollResult, Task, TaskApp, TaskStatus, thread::{TaskResult, TaskThread}},
 };
 
@@ -26,12 +29,13 @@ pub struct SaveSliced {
 impl SaveSliced {
     pub fn new(
         (format, file, config, preview): (Format, GenericSliceData, SliceConfig, Arc<RgbaImage>),
+        goo: GooTarget,
         file_name: String,
         callback: impl FnOnce(Vec<u8>) + Send + 'static,
     ) -> Self {
         let progress = CombinedProgress::new();
         let handle = TaskThread::spawn(clone!([progress], move || {
-            let file = file.file(&progress[0], &config, &preview, format);
+            let file = file.file_for(&progress[0], &config, &preview, format, &goo);
 
             let mut serializer = DynamicSerializer::new();
             file.serialize(&mut serializer, &progress[1]);

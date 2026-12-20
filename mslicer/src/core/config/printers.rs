@@ -220,6 +220,61 @@ pub fn format_label(format: RasterFormat) -> String {
     }
 }
 
+// ---------------------------------------------------------------- .goo-Kopf
+
+/// ORSA: Angaben des gewählten Druckers für den Kopf einer .goo-Datei.
+///
+/// Vorläufig, bis mslicer das selbst regelt: Die Firmware des Saturn 4 Ultra 16K (V1.5.7) ändert
+/// bei `per_layer_settings = true` die Z-Höhe nie (bleibt 0.0); ELEGOO SatelLite schreibt dort
+/// `false` und den Druckernamen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GooTarget {
+    /// `per_layer_settings` im Kopf (`goo_per_layer` in printers.toml, Standard `true`).
+    pub per_layer_settings: bool,
+    /// `printer_name`/`printer_type` („ELEGOO Saturn 4 Ultra 16K“); `None` = mslicer-Standard.
+    pub printer_name: Option<String>,
+}
+
+impl Default for GooTarget {
+    fn default() -> Self {
+        Self { per_layer_settings: true, printer_name: None }
+    }
+}
+
+impl GooTarget {
+    /// Längstmöglicher Name im 32-Byte-Feld (an einer Zeichengrenze gekürzt).
+    fn name_bytes(name: &str) -> &[u8] {
+        let mut end = name.len().min(32);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        &name.as_bytes()[..end]
+    }
+
+    pub fn apply(&self, header: &mut goo_format::Header) {
+        header.per_layer_settings = self.per_layer_settings;
+        if let Some(name) = &self.printer_name {
+            use common::serde::SizedString;
+            header.printer_name = SizedString::new(Self::name_bytes(name));
+            header.printer_type = SizedString::new(Self::name_bytes(name));
+        }
+    }
+}
+
+/// ORSA: [`GooTarget`] der Auswahl. Nur Vorlagen tragen Angaben; eigene Drucker und Projektwerte
+/// behalten den mslicer-Standard.
+pub fn goo_target(selected: SelectedPrinter) -> GooTarget {
+    let SelectedPrinter::Preset(brand, model) = selected else { return GooTarget::default() };
+    let Some((name, preset)) = DEFAULT_PRINTERS.get(brand).and_then(|(b, list)| Some((*b, list.get(model)?))) else {
+        return GooTarget::default();
+    };
+    GooTarget {
+        per_layer_settings: preset.goo_per_layer,
+        // Elegoo-Namen wie in SatelLite („ELEGOO Saturn 4 Ultra 16K“)
+        printer_name: name.eq_ignore_ascii_case("elegoo").then(|| format!("ELEGOO {}", preset.name)),
+    }
+}
+
 // ---------------------------------------------------------------- Auswahl
 
 /// ORSA: Drucker zu einer Auswahl (`Project` = eigene Werte im Projekt → `None`).
@@ -444,6 +499,24 @@ mod tests {
         assert_eq!(p.format, Some(RasterFormat::Goo));
         assert_eq!(format_label(p.format.unwrap()), ".goo");
         assert!(p.validated);
+    }
+
+    /// .goo-Kopf: Saturn 4 Ultra 16K ohne `per_layer_settings`; zu lange Namen passen gekürzt
+    /// ins 32-Byte-Feld.
+    #[test]
+    fn goo_target_per_printer() {
+        let (i, j) = saturn();
+        let target = goo_target(SelectedPrinter::Preset(i, j));
+        assert_eq!(target, GooTarget { per_layer_settings: false, printer_name: Some("ELEGOO Saturn 4 Ultra 16K".into()) });
+        assert_eq!(goo_target(SelectedPrinter::Custom(0)), GooTarget::default());
+
+        let mut header = goo_format::Header::default();
+        let long = GooTarget { per_layer_settings: true, printer_name: Some("ELEGOO ".to_owned() + &"x".repeat(40)) };
+        long.apply(&mut header);
+        let expected = "ELEGOO ".to_owned() + &"x".repeat(25);
+        assert_eq!(header.printer_name.to_string(), expected);
+        assert_eq!(header.printer_type.to_string(), expected);
+        assert!(header.per_layer_settings);
     }
 
     #[test]

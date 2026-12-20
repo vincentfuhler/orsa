@@ -15,6 +15,9 @@ pub struct PrinterPreset {
     /// ORSA: Ausgabeformat (`goo`, `ctb`, `ctb-legacy`, `nanodlp`); `None` = unbekannt, dann gilt
     /// der bisherige Standard (.goo).
     pub format: Option<&'static str>,
+    /// ORSA: `per_layer_settings` im .goo-Kopf. `false` für Firmware, die damit die Z-Höhe nie
+    /// ändert (Saturn 4 Ultra 16K, V1.5.7); ohne Eintrag in printers.toml `true`.
+    pub goo_per_layer: bool,
 }
 
 pub struct Mesh {

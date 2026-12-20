@@ -732,6 +732,7 @@ pub fn save_file(
     preview: Arc<RgbaImage>,
     format: Format,
     data: GenericSliceData,
+    goo: crate::core::config::printers::GooTarget,
 ) -> FileDialog {
     FileDialog::save_file(
         (format.name(), &[format.extension()]),
@@ -742,6 +743,7 @@ pub fn save_file(
 
             tasks.push(Box::new(SaveSliced::new(
                 (format, data.clone(), config, preview),
+                goo.clone(),
                 file_name.into_owned(),
                 move |bytes| out.write_all(&bytes).unwrap(),
             )));

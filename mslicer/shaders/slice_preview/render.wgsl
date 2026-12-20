@@ -46,13 +46,20 @@ fn frag(in: VertexOutput) -> @location(0) vec4f {
 
     for (var i = 0u; i < ctx.multisample; i++) {
         let random = vec2(rand(), rand()) - vec2(0.5);
-        color += sample(in.position + random * pixel);
+        let value = sample(in.position + random * pixel);
+        // ORSA: `discard` hier statt in `sample` – FXC (DX12) übersetzt eine Funktion mit
+        // `discard` und Rückgabewert nicht (error X3507)
+        if value.w == 0.0 {
+            discard;
+        }
+        color += value.rgb;
     }
 
     return vec4f(color / f32(ctx.multisample), 1.0);
 }
 
-fn sample(position: vec2f) -> vec3f {
+// Farbe des Schichtpixels; w = 0, wenn die Position außerhalb der Schicht liegt
+fn sample(position: vec2f) -> vec4f {
     let dimensions = vec2f(ctx.dimensions);
     let p = vec2(position.x * ctx.aspect, position.y) * dimensions.y / ctx.scale / 2.0;
     let offset = rotate2(ctx.offset, ctx.rotation) * sign(ctx.scale);
@@ -62,12 +69,12 @@ fn sample(position: vec2f) -> vec3f {
     if pos.x < 0 || pos.y < 0
         || upos.x >= ctx.dimensions.x
         || upos.y >= ctx.dimensions.y {
-        discard;
+        return vec4f(0.0);
     }
 
     let brightness = index_slice(upos);
     let color = index_annotation(upos);
-    return vec3f(brightness) * color;
+    return vec4f(vec3f(brightness) * color, 1.0);
 }
 
 struct Index {

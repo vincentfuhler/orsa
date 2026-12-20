@@ -52,6 +52,9 @@ pub struct PrinterPreset {
     /// ORSA: Ausgabeformat des Druckers (nur, wo sicher bekannt)
     #[serde(default)]
     pub format: Option<String>,
+    /// ORSA: `per_layer_settings` im .goo-Kopf; ohne Eintrag `true` (mslicer-Standard)
+    #[serde(default)]
+    pub goo_per_layer: Option<bool>,
 }
 
 impl ToTokens for PrinterPreset {
@@ -62,7 +65,9 @@ impl ToTokens for PrinterPreset {
             volume: [vol_x, vol_y, vol_z],
             validated,
             format,
+            goo_per_layer,
         } = self;
+        let goo_per_layer = goo_per_layer.unwrap_or(true);
         let format = match format {
             Some(f) => quote! { Some(#f) },
             None => quote! { None },
@@ -74,7 +79,8 @@ impl ToTokens for PrinterPreset {
                 resolution: [#res_x, #res_y],
                 volume: [#vol_x, #vol_y, #vol_z],
                 validated: #validated,
-                format: #format
+                format: #format,
+                goo_per_layer: #goo_per_layer
             }
         });
     }

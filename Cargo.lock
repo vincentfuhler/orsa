@@ -3484,6 +3484,7 @@ dependencies = [
  "encase",
  "epaint_default_fonts",
  "experimental",
+ "goo_format",
  "holes",
  "image",
  "imageproc",

@@ -68,6 +68,13 @@ pub struct Current {
     /// Karten, Statuszeilen und Risikotexte. Fehlt sie (ältere ORSA), gilt Deutsch.
     #[serde(default)]
     pub ui_language: Option<String>,
+    /// ORSA: `per_layer_settings` im .goo-Kopf für den gewählten Drucker (`goo_per_layer` in
+    /// printers.toml); `None` bzw. fehlend: `true` (mslicer-Standard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goo_per_layer_settings: Option<bool>,
+    /// ORSA: Druckername im .goo-Kopf („ELEGOO Saturn 4 Ultra 16K“); `None`: mslicer-Standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goo_printer_name: Option<String>,
 }
 
 pub fn resin_dir(config_dir: &Path) -> PathBuf {

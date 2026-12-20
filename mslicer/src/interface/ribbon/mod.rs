@@ -801,6 +801,7 @@ fn print_tab(app: &mut App, ui: &mut Ui) {
     use crate::{core::state::RemotePrintConnectStatus, interface::panels::{remote_print, sliced}};
     use ::remote_print::client::{PrintState, TransferState};
     use common::slice::{SliceMode, format::{Format, RasterFormat, VectorFormat}};
+    use crate::core::config::printers::goo_target;
 
     // Slice-Ergebnis für den Export einsammeln (falls vorhanden)
     let export = app.slice_operation.as_ref().and_then(|op| {
@@ -827,7 +828,7 @@ fn print_tab(app: &mut App, ui: &mut Ui) {
         if save.clicked()
             && let Some((config, preview, data, _)) = export.clone()
         {
-            app.tasks.add(save_file(config, preview, format, data));
+            app.tasks.add(save_file(config, preview, format, data, goo_target(app.state.selected_printer)));
         }
         ui.vertical(|ui| {
             let other = small(ui, icon!("goo"), tr!("Other Formats"), "", raster)
@@ -842,7 +843,8 @@ fn print_tab(app: &mut App, ui: &mut Ui) {
                             r = r.on_hover_text(tip);
                         }
                         if r.clicked() {
-                            app.tasks.add(save_file(config.clone(), preview.clone(), Format::Raster(format), data.clone()));
+                            let goo = goo_target(app.state.selected_printer);
+                            app.tasks.add(save_file(config.clone(), preview.clone(), Format::Raster(format), data.clone(), goo));
                         }
                     }
                 });

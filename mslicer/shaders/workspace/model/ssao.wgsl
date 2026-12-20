@@ -34,7 +34,9 @@ fn frag(in: VertexOutput) -> @location(0) f32 {
         let sample_uv = clip_to_uv(clip.xy / clip.w);
         let sample_depth = clip.z / clip.w;
 
-        occluded += u32(textureSample(depth, texture_sampler, sample_uv) < sample_depth - ctx.bias);
+        // ORSA: ohne Gradienten (Level 0) – FXC (DX12) kann textureSample in einer Schleife mit
+        // variabler Länge nicht übersetzen (error X3511); die Tiefentextur hat nur eine Stufe
+        occluded += u32(textureSampleLevel(depth, texture_sampler, sample_uv, 0) < sample_depth - ctx.bias);
     }
 
     return (1.0 - f32(occluded) / f32(ctx.samples));

@@ -898,3 +898,8 @@
 "When it has finished, slowly peel the sheet off by the grip, from front to back." = "Nach dem Ende langsam am Griff von vorne nach hinten abziehen."
 "Tank cleaning grip added: {count} × {width} mm" = "Tankreinigungs-Griff hinzugefügt: {count} × {width} mm"
 "{name} is a tool part and gets no holes" = "{name} ist ein Werkzeugteil und bekommt keine Löcher"
+# ORSA: Fehlerdialog beim Start (main.rs)
+"ORSA could not start" = "ORSA konnte nicht starten"
+"The graphics output could not be set up. ORSA needs a graphics card with Vulkan, DirectX 12 or Metal." = "Die Grafikausgabe ließ sich nicht einrichten. ORSA braucht eine Grafikkarte mit Vulkan, DirectX 12 oder Metal."
+"Error: {}" = "Fehler: {}"
+"Log file: {}" = "Protokolldatei: {}"

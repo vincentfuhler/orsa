@@ -7,11 +7,11 @@ use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, BlendState, BufferBinding,
     BufferBindingType, BufferUsages, Color, ColorTargetState, ColorWrites, CommandEncoder,
-    CompareFunction, DepthBiasState, DepthStencilState, Device, FragmentState, IndexFormat, LoadOp,
-    Operations, PipelineLayoutDescriptor, RenderPass, RenderPassColorAttachment,
-    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
-    RenderPipelineDescriptor, ShaderStages, StencilFaceState, StencilState, StoreOp, TextureFormat,
-    VertexState,
+    CompareFunction, DepthBiasState, DepthStencilState, Device, Face, FragmentState, IndexFormat,
+    LoadOp, Operations, PipelineLayoutDescriptor, PrimitiveState, RenderPass,
+    RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
+    RenderPipeline, RenderPipelineDescriptor, ShaderStages, StencilFaceState, StencilState,
+    StoreOp, TextureFormat, VertexState,
 };
 
 use crate::{
@@ -25,7 +25,9 @@ use crate::{
 };
 
 pub struct BasePass {
-    pipeline: RenderPipeline,
+    /// Eine Pipeline für beide Seiten (`front_facing` im Shader) oder – unter DX12 – zwei:
+    /// Vorder- und Rückseiten getrennt per Culling, siehe [`BasePass::create`].
+    pipelines: Vec<RenderPipeline>,
     group_layout: BindGroupLayout,
 }
 
@@ -101,7 +103,10 @@ struct Ranges {
 }
 
 impl BasePass {
-    pub fn create(device: &Device, texture: TextureFormat) -> Self {
+    /// `split_faces` (DX12): FXC übersetzt den Fragment-Shader mit `front_facing` und
+    /// `primitive_index` nicht (error X4576 – naga legt SV_IsFrontFace vor SV_PrimitiveID, FXC
+    /// verlangt es umgekehrt). Dann zeichnen `frag_front`/`frag_back` die Seiten getrennt.
+    pub fn create(device: &Device, texture: TextureFormat, split_faces: bool) -> Self {
         let shader = device
             .create_shader_module(include_shader!("workspace/model/base.wgsl", "common.wgsl"));
 
@@ -136,64 +141,80 @@ impl BasePass {
             push_constant_ranges: &[],
         });
 
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("Model"),
-            layout: Some(&pipeline_layout),
-            vertex: VertexState {
-                module: &shader,
-                entry_point: None,
-                buffers: &[VERTEX_BUFFER_LAYOUT],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(FragmentState {
-                module: &shader,
-                entry_point: None,
-                targets: &[
-                    // target
-                    Some(ColorTargetState {
-                        format: texture,
-                        blend: Some(BlendState::ALPHA_BLENDING),
-                        write_mask: ColorWrites::all(),
-                    }),
-                    // model
-                    Some(ColorTargetState {
-                        format: TextureFormat::Rg32Uint,
-                        blend: None,
-                        write_mask: ColorWrites::all(),
-                    }),
-                    // normals
-                    Some(ColorTargetState {
-                        format: TextureFormat::Rgba16Float,
-                        blend: None,
-                        write_mask: ColorWrites::all(),
-                    }),
-                ],
-                compilation_options: Default::default(),
+        let targets = [
+            // target
+            Some(ColorTargetState {
+                format: texture,
+                blend: Some(BlendState::ALPHA_BLENDING),
+                write_mask: ColorWrites::all(),
             }),
-            primitive: Default::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: CompareFunction::Less,
-                stencil: StencilState {
-                    front: StencilFaceState::IGNORE,
-                    back: StencilFaceState::IGNORE,
-                    read_mask: 0,
-                    write_mask: 0,
-                },
-                bias: DepthBiasState {
-                    constant: 0,
-                    slope_scale: 0.0,
-                    clamp: 0.0,
-                },
+            // model
+            Some(ColorTargetState {
+                format: TextureFormat::Rg32Uint,
+                blend: None,
+                write_mask: ColorWrites::all(),
             }),
-            multisample: Default::default(),
-            multiview: None,
-            cache: None,
-        });
+            // normals
+            Some(ColorTargetState {
+                format: TextureFormat::Rgba16Float,
+                blend: None,
+                write_mask: ColorWrites::all(),
+            }),
+        ];
+        let variants: &[(&str, Option<Face>)] = if split_faces {
+            &[
+                ("frag_front", Some(Face::Back)),
+                ("frag_back", Some(Face::Front)),
+            ]
+        } else {
+            &[("frag", None)]
+        };
+        let pipelines = (variants.iter())
+            .map(|&(entry_point, cull_mode)| {
+                device.create_render_pipeline(&RenderPipelineDescriptor {
+                    label: Some("Model"),
+                    layout: Some(&pipeline_layout),
+                    vertex: VertexState {
+                        module: &shader,
+                        entry_point: None,
+                        buffers: &[VERTEX_BUFFER_LAYOUT],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry_point),
+                        targets: &targets,
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: PrimitiveState {
+                        cull_mode,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(DepthStencilState {
+                        format: TextureFormat::Depth32Float,
+                        depth_write_enabled: true,
+                        depth_compare: CompareFunction::Less,
+                        stencil: StencilState {
+                            front: StencilFaceState::IGNORE,
+                            back: StencilFaceState::IGNORE,
+                            read_mask: 0,
+                            write_mask: 0,
+                        },
+                        bias: DepthBiasState {
+                            constant: 0,
+                            slope_scale: 0.0,
+                            clamp: 0.0,
+                        },
+                    }),
+                    multisample: Default::default(),
+                    multiview: None,
+                    cache: None,
+                })
+            })
+            .collect();
 
         Self {
-            pipeline,
+            pipelines,
             group_layout,
         }
     }
@@ -259,32 +280,38 @@ impl BasePass {
         };
 
         let mut render_pass = self.render_pass(encoder, multi);
-        render_pass.set_pipeline(&self.pipeline);
-
-        let indexes = (app.project.models.iter().enumerate())
+        let indexes: Vec<usize> = (app.project.models.iter().enumerate())
             .filter(|(_, x)| !x.hidden)
-            .map(|(idx, _)| idx);
+            .map(|(idx, _)| idx)
+            .collect();
 
-        let mut i = 0;
-        for idx in indexes {
-            render_pass.set_bind_group(0, bind_group, &[resources.uniform_offsets[i]]);
-            i += 1;
+        for pipeline in &self.pipelines {
+            render_pass.set_pipeline(pipeline);
 
-            let model = &app.project.models[idx];
-            let buffers = model.try_get_buffers().unwrap();
-            render_pass.set_vertex_buffer(0, buffers.vertex_buffer.slice(..));
-            render_pass.set_index_buffer(buffers.index_buffer.slice(..), IndexFormat::Uint32);
-            render_pass.draw_indexed(0..(model.mesh.face_count() as u32 * 3), 0, 0..1);
-
-            // mslicer-ai: in der Lage-Vorschau keine Stützen der alten Lage (wie in `prepare`)
-            let previewed = crate::system::live::preview_of(app, model.id).is_some();
-            if let Some((buffers, count)) = model.supports.try_get_buffers().filter(|_| !previewed) {
+            let mut i = 0;
+            for &idx in &indexes {
                 render_pass.set_bind_group(0, bind_group, &[resources.uniform_offsets[i]]);
                 i += 1;
 
+                let model = &app.project.models[idx];
+                let buffers = model.try_get_buffers().unwrap();
                 render_pass.set_vertex_buffer(0, buffers.vertex_buffer.slice(..));
                 render_pass.set_index_buffer(buffers.index_buffer.slice(..), IndexFormat::Uint32);
-                render_pass.draw_indexed(0..count, 0, 0..1);
+                render_pass.draw_indexed(0..(model.mesh.face_count() as u32 * 3), 0, 0..1);
+
+                // mslicer-ai: in der Lage-Vorschau keine Stützen der alten Lage (wie in `prepare`)
+                let previewed = crate::system::live::preview_of(app, model.id).is_some();
+                if let Some((buffers, count)) =
+                    model.supports.try_get_buffers().filter(|_| !previewed)
+                {
+                    render_pass.set_bind_group(0, bind_group, &[resources.uniform_offsets[i]]);
+                    i += 1;
+
+                    render_pass.set_vertex_buffer(0, buffers.vertex_buffer.slice(..));
+                    render_pass
+                        .set_index_buffer(buffers.index_buffer.slice(..), IndexFormat::Uint32);
+                    render_pass.draw_indexed(0..count, 0, 0..1);
+                }
             }
         }
     }
@@ -298,15 +325,17 @@ impl BasePass {
         };
 
         let mut render_pass = self.render_pass(encoder, multi);
-        render_pass.set_pipeline(&self.pipeline);
+        for pipeline in &self.pipelines {
+            render_pass.set_pipeline(pipeline);
 
-        for (i, model) in interactive.models.iter().enumerate() {
-            render_pass.set_bind_group(0, bind_group, &[multi.base.uniform_offsets[i]]);
+            for (i, model) in interactive.models.iter().enumerate() {
+                render_pass.set_bind_group(0, bind_group, &[multi.base.uniform_offsets[i]]);
 
-            let buffers = &model.mesh;
-            render_pass.set_vertex_buffer(0, buffers.vertex_buffer.slice(..));
-            render_pass.set_index_buffer(buffers.index_buffer.slice(..), IndexFormat::Uint32);
-            render_pass.draw_indexed(0..(model.faces as u32 * 3), 0, 0..1);
+                let buffers = &model.mesh;
+                render_pass.set_vertex_buffer(0, buffers.vertex_buffer.slice(..));
+                render_pass.set_index_buffer(buffers.index_buffer.slice(..), IndexFormat::Uint32);
+                render_pass.draw_indexed(0..(model.faces as u32 * 3), 0, 0..1);
+            }
         }
     }
 }
