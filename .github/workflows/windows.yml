@@ -1,0 +1,117 @@
+name: Windows package
+
+# Builds the Windows preview of ORSA as a ZIP: orsa.exe, orsa-mcp.exe and the folder
+# orsa-mcp\ with the assistant's instructions (CLAUDE.md, prompts\chat.md). ORSA finds that
+# folder next to orsa.exe and starts orsa-mcp.exe from there.
+#
+# The app depends on the orsa-mcp crates by path (../../orsa-mcp/crates/...), so both
+# repositories are checked out next to each other: $GITHUB_WORKSPACE/orsa and
+# $GITHUB_WORKSPACE/orsa-mcp. Run it from the Actions tab; the ZIP and its SHA-256 are attached
+# to the run as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 0.2.0"
+        required: true
+      orsa_mcp_ref:
+        description: "orsa-mcp tag, branch or commit"
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      # manifold3d-sys clones manifold and builds it with cmake + MSVC deep inside target\;
+      # long paths keep that clone and the cmake build under Windows' path limit.
+      - name: Allow long paths in git
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v6
+        with:
+          path: orsa
+
+      - uses: actions/checkout@v6
+        with:
+          repository: vincentfuhler/orsa-mcp
+          ref: ${{ inputs.orsa_mcp_ref }}
+          path: orsa-mcp
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            orsa -> target
+            orsa-mcp -> target
+
+      - name: Build orsa-mcp.exe
+        working-directory: orsa-mcp
+        run: cargo build --release --locked -p mslicer-mcp
+
+      - name: Build orsa.exe
+        working-directory: orsa
+        run: cargo build --release --locked -p mslicer
+
+      - name: Check that orsa-mcp.exe answers
+        shell: bash
+        run: |
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            | timeout 60 orsa-mcp/target/release/orsa-mcp.exe > mcp-out.json || true
+          grep -q '"serverInfo"' mcp-out.json
+          tools=$(grep -o '"inputSchema"' mcp-out.json | wc -l)
+          echo "orsa-mcp.exe lists $tools tools"
+          [ "$tools" -gt 0 ]
+
+      - name: Package
+        shell: bash
+        run: |
+          NAME="ORSA-$VERSION-windows-x64"
+          DIR="dist-win/$NAME"
+          mkdir -p "$DIR/orsa-mcp/prompts"
+          cp orsa/target/release/mslicer.exe "$DIR/orsa.exe"
+          cp orsa-mcp/target/release/orsa-mcp.exe "$DIR/orsa-mcp.exe"
+          cp orsa-mcp/CLAUDE.md "$DIR/orsa-mcp/CLAUDE.md"
+          cp orsa-mcp/prompts/chat.md "$DIR/orsa-mcp/prompts/chat.md"
+          cp orsa-mcp/LICENSE "$DIR/orsa-mcp/LICENSE"
+          cp orsa/License.txt "$DIR/License.txt"
+          ORSA_SHA=$(git -C orsa rev-parse HEAD)
+          MCP_SHA=$(git -C orsa-mcp rev-parse HEAD)
+          cat > "$DIR/Read me.txt" <<TXT
+          ORSA $VERSION for Windows (preview) - Open Resin Slicing Assistant
+          Based on mslicer by Connor Slade (GPL-3.0). Not affiliated with mslicer or Anthropic.
+
+          Unzip this folder anywhere and start orsa.exe. Keep orsa.exe, orsa-mcp.exe and the
+          folder orsa-mcp together - the assistant chat needs them.
+
+          The assistant needs Claude Code for Windows, installed and signed in:
+          https://docs.claude.com/en/docs/claude-code/setup
+          Claude Code on Windows needs Git for Windows (https://git-scm.com/downloads/win);
+          if Git Bash is not found, set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe.
+          Without Claude Code, ORSA works as a regular slicer.
+
+          Source code (GPL-3.0):
+            https://github.com/vincentfuhler/orsa/tree/$ORSA_SHA
+            https://github.com/vincentfuhler/orsa-mcp/tree/$MCP_SHA
+          TXT
+          sed -i 's/$/\r/' "$DIR/Read me.txt"
+          (cd dist-win && 7z a -tzip -mx=9 "$NAME.zip" "$NAME" > /dev/null)
+          (cd dist-win && sha256sum "$NAME.zip" | tee "$NAME.zip.sha256")
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ORSA-${{ inputs.version }}-windows-x64
+          path: |
+            dist-win/*.zip
+            dist-win/*.zip.sha256
+          if-no-files-found: error
