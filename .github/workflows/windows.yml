@@ -16,7 +16,7 @@ on:
         description: "Version, e.g. 0.2.0"
         required: true
       orsa_mcp_ref:
-        description: "orsa-mcp tag, branch or commit"
+        description: "orsa-mcp tag, branch or full commit SHA (short SHAs do not work)"
         required: true
         default: main
 
