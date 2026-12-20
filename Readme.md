@@ -83,17 +83,23 @@ supported by mslicer should work but are untested.
 
 The app is signed and notarized. Intel Macs and Linux: build from source for now.
 
-### Windows (preview)
+### Download (Windows, preview)
 
-A Windows build (ZIP with `orsa.exe`, the MCP server and the assistant's files) is being prepared
-and will appear on the [Releases page](https://github.com/vincentfuhler/orsa/releases). Until then,
-build from source as below; you additionally need the Visual Studio C++ build tools and CMake. On
-Windows, ORSA keeps its settings in `%APPDATA%\ORSA`. The Fusion and SolidCraft integrations are
-not available on Windows yet.
+1. Download the ZIP from the [latest release](https://github.com/vincentfuhler/orsa/releases/latest),
+   unzip it anywhere and start `orsa.exe`. Keep `orsa.exe`, `orsa-mcp.exe` and the folder
+   `orsa-mcp` together.
+2. The Windows build is not code-signed yet: on the first start SmartScreen warns – click
+   **More info → Run anyway**.
+3. For the assistant, install [Claude Code for Windows](https://docs.claude.com/en/docs/claude-code/setup)
+   and sign in. It needs [Git for Windows](https://git-scm.com/downloads/win).
+
+ORSA keeps its settings in `%APPDATA%\ORSA`. The Fusion and SolidCraft integrations are not
+available on Windows yet.
 
 ### Build from source
 
-1. Install the latest stable [Rust toolchain](https://rustup.rs).
+1. Install the latest stable [Rust toolchain](https://rustup.rs). On Windows you also need the Visual Studio C++
+   build tools and CMake.
 2. Clone both repositories next to each other and build them:
 
    ```sh
@@ -121,7 +127,7 @@ calibrated settings: run an exposure test before trusting a profile. The assista
 
 ## Roadmap
 
-- Prebuilt downloads for Intel Macs, Windows and Linux
+- Prebuilt downloads for Intel Macs and Linux; a signed Windows installer
 - More interface languages and more tested printers
 - Tree supports and smarter support editing by conversation
 - Deeper CAD-to-print: design a part and print it in one conversation
