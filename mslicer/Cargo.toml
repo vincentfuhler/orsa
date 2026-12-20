@@ -7,6 +7,8 @@ edition = "2024"
 asset_data.workspace = true
 common.workspace = true
 experimental = { workspace = true, optional = true }
+# ORSA: .goo-Kopf je Drucker (per_layer_settings, Druckername), siehe core::config::printers::GooTarget
+goo_format.workspace = true
 integrations.workspace = true
 mesh_format.workspace = true
 remote_print.workspace = true

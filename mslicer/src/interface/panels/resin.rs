@@ -337,6 +337,7 @@ pub fn publish_current(app: &App, ctx: &egui::Context) {
         .is_none_or(|(_, resin)| !resin.matches(&app.project.slice_config, &app.config.sliced));
     let printer_name = crate::interface::panels::slice_config::printer_name(app);
     let cfg = &app.project.slice_config;
+    let goo = crate::core::config::printers::goo_target(app.state.selected_printer);
     let current = Current {
         printer_name,
         resolution_px: [cfg.platform_resolution.x, cfg.platform_resolution.y],
@@ -346,6 +347,8 @@ pub fn publish_current(app: &App, ctx: &egui::Context) {
         printer_confirmed: app.config.printer.confirmation.is_confirmed(),
         output_format: Some(crate::core::config::printers::format_key(crate::interface::printer_select::output_format(app)).to_owned()),
         ui_language: Some(app.config.ui.language.code().to_owned()),
+        goo_per_layer_settings: Some(goo.per_layer_settings),
+        goo_printer_name: goo.printer_name,
     };
     let last = ctx.data(|d| d.get_temp::<Arc<Current>>(Id::new(LAST_CURRENT)));
     if last.as_deref() != Some(&current) {
