@@ -103,7 +103,8 @@ pub struct TextureViews {
 }
 
 impl ModelPipeline {
-    pub fn new(device: &Device, texture: TextureFormat) -> Self {
+    /// `split_faces`: Vorder- und Rückseiten getrennt zeichnen (DX12), siehe [`BasePass::create`].
+    pub fn new(device: &Device, texture: TextureFormat, split_faces: bool) -> Self {
         let sampler = device.create_sampler(&NONFILTERING_SAMPLER);
         let filtering_sampler = device.create_sampler(&FILTERING_SAMPLER);
 
@@ -117,7 +118,7 @@ impl ModelPipeline {
             viewport: None,
             preview: None,
             picker: ModelPicker::new(device),
-            base: BasePass::create(device, texture),
+            base: BasePass::create(device, texture, split_faces),
             ssao: SsaoPass::create(device),
             blur: BlurPass::create(device),
             lighting: LightingPass::create(device, texture),

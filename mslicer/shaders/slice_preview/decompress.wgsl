@@ -1,4 +1,7 @@
-var<push_constant> runs: u32;
+// ORSA: Push-Konstante als Struktur – naga kann skalare Push-Konstanten nicht nach HLSL (DX12)
+// übersetzen (gfx-rs/wgpu#5683), Windows bräche sonst beim Start ab
+struct Push { runs: u32 }
+var<push_constant> push: Push;
 @group(0) @binding(0) var<storage, read> compressed: array<u32>;
 @group(0) @binding(1) var<storage, read_write> uncompressed: array<atomic<u32>>;
 
@@ -6,7 +9,7 @@ var<push_constant> runs: u32;
 @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) pos: vec3u) {
     let run = pos.x + pos.y * 65535 * 64;
-    if (run >= runs) { return; }
+    if (run >= push.runs) { return; }
 
     let idx = run * 2;
     let start = compressed[idx];

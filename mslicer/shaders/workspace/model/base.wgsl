@@ -80,10 +80,27 @@ fn vert(@location(0) xyz: vec3f) -> VertexOutput {
 
 @fragment
 fn frag(
-   @builtin(front_facing) is_front: bool,
+   in: VertexOutput,
    @builtin(primitive_index) index: u32,
-   in: VertexOutput
+   @builtin(front_facing) is_front: bool
 ) -> FragmentOutput {
+    return shade(in, index, is_front);
+}
+
+// ORSA: DX12 (FXC) übersetzt `frag` nicht – naga ordnet SV_IsFrontFace vor SV_PrimitiveID ein,
+// FXC verlangt die umgekehrte Reihenfolge (error X4576). Dort zeichnet BasePass Vorder- und
+// Rückseiten getrennt (Culling) mit diesen Einstiegspunkten, ohne `front_facing`.
+@fragment
+fn frag_front(in: VertexOutput, @builtin(primitive_index) index: u32) -> FragmentOutput {
+    return shade(in, index, true);
+}
+
+@fragment
+fn frag_back(in: VertexOutput, @builtin(primitive_index) index: u32) -> FragmentOutput {
+    return shade(in, index, false);
+}
+
+fn shade(in: VertexOutput, index: u32, is_front: bool) -> FragmentOutput {
     // ORSA: ausgeblendete Dreiecke (Querstreben) – weder sichtbar noch wählbar
     if index >= ctx.hide.x && index < ctx.hide.y {
         discard;
@@ -137,18 +154,14 @@ fn render(is_front: bool, in: VertexOutput, index: u32, normal: vec3f) -> vec4f 
 // mslicer-ai: Markierung schräg schraffiert (Kontrastfarbe / zweiter Ton), Vorschau nur getönt;
 // liegt die Vorschau auf einer Markierung (Klick hebt sie auf), wechseln die Streifen mit der
 // Modellfarbe.
+// (Ein Rückgabepunkt: FXC warnt bei frühen `return` sonst X4000, obwohl jeder Pfad einen Wert hat.)
 fn mark(color: vec3f, index: u32, pixel: vec2f) -> vec3f {
     let marked = in_ranges(index, ctx.visible);
     let hovered = in_ranges(index, ctx.preview);
     let stripe = fract((pixel.x + pixel.y) / (2.0 * STRIPE_PX)) < 0.5;
-    if marked {
-        let alt = select(ctx.mark_alt, color, hovered);
-        return select(alt, ctx.mark_color, stripe);
-    }
-    if hovered {
-        return mix(color, ctx.mark_color, PREVIEW_MIX);
-    }
-    return color;
+    let striped = select(select(ctx.mark_alt, color, hovered), ctx.mark_color, stripe);
+    let tinted = select(color, mix(color, ctx.mark_color, PREVIEW_MIX), hovered);
+    return select(tinted, striped, marked);
 }
 
 // ORSA: Risiko-Overlay (Rot vor Gelb) und Puls einer gezeigten Zone (zwischen ihrer Farbe und
