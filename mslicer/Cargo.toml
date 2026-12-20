@@ -70,6 +70,8 @@ objc2-foundation = { version = "0.3.1", default-features = false, features = ["s
 
 [target.'cfg(windows)'.dependencies]
 windows-registry.workspace = true
+# ORSA: Job-Objekt für die Claude-CLI (beendet beim Abbruch auch node/MCP-Server)
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winres.workspace = true

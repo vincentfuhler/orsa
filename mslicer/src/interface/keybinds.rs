@@ -103,6 +103,11 @@ pub fn has_command(modifiers: &Modifiers) -> bool {
     modifiers.command || modifiers.ctrl || modifiers.mac_cmd
 }
 
+/// ORSA: Text für fest genannte ⌘-Kürzel in Tooltips und Karten: „⌘R“ auf macOS, sonst „Ctrl+R“.
+pub fn command_label(key: &str) -> String {
+    if cfg!(target_os = "macos") { format!("⌘{key}") } else { format!("Ctrl+{key}") }
+}
+
 /// ORSA: Kürzel, das mit dem Tippen in den Chat kollidiert (Texttaste ohne ⌘/Strg).
 pub fn types_text(shortcut: &KeyboardShortcut) -> bool {
     is_text_key(shortcut.logical_key) && !has_command(&shortcut.modifiers)

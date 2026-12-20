@@ -12,6 +12,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    env::consts::EXE_SUFFIX,
     ffi::OsString,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -30,7 +31,7 @@ use tracing::{info, warn};
 
 use crate::{
     core::App,
-    system::{chat_attachments, live_query::TipAction},
+    system::{chat_attachments, child_process, live_query::TipAction},
 };
 
 pub use crate::system::chat_attachments::Attachment;
@@ -579,17 +580,35 @@ fn extract_reset(text: &str) -> Option<String> {
 // CLI suchen und Prozess bauen
 // ---------------------------------------------------------------------------------------------
 
-/// `which claude` über PATH, dann `~/.local/bin/claude`.
+/// Dateinamen der CLI: macOS/Linux `claude`; Windows `claude.exe` (nativer Installer) vor dem
+/// npm-Shim `claude.cmd` (das ebenfalls angelegte Shell-Skript `claude` ohne Endung läuft dort
+/// nicht).
+const CLI_NAMES: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
+
+/// `which claude` über PATH, dann die üblichen Installationsorte ([`cli_fallbacks`]).
 pub fn find_cli() -> Option<PathBuf> {
-    let from_path = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join("claude"))
-            .find(|p| is_executable(p))
-    });
-    from_path.or_else(|| {
-        let fallback = dirs::home_dir()?.join(".local/bin/claude");
-        is_executable(&fallback).then_some(fallback)
-    })
+    let path: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let from_path = CLI_NAMES
+        .iter()
+        .flat_map(|name| path.iter().map(move |dir| dir.join(name)))
+        .find(|p| is_executable(p));
+    from_path.or_else(|| cli_fallbacks().into_iter().find(|p| is_executable(p)))
+}
+
+/// Installationsorte außerhalb von PATH (aus dem Finder/Startmenü gestartete Apps sehen den PATH
+/// der Shell nicht): `~/.local/bin/claude` (nativer Installer); Windows:
+/// `%USERPROFILE%\.local\bin\claude.exe`, `%APPDATA%\npm\claude.cmd` (npm global).
+fn cli_fallbacks() -> Vec<PathBuf> {
+    let home = dirs::home_dir();
+    if cfg!(windows) {
+        let native = home.map(|h| h.join(".local").join("bin").join("claude.exe"));
+        let npm = dirs::data_dir().map(|appdata| appdata.join("npm").join("claude.cmd"));
+        [native, npm].into_iter().flatten().collect()
+    } else {
+        home.map(|h| h.join(".local").join("bin").join("claude")).into_iter().collect()
+    }
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -620,15 +639,37 @@ fn child_path(cli: &Path) -> OsString {
         .unwrap_or_default();
     let mut extra: Vec<PathBuf> = cli.parent().map(Path::to_path_buf).into_iter().collect();
     if let Some(home) = dirs::home_dir() {
-        extra.push(home.join(".local/bin"));
+        extra.push(home.join(".local").join("bin"));
     }
-    extra.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    if !cfg!(windows) {
+        extra.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    }
     for dir in extra {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
     }
     std::env::join_paths(dirs).unwrap_or_default()
+}
+
+/// Windows: `claude` in einem neuen Konsolenfenster (`cmd /c start "" "<cli>"`; cmd selbst
+/// bleibt unsichtbar, Pfade mit `"` gibt es unter Windows nicht).
+#[cfg(windows)]
+fn open_console_windows(cli: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("cmd");
+    cmd.raw_arg(format!("/c start \"\" \"{}\"", cli.display()));
+    for var in REMOVED_ENV {
+        cmd.env_remove(var);
+    }
+    cmd.env("PATH", child_path(cli));
+    child_process::hide_console(&mut cmd);
+    cmd.spawn().is_ok()
+}
+
+#[cfg(not(windows))]
+fn open_console_windows(_cli: &Path) -> bool {
+    false
 }
 
 /// Kommandozeile der CLI. Der Chat ist hart auf die mslicer-ai-MCP-Werkzeuge begrenzt:
@@ -696,6 +737,7 @@ fn build_command(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    child_process::hide_console(&mut cmd);
     cmd
 }
 
@@ -804,7 +846,9 @@ fn run_cli(cli: &Path, args: &[&str]) -> Result<(String, String), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    child_process::hide_console(&mut cmd);
     let mut child = cmd.spawn().map_err(|err| err.to_string())?;
+    let _tree = child_process::ProcessTree::adopt(&child);
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -874,6 +918,8 @@ struct Login {
     child: Child,
     /// offen halten, damit die CLI nicht auf das Ende der Eingabe reagiert
     _stdin: Option<ChildStdin>,
+    /// beendet beim Verwerfen auch Enkel (Windows: node hinter `claude.cmd`)
+    _tree: child_process::ProcessTree,
     output: Arc<Mutex<String>>,
 }
 
@@ -949,8 +995,8 @@ fn registered_server(cfg: &Value, cwd: &Path) -> Option<Value> {
 fn upgrade_legacy_command(mut server: Value) -> Value {
     let renamed = (server.get("command").and_then(Value::as_str))
         .map(Path::new)
-        .filter(|cmd| cmd.file_name().is_some_and(|n| n == LEGACY_MCP_BINARY))
-        .map(|cmd| cmd.with_file_name(MCP_BINARY))
+        .filter(|cmd| cmd.file_stem().is_some_and(|n| n == LEGACY_MCP_BINARY))
+        .map(|cmd| cmd.with_file_name(MCP_BINARY).with_extension(cmd.extension().unwrap_or_default()))
         .filter(|cmd| cmd.is_file());
     if let Some(cmd) = renamed {
         server["command"] = json!(cmd);
@@ -966,8 +1012,8 @@ fn mcp_binary(cwd: &Path) -> PathBuf {
 }
 
 fn mcp_binary_for(cwd: &Path, exe: Option<&Path>) -> PathBuf {
-    let in_cwd = cwd.join("target/release").join(MCP_BINARY);
-    let beside_app = exe.and_then(|exe| Some(exe.parent()?.join(MCP_BINARY)));
+    let in_cwd = cwd.join("target").join("release").join(mcp_binary_file(EXE_SUFFIX));
+    let beside_app = exe.and_then(AppLayout::of).map(|app| app.mcp_binary);
     [Some(in_cwd.clone()), beside_app]
         .into_iter()
         .flatten()
@@ -975,17 +1021,51 @@ fn mcp_binary_for(cwd: &Path, exe: Option<&Path>) -> PathBuf {
         .unwrap_or(in_cwd)
 }
 
-/// Ordner der Assistenten-Dateien im macOS-Bundle (`ORSA.app/Contents/Resources/orsa-mcp`, neben
-/// `Contents/MacOS/orsa` und `Contents/MacOS/orsa-mcp`) und Name ihrer Kopie im
+/// Ordner der mitgelieferten Assistenten-Dateien (siehe [`AppLayout`]) und Name ihrer Kopie im
 /// Konfigurationsordner.
 const BUNDLED_MCP_DIR: &str = "orsa-mcp";
+
+/// Dateiname des MCP-Binaries (`orsa-mcp`, unter Windows `orsa-mcp.exe`).
+fn mcp_binary_file(exe_suffix: &str) -> String {
+    format!("{MCP_BINARY}{exe_suffix}")
+}
+
+/// Wo eine ausgelieferte App ihre Assistenten-Dateien und den MCP-Server mitbringt – die eine
+/// Stelle mit dem Layout je Plattform:
+/// - macOS-Bundle: `ORSA.app/Contents/Resources/orsa-mcp/` und `ORSA.app/Contents/MacOS/orsa-mcp`
+///   (neben `Contents/MacOS/orsa`),
+/// - Windows (ZIP): `orsa-mcp\` und `orsa-mcp.exe` neben `orsa.exe` (der Name der App-exe
+///   spielt keine Rolle).
+struct AppLayout {
+    /// Assistenten-Dateien (CLAUDE.md, `prompts/chat.md`, Lizenz)
+    resources: PathBuf,
+    /// MCP-Server-Binary
+    mcp_binary: PathBuf,
+}
+
+impl AppLayout {
+    fn of(exe: &Path) -> Option<Self> {
+        Self::for_platform(exe, cfg!(target_os = "macos"), EXE_SUFFIX)
+    }
+
+    fn for_platform(exe: &Path, mac_bundle: bool, exe_suffix: &str) -> Option<Self> {
+        let dir = exe.parent()?;
+        let resources = match mac_bundle {
+            true => dir.parent()?.join("Resources").join(BUNDLED_MCP_DIR),
+            false => dir.join(BUNDLED_MCP_DIR),
+        };
+        let mcp_binary = dir.join(mcp_binary_file(exe_suffix));
+        Some(Self { resources, mcp_binary })
+    }
+}
 
 /// Arbeitsverzeichnis des Chats, wenn `assistant_cwd` nicht gesetzt ist (in dieser Reihenfolge):
 /// 1. `$ORSA_MCP_DIR`,
 /// 2. das MCP-Repo neben der App (ein übergeordneter Ordner der App enthält `orsa-mcp/`,
 ///    `orsa-ai/` oder `mslicer-ai/` mit CLAUDE.md bzw. `prompts/chat.md`; Entwickler-Checkout),
-/// 3. die Assistenten-Dateien im App-Bundle (`Contents/Resources/orsa-mcp`) – nie direkt: das
-///    signierte Bundle darf sich nicht ändern, Claude Code kann aber im Arbeitsverzeichnis
+/// 3. die mitgelieferten Assistenten-Dateien ([`AppLayout`]: `Contents/Resources/orsa-mcp`,
+///    unter Windows `orsa-mcp\` neben der exe) – nie direkt: das signierte Bundle bzw. der
+///    Programmordner darf sich nicht ändern, Claude Code kann aber im Arbeitsverzeichnis
 ///    schreiben. Sie werden nach `<Konfigurationsordner>/orsa-mcp` kopiert (nur geänderte
 ///    Dateien; die Kopie gehört der App) und die Kopie ist das Arbeitsverzeichnis,
 /// 4. der Konfigurationsordner (auch wenn das Kopieren scheitert), sonst das Temp-Verzeichnis.
@@ -1032,18 +1112,28 @@ fn resolve_cwd(env: Option<PathBuf>, exe: Option<&Path>, config: Option<PathBuf>
     }
 }
 
+/// MCP-Repo in einem übergeordneten Ordner der App (Entwickler-Checkout). Die mitgelieferten
+/// Assistenten-Dateien zählen nicht (unter Windows liegt `orsa-mcp\` direkt neben der exe):
+/// sie werden kopiert, siehe [`default_cwd`].
 fn mcp_dir_near(exe: &Path) -> Option<PathBuf> {
+    let bundled = AppLayout::of(exe).map(|app| app.resources);
     exe.ancestors().skip(1).find_map(|dir| {
         (MCP_DIR_NAMES.iter())
             .map(|name| dir.join(name))
-            .find(|d| d.join("CLAUDE.md").is_file() || d.join(CHAT_PROMPT).is_file())
+            .filter(|d| bundled.as_ref() != Some(d))
+            .find(|d| has_assistant_files(d))
     })
 }
 
-/// `<exe>/../../Resources/orsa-mcp`, wenn dort CLAUDE.md bzw. `prompts/chat.md` liegt.
+fn has_assistant_files(dir: &Path) -> bool {
+    dir.join("CLAUDE.md").is_file() || dir.join(CHAT_PROMPT).is_file()
+}
+
+/// Mitgelieferte Assistenten-Dateien ([`AppLayout::resources`]), wenn dort CLAUDE.md bzw.
+/// `prompts/chat.md` liegt.
 fn bundled_mcp_dir(exe: &Path) -> Option<PathBuf> {
-    let dir = exe.parent()?.parent()?.join("Resources").join(BUNDLED_MCP_DIR);
-    (dir.join("CLAUDE.md").is_file() || dir.join(CHAT_PROMPT).is_file()).then_some(dir)
+    let dir = AppLayout::of(exe)?.resources;
+    has_assistant_files(&dir).then_some(dir)
 }
 
 /// Kopiert die Dateien unter `from` rekursiv nach `to`; eine Datei wird nur geschrieben, wenn sie
@@ -1174,6 +1264,8 @@ enum Msg {
 
 struct Proc {
     child: Child,
+    /// Beendet beim Verwerfen auch Enkel (Windows: node hinter `claude.cmd`, MCP-Server)
+    _tree: child_process::ProcessTree,
     stdin: Option<ChildStdin>,
     stderr: Arc<Mutex<String>>,
     stderr_thread: Option<thread::JoinHandle<()>>,
@@ -1496,6 +1588,7 @@ impl AssistantChat {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        child_process::hide_console(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
@@ -1527,6 +1620,7 @@ impl AssistantChat {
         }
         self.login = Some(Login {
             _stdin: child.stdin.take(),
+            _tree: child_process::ProcessTree::adopt(&child),
             child,
             output,
         });
@@ -1534,14 +1628,17 @@ impl AssistantChat {
         true
     }
 
-    /// Öffnet Terminal.app mit `claude` (dort `/login`): Ersatz, wenn die Anmeldung im
-    /// Browser nicht startet. Über ein temporäres `.command`-Skript, also ohne
-    /// Automatisierungs-Freigabe. Nur macOS.
+    /// Öffnet ein Terminal mit `claude` (dort `/login`): Ersatz, wenn die Anmeldung im
+    /// Browser nicht startet. macOS: Terminal.app über ein temporäres `.command`-Skript, also
+    /// ohne Automatisierungs-Freigabe. Windows: neues Konsolenfenster (`start`). Sonst `false`.
     pub fn open_login_terminal(&self) -> bool {
+        let cli = self.cli.clone().unwrap_or_else(|| PathBuf::from("claude"));
+        if cfg!(windows) {
+            return open_console_windows(&cli);
+        }
         if !cfg!(target_os = "macos") {
             return false;
         }
-        let cli = self.cli.clone().unwrap_or_else(|| PathBuf::from("claude"));
         let quoted = format!("'{}'", cli.to_string_lossy().replace('\'', "'\\''"));
         let script = std::env::temp_dir().join("orsa-claude-login.command");
         let body = format!("#!/bin/sh\nclear\nexec {quoted}\n");
@@ -2068,6 +2165,7 @@ impl AssistantChat {
 
         self.proc = Some(Proc {
             stdin: child.stdin.take(),
+            _tree: child_process::ProcessTree::adopt(&child),
             child,
             stderr: stderr_buf,
             stderr_thread,
@@ -2918,6 +3016,7 @@ mod tests {
     /// den Konfigurationsordner kopiert (das Bundle ist nie das Arbeitsverzeichnis), nur bei
     /// geändertem Inhalt neu geschrieben; das MCP-Binary bleibt `Contents/MacOS/orsa-mcp`.
     #[test]
+    #[cfg(target_os = "macos")]
     fn bundled_assistant_files_copied_to_config() {
         let root = std::env::temp_dir().join(format!("orsa-bundle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -2975,6 +3074,45 @@ mod tests {
         std::fs::create_dir_all(&blocked).unwrap();
         std::fs::write(blocked.join("orsa-mcp"), "").unwrap();
         assert_eq!(resolve_cwd(None, Some(&exe), Some(blocked.clone())), Some(blocked));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Layout je Plattform: macOS-Bundle bzw. Windows-ZIP (`orsa-mcp\` und `orsa-mcp.exe` neben
+    /// der exe, egal wie sie heißt).
+    #[test]
+    fn app_layout_per_platform() {
+        let mac = AppLayout::for_platform(Path::new("/A/ORSA.app/Contents/MacOS/orsa"), true, "").unwrap();
+        assert_eq!(mac.resources, Path::new("/A/ORSA.app/Contents/Resources/orsa-mcp"));
+        assert_eq!(mac.mcp_binary, Path::new("/A/ORSA.app/Contents/MacOS/orsa-mcp"));
+        let win = AppLayout::for_platform(Path::new("/A/ORSA/orsa.exe"), false, ".exe").unwrap();
+        assert_eq!(win.resources, Path::new("/A/ORSA/orsa-mcp"));
+        assert_eq!(win.mcp_binary, Path::new("/A/ORSA/orsa-mcp.exe"));
+        let renamed = AppLayout::for_platform(Path::new("/A/ORSA/mslicer.exe"), false, ".exe").unwrap();
+        assert_eq!(renamed.mcp_binary, win.mcp_binary);
+    }
+
+    /// Windows-ZIP: `orsa-mcp\` neben der exe wird wie das Bundle in den Konfigurationsordner
+    /// kopiert (nie direkt Arbeitsverzeichnis), das Binary ist `orsa-mcp.exe` neben der exe.
+    #[test]
+    #[cfg(windows)]
+    fn windows_zip_layout() {
+        let root = std::env::temp_dir().join(format!("orsa-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("ORSA");
+        let exe = app.join("orsa.exe");
+        let config = root.join("config").join("ORSA");
+        std::fs::create_dir_all(app.join("orsa-mcp").join("prompts")).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        std::fs::write(app.join("orsa-mcp.exe"), "").unwrap();
+        std::fs::write(app.join("orsa-mcp").join("CLAUDE.md"), "# Regeln").unwrap();
+        std::fs::write(app.join("orsa-mcp").join("prompts").join("chat.md"), "# Chat").unwrap();
+
+        assert_eq!(mcp_dir_near(&exe), None);
+        assert_eq!(bundled_mcp_dir(&exe), Some(app.join("orsa-mcp")));
+        let copy = config.join("orsa-mcp");
+        assert_eq!(resolve_cwd(None, Some(&exe), Some(config.clone())), Some(copy.clone()));
+        assert!(copy.join("prompts").join("chat.md").is_file());
+        assert_eq!(mcp_binary_for(&copy, Some(&exe)), app.join("orsa-mcp.exe"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

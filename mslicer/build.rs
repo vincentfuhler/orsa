@@ -18,8 +18,10 @@ fn main() {
 
 #[cfg(target_os = "windows")]
 fn windows_resources() {
+    // ORSA: Exe-Icon aus den ORSA-Grafiken (`mslicer/assets/orsa/orsa-1024.png`, 16–256 px).
+    println!("cargo::rerun-if-changed=../dist/orsa.ico");
     let mut res = winres::WindowsResource::new();
-    res.set_icon("../dist/icon.ico");
+    res.set_icon("../dist/orsa.ico");
     res.set_manifest(include_str!("../dist/windows/manifest.xml"));
     res.compile().unwrap();
 }

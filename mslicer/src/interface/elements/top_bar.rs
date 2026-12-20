@@ -176,7 +176,7 @@ fn file_menu(app: &mut App, ui: &mut Ui, ctx: &Context) {
 
         ui.separator();
         #[cfg(windows)]
-        if app.config.portable && ui.button(tr!("Install")).clicked() {
+        if crate::system::windows::INSTALLER && app.config.portable && ui.button(tr!("Install")).clicked() {
             confirm_unsaved(app, |app| {
                 if launch_install().is_ok() {
                     app.config.portable = false;

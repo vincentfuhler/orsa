@@ -505,10 +505,7 @@ impl Task for MeshSave {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        os::unix::fs::PermissionsExt,
-        time::{Duration, Instant},
-    };
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::task::{file::open::tests::tempdir, thread::TaskResult};
@@ -527,6 +524,7 @@ mod tests {
     }
 
     /// Binäre STL mit einem Dreieck.
+    #[cfg(unix)]
     fn one_triangle() -> Vec<u8> {
         let mut data = vec![0u8; 80];
         data.extend(1u32.to_le_bytes());
@@ -556,7 +554,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // chmod 000
     fn loads_in_background_and_reports_unreadable_files() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempdir("mesh-load");
         let path = dir.join("teil.stl");
         std::fs::write(&path, one_triangle()).unwrap();

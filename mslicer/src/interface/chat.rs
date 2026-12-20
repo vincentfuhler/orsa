@@ -722,7 +722,7 @@ fn header(app: &mut App, ui: &mut Ui) {
                     .changed()
                     .then(|| action = Some(HeadAction::Logs(logs)));
                 ui.button(tr!("Collapse Bar"))
-                    .on_hover_text("⌘J")
+                    .on_hover_text(crate::interface::keybinds::command_label("J"))
                     .clicked()
                     .then(|| action = Some(HeadAction::Collapse));
                 ui.separator();
@@ -1165,7 +1165,7 @@ fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             ui.add_space(4.0);
             let question = tr!("What can ORSA do?");
             starter_chip(ui, question, enabled, acts);
-            if ui.add(chip(tr!("Import model …"))).on_hover_text("⌘I").clicked() {
+            if ui.add(chip(tr!("Import model …"))).on_hover_text(crate::interface::keybinds::command_label("I")).clicked() {
                 acts.push(Act::Import);
             }
             // ORSA (Tankreinigung T1): Wartung geht auch ohne Modell
@@ -2878,7 +2878,7 @@ fn md_link(s: &str) -> Option<(&str, &str, &str)> {
     ))
 }
 
-/// Zeigt die Datei im Finder (macOS), sonst den Ordner.
+/// Zeigt die Datei im Finder (macOS) bzw. Explorer (Windows) markiert, sonst den Ordner.
 fn reveal(path: &str) {
     let path = match path.strip_prefix("~/") {
         Some(rest) => dirs::home_dir().map_or_else(|| PathBuf::from(path), |home| home.join(rest)),
@@ -2890,6 +2890,8 @@ fn reveal(path: &str) {
                 .arg("-R")
                 .arg(&path)
                 .status();
+        } else if cfg!(windows) && path.is_file() {
+            reveal_in_explorer(&path);
         } else {
             let dir = if path.is_dir() {
                 path.clone()
@@ -2900,6 +2902,19 @@ fn reveal(path: &str) {
         }
     });
 }
+
+/// Windows: `explorer /select,"<datei>"` (Explorer will die Anführungszeichen nach dem Komma,
+/// daher als Rohargument).
+#[cfg(windows)]
+fn reveal_in_explorer(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer")
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn();
+}
+
+#[cfg(not(windows))]
+fn reveal_in_explorer(_path: &Path) {}
 
 // ---------------------------------------------------------------- Eingabe
 

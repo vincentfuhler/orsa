@@ -1699,7 +1699,7 @@ fn slice_result(app: &mut App, ui: &mut Ui, st: &Style, compact: bool) {
             row(ui, st, tr!("Duration"), &duration_text(s), Tone::Normal);
             row(ui, st, tr!("Vector result"), tr!("see layer preview"), Tone::Weak);
         }
-        None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
+        None => row(ui, st, tr!("Not sliced yet"), &crate::interface::keybinds::command_label("R"), Tone::Weak),
     });
     stale_slice_note(app, ui);
 }
@@ -1728,7 +1728,7 @@ fn slice_result_compact(app: &mut App, ui: &mut Ui, st: &Style) {
             row(ui, st, tr!("Resin"), &resin_name, resin_tone);
             row(ui, st, tr!("Vector result"), tr!("see layer preview"), Tone::Weak);
         }
-        None => row(ui, st, tr!("Not sliced yet"), "⌘R", Tone::Weak),
+        None => row(ui, st, tr!("Not sliced yet"), &crate::interface::keybinds::command_label("R"), Tone::Weak),
     });
     stale_slice_note(app, ui);
 

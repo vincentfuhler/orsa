@@ -38,9 +38,12 @@ pub fn ui(app: &mut App, ctx: &Context) {
                 ui.add_space(8.0);
                 ui.heading(tr!("Assistant"));
                 assistant_settings(app, ui);
-                ui.add_space(8.0);
-                ui.heading(tr!("Integrations"));
-                crate::interface::integrations::ui(app, ui);
+                // ORSA: Fusion/SolidCraft gibt es bisher nur auf macOS (siehe `integrations::SUPPORTED`)
+                if integrations::SUPPORTED {
+                    ui.add_space(8.0);
+                    ui.heading(tr!("Integrations"));
+                    crate::interface::integrations::ui(app, ui);
+                }
                 ui.add_space(8.0);
                 ui.heading(tr!("Remote Print"));
                 remote_print::network_settings(app, ui, ctx);

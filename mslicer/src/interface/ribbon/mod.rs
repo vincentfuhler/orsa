@@ -217,14 +217,14 @@ fn model_tab(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let key = |app: &App, k: Keybind| app.config.keybinds.text(ctx, k);
 
     group(ui, tr!("File"), |ui| {
-        if large(ui, icon!("imp"), tr!("Import Model"), true, false).on_hover_text("⌘I").clicked() {
+        if large(ui, icon!("imp"), tr!("Import Model"), true, false).on_hover_text(crate::interface::keybinds::command_label("I")).clicked() {
             run(app, ctx, shortcuts::IMPORT_MODEL_SHORTCUT);
         }
         ui.vertical(|ui| {
-            small(ui, icon!("open"), tr!("Open Project"), "⌘O", true)
+            small(ui, icon!("open"), tr!("Open Project"), &crate::interface::keybinds::command_label("O"), true)
                 .clicked()
                 .then(|| run(app, ctx, shortcuts::LOAD_PROJECT_SHORTCUT));
-            small(ui, icon!("save"), tr!("Save Project"), "⌘S", true)
+            small(ui, icon!("save"), tr!("Save Project"), &crate::interface::keybinds::command_label("S"), true)
                 .clicked()
                 .then(|| run(app, ctx, shortcuts::SAVE_PROJECT_SHORTCUT));
             let holes = single.map_or(0, |i| app.project.models[i].holes.count());
@@ -766,7 +766,7 @@ fn slice_tab(app: &mut App, ui: &mut Ui) {
     group(ui, tr!("Slice"), |ui| {
         let can = !app.is_slicing() && !app.project.models.is_empty();
         primary(ui, icon!("slice"), tr!("Slice"), can)
-            .on_hover_text("⌘R")
+            .on_hover_text(crate::interface::keybinds::command_label("R"))
             .on_disabled_hover_text(tr!("Add a model first."))
             .clicked()
             .then(|| app.slice());
