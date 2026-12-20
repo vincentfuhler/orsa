@@ -1258,7 +1258,7 @@ fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &
                 ui.label(RichText::new(PLUGS_CONNECTED).size(15.0).color(ASSIST_YELLOW));
                 ui.add(Label::new(RichText::new(tr!("Connect Claude with ORSA")).size(13.0).strong()).wrap());
             });
-            ui.add(small(tr!("ORSA uses your Claude subscription through the Claude Code program on this Mac. There are no extra costs; requests count towards your subscription limit."), weak));
+            ui.add(small(tr!("ORSA uses your Claude subscription through the Claude Code program on this computer. There are no extra costs; requests count towards your subscription limit."), weak));
             ui.add_space(4.0);
 
             // 1. installiert
@@ -1270,7 +1270,7 @@ fn connect_card(ui: &mut Ui, chat: &AssistantChat, terminal_login: bool, acts: &
                 }
                 ui.add(Label::new(RichText::new(title).size(12.5).strong()).wrap());
                 if !installed {
-                    ui.add(small(tr!("Claude Code was not found on this Mac."), weak));
+                    ui.add(small(tr!("Claude Code was not found on this computer."), weak));
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(tr!("Install Claude Code")).on_hover_text(INSTALL_URL).clicked() {
                             acts.push(Act::Install);
