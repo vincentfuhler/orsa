@@ -33,16 +33,20 @@ pub struct Dialog {
 
 /// Dialog öffnen (Menüband).
 pub fn open(app: &mut App) {
-    let mut dialog = Dialog::default();
+    popup(Dialog::default()).open(&mut app.popup);
+}
+
+/// Der Dialog als Fenster.
+fn popup(mut dialog: Dialog) -> Popup {
     Popup::new_seeded(tr!("Calibration Test Body"), move |app, ui| {
         let mut tasks = Vec::new();
         let close = dialog.show(ui, (app.project, app.history, app.state), &mut tasks);
         app.tasks.extend_boxed(tasks);
         close
     })
-    // K1-1: rechts in der Kartenspalte – das Zonenraster samt Beschriftung bleibt sichtbar
+    // K1-1: rechts am Fensterrand, die Platte rückt links daneben – das Zonenraster samt
+    // Beschriftung bleibt sichtbar
     .at_right()
-    .open(&mut app.popup);
 }
 
 fn corner_text(corner: Corner) -> &'static str {
@@ -197,6 +201,33 @@ fn project_point(vp: &Matrix4<f32>, rect: Rect, p: Vector3<f32>) -> Option<Pos2>
     ))
 }
 
+/// Innenabstand der Zonen-Beschriftung.
+const LABEL_PAD: egui::Vec2 = vec2(5.0, 2.0);
+
+/// Beschriftungen „Zone n“ des Rasters (Nummer, Fläche samt Rand auf dem Bildschirm, Text): in
+/// der hinteren linken Ecke jeder Zone.
+fn zone_labels(
+    painter: &Painter,
+    grid: ZoneGrid,
+    plate: Vector2<f32>,
+    vp: &Matrix4<f32>,
+    rect: Rect,
+) -> Vec<(u8, Rect, std::sync::Arc<egui::Galley>)> {
+    let font = FontId::proportional(12.0);
+    let mut out = Vec::new();
+    for zone in grid.zones(plate) {
+        let inset = 6.0_f32.min(zone.size().min() / 4.0);
+        let Some(pos) = project_point(vp, rect, Vector3::new(zone.min.x + inset, zone.max.y - inset, 0.0)) else {
+            continue;
+        };
+        let text = format!("{} {}", tr!("Zone"), zone.number);
+        let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+        let r = Rect::from_center_size(pos, galley.size() + LABEL_PAD * 2.0);
+        out.push((zone.number, r, galley));
+    }
+    out
+}
+
 /// Zonenraster auf der Platte: dünne Linien zwischen den Zonen und die Zonennummer in der
 /// hinteren linken Ecke jeder Zone. Vor den Modellen gezeichnet (Modelle verdecken es).
 pub fn paint_zones(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>, pass: u64) {
@@ -225,16 +256,8 @@ pub fn paint_zones(app: &App, painter: &Painter, rect: Rect, vp: &Matrix4<f32>, 
         }
     }
 
-    let font = FontId::proportional(12.0);
-    for zone in grid.zones(plate) {
-        let inset = 6.0_f32.min(zone.size().min() / 4.0);
-        let Some(pos) = at(zone.min.x + inset, zone.max.y - inset) else {
-            continue;
-        };
-        let text = format!("{} {}", tr!("Zone"), zone.number);
-        let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
-        let pad = vec2(5.0, 2.0);
-        let r = Rect::from_center_size(pos, galley.size() + pad * 2.0);
+    for (_, r, galley) in zone_labels(&painter, grid, plate, vp, rect) {
+        let pad = LABEL_PAD;
         painter.rect_filled(r, 3.0, accent.gamma_multiply(0.85));
         painter.rect_stroke(
             r,
@@ -414,6 +437,94 @@ mod tests {
             },
         )]);
         assert!(h.history.history.is_empty() && !h.closed);
+    }
+
+    /// K1-1: Saturn 4 Ultra 16K (211,68 × 118,37 mm), 8 Zonen, Dialog offen – bei 1412 × 840 und
+    /// 1920 × 1112 (Chat-Leiste ein Drittel, Menüband oben verschieden hoch) liegen alle
+    /// Zonen-Beschriftungen frei: in der 3D-Ansicht, nicht unter dem Dialog, nicht unter Objekte-
+    /// oder Ergebnis-Karte; die Platte ist nicht winzig. Beide Projektionen.
+    #[test]
+    fn zone_labels_visible_beside_dialog() {
+        use crate::{
+            core::config::{Config, render::Projection, ui::UiConfig},
+            interface::{
+                cards,
+                panels::Panels,
+                popup::{PopupApp, PopupManager},
+            },
+            render::camera::Camera,
+            task::TaskManager,
+        };
+        use egui::{LayerId, Pos2};
+
+        let grid = ZoneGrid { count: 8, mirror: false, flip: false };
+        let plate = Vector2::new(211.68f32, 118.37);
+        for (w, h) in [(1412.0f32, 840.0f32), (1920.0, 1112.0)] {
+            for top in [120.0f32, 180.0] {
+                let ctx = Context::default();
+                let chat = crate::interface::chat::panel_width(1.0 / 3.0, w);
+                let viewport = Rect::from_min_max(pos2(0.0, top), pos2(w - chat, h));
+                let mut popups = PopupManager::default();
+                let mut dialog = Dialog::default();
+                dialog.layout.grid = grid;
+                popup(dialog).open(&mut popups);
+
+                let mut config_dir = std::path::PathBuf::new();
+                let mut panels = Panels::default();
+                let mut tasks = TaskManager::new();
+                let mut remote_print = remote_print::manager::RemotePrintManager::default();
+                let mut slice_operation = None;
+                let mut camera = Camera::default();
+                let mut state = UiState::default();
+                let mut config = Config::default();
+                let mut project = saturn_project();
+                let mut history = History::default();
+                for frame in 0..10 {
+                    let input = RawInput {
+                        time: Some(frame as f64 / 60.0),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(input, |ctx| {
+                        popup::set_viewport_rect(ctx, viewport);
+                        let mut app = PopupApp {
+                            config_dir: &mut config_dir,
+                            panels: &mut panels,
+                            tasks: &mut tasks,
+                            remote_print: &mut remote_print,
+                            slice_operation: &mut slice_operation,
+                            camera: &mut camera,
+                            state: &mut state,
+                            config: &mut config,
+                            project: &mut project,
+                            history: &mut history,
+                        };
+                        popups.show(ctx, &mut app, true);
+                    });
+                }
+                let dialog = popup::right_dialog_rect(&ctx).expect("Dialog rechts");
+                assert!(dialog.width() > 300.0, "{w}×{h}: Dialog {dialog:?}");
+
+                let free = popup::beside_dialog(cards::free_area_for(&UiConfig::default(), viewport), dialog);
+                let painter = Painter::new(ctx.clone(), LayerId::background(), viewport);
+                for projection in Projection::ALL {
+                    let case = format!("{w}×{h}, Menüband bis {top}, {}", projection.name());
+                    let (target, distance) = popup::plate_view(&Camera::default(), projection, viewport, free, plate)
+                        .unwrap_or_else(|| panic!("{case}: kein Platz für die Platte"));
+                    let camera = Camera { target, distance, ..Default::default() };
+                    let vp = camera.view_projection_matrix(projection, viewport.width() / viewport.height());
+                    let labels = zone_labels(&painter, grid, plate, &vp, viewport);
+                    assert_eq!(labels.len(), 8, "{case}");
+                    for (n, r, _) in &labels {
+                        assert!(viewport.contains_rect(*r), "{case}: Zone {n} {r:?} außerhalb der Ansicht {viewport:?}");
+                        assert!(!r.intersects(dialog), "{case}: Zone {n} {r:?} unter dem Dialog {dialog:?}");
+                        assert!(free.contains_rect(*r), "{case}: Zone {n} {r:?} unter einer Karte (frei {free:?})");
+                    }
+                    let x = |n: u8| labels.iter().find(|l| l.0 == n).unwrap().1.center().x;
+                    assert!(x(4) - x(1) > 120.0, "{case}: Platte zu klein ({} px)", x(4) - x(1));
+                }
+            }
+        }
     }
 
     /// Hinweistext nennt die Ecke der Zone 1 passend zu Spiegeln/Umkehren.

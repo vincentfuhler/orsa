@@ -585,7 +585,7 @@ fn strip(app: &mut App, ctx: &Context) {
 }
 
 /// Breite der Leiste aus dem gespeicherten Anteil (300 px bis 50 % des Fensters).
-fn panel_width(frac: f32, total: f32) -> f32 {
+pub(crate) fn panel_width(frac: f32, total: f32) -> f32 {
     let frac = if frac.is_finite() && frac > 0.0 { frac } else { 1.0 / 3.0 };
     (frac.min(MAX_FRAC) * total).clamp(MIN_WIDTH, (total * MAX_FRAC).max(MIN_WIDTH))
 }

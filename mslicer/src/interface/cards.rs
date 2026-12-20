@@ -182,7 +182,11 @@ pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
 /// „Alles anzeigen“). Die Karten gelten über die ganze Höhe als belegt; bleibt zu wenig Platz,
 /// zählt die ganze Ansicht.
 pub(crate) fn free_area(app: &App, viewport: Rect) -> Rect {
-    let ui = &app.config.ui;
+    free_area_for(&app.config.ui, viewport)
+}
+
+/// [`free_area`] nach den Karten-Schaltern in `ui`.
+pub(crate) fn free_area_for(ui: &crate::core::config::ui::UiConfig, viewport: Rect) -> Rect {
     let room = viewport.width() >= LEFT_WIDTH + RIGHT_WIDTH + 2.0 + 2.0 * MARGIN + GAP;
     let mut free = viewport;
     if ui.objects_card && (room || !ui.result_card) {
@@ -943,6 +947,8 @@ fn details(app: &App, ui: &mut Ui, st: &Style, i: usize, tab: RibbonTab) {
                 (tr!("Visible Faces"), visible),
             ]
         }
+        // ORSA (T3a): Werkzeugteile liegen ohne Raft auf der Platte – keine Raft-Zeile
+        RibbonTab::Supports if m.is_tool_part() => vec![(tr!("Supports"), supports)],
         RibbonTab::Supports => vec![
             (tr!("Supports"), supports),
             (tr!("Raft Height"), format!("{} mm", de(m.supports.active().map_or(app.project.support_config.params.raft_thickness_mm, |s| s.raft.thickness_mm), 1))),

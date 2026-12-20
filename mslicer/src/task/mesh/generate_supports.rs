@@ -181,6 +181,10 @@ pub fn adopt_result(
     (set, report, frame): (SupportSet, &SupportReport, Frame),
     platform: &nalgebra::Vector3<common::units::Milimeters>,
 ) {
+    // ORSA (T3a): Werkzeugteile bekommen weder Stützen noch Raft noch Anhebung
+    if model.is_tool_part() {
+        return;
+    }
     let before = ModelState::of(model);
     let lift = set.model_z_offset() - frame.anchor[2];
     // Herkunft: Generieren gehört dem Menüband; Setzen ändert sie nicht (außer es gab keinen

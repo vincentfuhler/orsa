@@ -50,6 +50,9 @@ pub fn ui(app: &mut App, ui: &mut Ui, ctx: &Context) {
     let now = Instant::now();
     app.state.camera_fit.observe(&app.camera, now);
     let user_recent = app.state.camera_fit.user_recent(now);
+    // ORSA (K1-1): Dialog rechts (Kalibrier-Testkörper, Tankreinigung) – Platte links daneben
+    // einpassen, danach zurück (vor „Alles anzeigen“: Einfügen rahmt die neuen Teile ein)
+    crate::interface::popup::dialog_view(app, ctx, rect, now);
     let basis = fit_key(app);
     let refit = match app.state.auto_fit {
         Some(fit) if user_recent || fit.at.elapsed() > AUTO_FIT_WINDOW => {

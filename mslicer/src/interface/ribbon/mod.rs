@@ -1039,9 +1039,9 @@ fn tools_tab(app: &mut App, ui: &mut Ui) {
             .clicked()
             .then(|| open_tool(app, tools::exposure_test::NAME, tools::exposure_test::interface));
         // ORSA: eigener Kalibrier-Testkörper (Konzept Kalibrierung K2)
-        let label = tr!("Calibration Test Body …");
+        let label = tr!("Calibration Test Body …");
         let resp = large(ui, icon!("test"), label, true, false);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, plain_label(label)));
         resp.on_hover_text(tr!("Inserts ORSA's test bodies to find the right exposure time for each zone of the printer."))
             .clicked()
             .then(|| crate::interface::calibration::open(app));
@@ -1055,9 +1055,9 @@ fn tools_tab(app: &mut App, ui: &mut Ui) {
     });
     // ORSA (Tankreinigung T1): Wartung am Drucker, unabhängig vom Modell
     group(ui, tr!("Maintenance"), |ui| {
-        let label = tr!("Tank Cleaning …");
+        let label = tr!("Tank Cleaning …");
         let resp = large(ui, icon!("tank"), label, true, false);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, plain_label(label)));
         resp.on_hover_text(tr!("Prints a grip for the printer's tank cleaning and guides you through the cleaning step by step."))
             .clicked()
             .then(|| crate::interface::tank_cleaning::open(app, None));
@@ -1870,13 +1870,24 @@ fn allocate_button(ui: &mut Ui, size: Vec2, enabled: bool) -> (Rect, Response) {
 }
 
 /// Breite einer großen Schaltfläche: mindestens 80 px, sonst so breit, dass kein Wort bricht.
+/// ORSA (T1a): Ein geschütztes Leerzeichen (U+00A0, z. B. vor „…“) trennt keine Wörter – egui
+/// bricht dort nicht um, also zählt „Tankreinigung …“ als ein Wort.
 fn button_width(ui: &Ui, label: &str) -> f32 {
     let font = FontId::proportional(12.0);
-    let widest = label
-        .split_whitespace()
+    let widest = breakable_words(label)
         .map(|w| ui.painter().layout_no_wrap(w.to_owned(), font.clone(), Color32::WHITE).size().x)
         .fold(0.0, f32::max);
     (widest + 14.0).max(80.0)
+}
+
+/// Wörter, zwischen denen egui umbrechen darf (Leerraum außer U+00A0).
+fn breakable_words(label: &str) -> impl Iterator<Item = &str> {
+    label.split(|c: char| c.is_whitespace() && c != '\u{a0}').filter(|w| !w.is_empty())
+}
+
+/// Name für Bedienungshilfen: geschützte Leerzeichen als gewöhnliche (gleicher Name wie zuvor).
+fn plain_label(label: &str) -> String {
+    label.replace('\u{a0}', " ")
 }
 
 /// Kleine Zeile: Symbol 16 px, Text, optional Tastenkürzel.
@@ -1901,6 +1912,37 @@ mod tests {
 
     fn mark(f: StepFacts, tab: RibbonTab) -> StepMark {
         f.state(tab).mark
+    }
+
+    /// T1a: große Knöpfe „Tankreinigung …“ und „Kalibrier-Testkörper …“ (Deutsch wie Englisch):
+    /// geschütztes Leerzeichen vor „…“, der Knopf ist breit genug und keine Zeile besteht nur aus
+    /// „…“. Bedienungshilfen hören den Namen mit gewöhnlichem Leerzeichen.
+    #[test]
+    fn ellipsis_stays_with_word_on_large_buttons() {
+        let german: std::collections::HashMap<_, _> = crate::i18n::german_catalog().collect();
+        let keys = ["Calibration Test Body\u{a0}…", "Tank Cleaning\u{a0}…"];
+        let src = include_str!("mod.rs");
+        let mut labels = Vec::new();
+        for key in keys {
+            assert!(src.contains(&format!("tr!(\"{key}\")")), "{key} im Menüband");
+            let de = german.get(key).unwrap_or_else(|| panic!("{key} übersetzt"));
+            labels.extend([key.to_owned(), de.to_string()]);
+        }
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for label in &labels {
+                    assert!(label.ends_with("\u{a0}…"), "{label}");
+                    assert!(!plain_label(label).contains('\u{a0}'));
+                    let width = button_width(ui, label);
+                    let job = LayoutJob::simple(label.clone(), FontId::proportional(12.0), Color32::WHITE, width - 6.0);
+                    let galley = ui.painter().layout_job(job);
+                    let rows: Vec<String> = galley.rows.iter().map(|r| r.text()).collect();
+                    assert!(rows.len() <= 2, "{label}: {rows:?}");
+                    assert!(rows.iter().all(|r| r.trim() != "…"), "{label}: „…“ allein in {rows:?}");
+                }
+            });
+        });
     }
 
     #[test]

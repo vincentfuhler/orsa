@@ -8,7 +8,8 @@
 //!
 //! Wege hinein: Menüband Werkzeuge › Wartung, Hilfe › „Tank reinigen mit Griff“, Chat-Vorschlag
 //! „Tank reinigen“ und der Live-Befehl `tank_cleaning`. Der Dialog ist ein Werkzeugfenster rechts
-//! in der Kartenspalte (nicht modal: slicen und drucken geht, während er offen ist).
+//! am Fensterrand, die Platte rückt links daneben ([`Popup::at_right`], wie der Dialog
+//! „Kalibrier-Testkörper“; nicht modal: slicen und drucken geht, während er offen ist).
 
 use egui::{
     Color32, Frame, Label, Margin, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
