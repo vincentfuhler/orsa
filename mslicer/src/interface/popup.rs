@@ -34,6 +34,17 @@ pub struct Popup {
 
     close_button: bool,
     height: Option<f32>,
+    /// ORSA: rechts in der Kartenspalte statt in der Mitte (Szene bleibt sichtbar), verschiebbar
+    right: bool,
+}
+
+/// ORSA: Merkt die 3D-Ansicht des Frames (für Dialoge in der Kartenspalte, [`Popup::at_right`]).
+pub fn set_viewport_rect(ctx: &Context, rect: egui::Rect) {
+    ctx.data_mut(|d| d.insert_temp(viewport_id(), rect));
+}
+
+fn viewport_id() -> Id {
+    Id::new("orsa_popup_viewport_rect")
 }
 
 pub struct PopupApp<'a> {
@@ -132,12 +143,20 @@ impl PopupManager {
             }
             let size = vec2(400.0, 0.0);
             // Titel als Fenstername: Bedienungshilfen nennen den Dialog (die Titelzeile bleibt aus)
-            Window::new(popup.title.clone())
+            let window = Window::new(popup.title.clone())
                 .id(popup.id)
                 .title_bar(false)
                 .resizable(false)
-                .default_size(size)
-                .default_pos((ctx.content_rect().size() - size).to_pos2() / 2.0)
+                .default_size(size);
+            // ORSA (K1-1): rechts oben in der Kartenspalte der 3D-Ansicht, die Platte bleibt frei
+            let window = if popup.right {
+                let area = ctx.data(|d| d.get_temp::<egui::Rect>(viewport_id())).unwrap_or(ctx.content_rect());
+                let margin = crate::interface::cards::MARGIN;
+                window.pivot(egui::Align2::RIGHT_TOP).default_pos(area.right_top() + vec2(-margin, margin))
+            } else {
+                window.default_pos((ctx.content_rect().size() - size).to_pos2() / 2.0)
+            };
+            window
                 .show(ctx, |ui| {
                     if let Some(height) = popup.height {
                         ui.set_height(height);
@@ -417,6 +436,7 @@ impl Popup {
             ui: Box::new(ui),
             close_button: false,
             height: None,
+            right: false,
         }
     }
 
@@ -470,6 +490,14 @@ impl Popup {
 
     pub fn close_button(mut self, close_button: bool) -> Self {
         self.close_button = close_button;
+        self
+    }
+
+    /// ORSA (K1-1): Dialog rechts oben in der Kartenspalte der 3D-Ansicht statt in der Mitte
+    /// (bleibt verschiebbar). Eigene Id, damit eine gemerkte Mitte-Lage nicht greift.
+    pub fn at_right(mut self) -> Self {
+        self.right = true;
+        self.id = self.id.with("orsa_right");
         self
     }
 

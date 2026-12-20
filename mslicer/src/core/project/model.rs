@@ -43,11 +43,50 @@ pub struct Model {
     /// mslicer-ai: Sichtflächen als Regionen sortierter Dreiecks-Indizes (siehe
     /// [`crate::core::visible_faces`]).
     pub visible_faces: Vec<Vec<u32>>,
+    /// ORSA: von ORSA erzeugtes Werkzeugteil (Kalibrier-Testkörper, Tankreinigungs-Griff): steht
+    /// ohne Stützen auf der Platte – „Stützen generieren“, Risikoprüfung und Löcher-Werkzeuge
+    /// lassen es aus (siehe [`ToolPart`]).
+    pub tool_part: Option<ToolPart>,
 
     // Not serialized
     pub warnings: MeshWarnings,
     buffers: Option<MeshBuffers>,
     pub file: Option<PathBuf>,
+}
+
+/// ORSA: Art eines von ORSA erzeugten Werkzeugteils ([`Model::tool_part`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolPart {
+    /// Kalibrier-Testkörper ([`crate::core::calibration`])
+    CalibrationBody,
+    /// Griff für die Tankreinigung ([`crate::core::tank_cleaning`])
+    TankGrip,
+}
+
+impl ToolPart {
+    /// Kennung in Projektdatei und Live-Kanal (`list_models`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::CalibrationBody => "calibration_body",
+            Self::TankGrip => "tank_grip",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::CalibrationBody, Self::TankGrip].into_iter().find(|t| t.key() == key)
+    }
+}
+
+impl Model {
+    /// ORSA: Werkzeugteil (ohne Stützen, Risikoprüfung und Löcher)?
+    pub fn is_tool_part(&self) -> bool {
+        self.tool_part.is_some()
+    }
+
+    pub fn with_tool_part(mut self, tool_part: ToolPart) -> Self {
+        self.tool_part = Some(tool_part);
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -94,6 +133,7 @@ impl Model {
             exposure: 255,
             ui: ModelUi::default(),
             visible_faces: Vec::new(),
+            tool_part: None,
 
             warnings: MeshWarnings::empty(),
             buffers: None,
@@ -186,6 +226,8 @@ impl Model {
         // anderes Netz: Dreiecks-Indizes passen nicht mehr, Löcher gehören zum alten
         self.visible_faces.clear();
         self.holes.clear();
+        // ORSA: ein anderes Netz ist kein von ORSA erzeugtes Werkzeugteil mehr
+        self.tool_part = None;
         self.warnings = MeshWarnings::empty();
         self.bvh = None;
         self.half_edge = None;
@@ -355,6 +397,7 @@ impl Clone for Model {
             hidden: self.hidden,
             ui: self.ui.clone(),
             visible_faces: self.visible_faces.clone(),
+            tool_part: self.tool_part,
 
             exposure: self.exposure,
 

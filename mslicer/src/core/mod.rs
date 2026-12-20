@@ -30,6 +30,7 @@ use crate::{
 };
 
 pub mod calibration;
+pub mod cell_mesh;
 pub mod config;
 pub mod history;
 pub mod official_resins;
@@ -38,6 +39,7 @@ pub mod resins;
 pub mod selected;
 pub mod slice;
 pub mod state;
+pub mod tank_cleaning;
 pub mod visible_faces;
 
 pub struct App {

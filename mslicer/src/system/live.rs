@@ -60,6 +60,16 @@
 //! des Exports) und `holes_hash`; `supports` liefert `holes_hash` – ändert er sich (⌘Z, Menü),
 //! lädt Claude das Modell neu.
 //!
+//! Tankreinigung (ORSA, T5): `tank_cleaning` (`tab` 1|2 optional) öffnet den Dialog und liefert
+//! die Schritte von Reiter 2 (`steps`, `warning`, `hint`, `printer_menu_path`);
+//! `insert_tank_grip` (`width_mm`, `count` 1–4, optional) legt Griffe als Werkzeugteil auf freie
+//! Plätze (ein ⌘Z-Schritt) – nur nach ausdrücklicher Zustimmung des Nutzers. Auswahlblöcke können
+//! `{"label":"Griff hinzufügen","action":{"insert_tank_grip":{"count":1}}}` (Klick = Zustimmung,
+//! ORSA fügt selbst ein) und `"action":"open_tank_cleaning"` tragen. Beide Befehle schreibend.
+//! `list_models` nennt Werkzeugteile mit `tool_part` (`calibration_body` | `tank_grip`): ohne
+//! Stützen, Risikoprüfung und Löcher – `set_holes`/`hole_preview` lehnen sie ab, Stützen aus einer
+//! Szene werden an ihnen nicht übernommen.
+//!
 //! Ein Szenen-Modell mit `"replaces": <id aus export_model>` ist das Original des Nutzers: Die App
 //! legt keine Kopie an, sondern dreht das Original relativ zu seiner Lage beim Export
 //! (`rotation_deg`) und hebt es wie das Szenen-Netz an (Verlaufseintrag, ⌘Z); seine XY-Lage bleibt,
@@ -279,6 +289,19 @@ enum Command {
     DiscardHolePreview {
         #[serde(default)]
         id: Option<u32>,
+    },
+    /// ORSA (Tankreinigung T5): Dialog „Tankreinigung“ öffnen (`tab` 1 oder 2, optional)
+    TankCleaning {
+        #[serde(default)]
+        tab: Option<u8>,
+    },
+    /// ORSA (Tankreinigung T5): Griff(e) einfügen (`width_mm`, `count` optional) – nur nach
+    /// ausdrücklicher Zustimmung des Nutzers
+    InsertTankGrip {
+        #[serde(default)]
+        width_mm: Option<f32>,
+        #[serde(default)]
+        count: Option<u8>,
     },
     /// Ergebnis-Karte für einen Reiter des Menübands (`model`, `orient`, `supports`).
     Card {
@@ -1055,6 +1078,8 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         }),
         Command::ApplyHolePreview { id } => Some(Query::ApplyHolePreview { id }),
         Command::DiscardHolePreview { id } => Some(Query::DiscardHolePreview { id }),
+        Command::TankCleaning { tab } => Some(Query::OpenTankCleaning { tab }),
+        Command::InsertTankGrip { width_mm, count } => Some(Query::InsertTankGrip(live_query::GripArgs { width_mm, count })),
         _ => None,
     };
     // Klick-Protokoll (P1): Entscheidungen über die Vorschau per Werkzeug mit Herkunft
@@ -1084,6 +1109,8 @@ fn handle(line: &str, tx: &Sender<Message>, clients: &Mutex<Clients>, conn: &mut
         | Command::HolePreview { .. }
         | Command::ApplyHolePreview { .. }
         | Command::DiscardHolePreview { .. }
+        | Command::TankCleaning { .. }
+        | Command::InsertTankGrip { .. }
         | Command::OpenFile { .. } => unreachable!("answered above"),
         Command::Scene {
             title,
@@ -1682,6 +1709,11 @@ fn parse_support_set(v: serde_json::Value) -> Option<supportgen::SupportSet> {
 /// Nutzer (kein `adopted`: eine spätere Szene ohne Stützen entfernt sie nicht).
 fn adopt_supports(app: &mut App, id: ModelId, set: supportgen::SupportSet) -> bool {
     let Some(model) = app.project.model(id) else { return false };
+    // ORSA: Werkzeugteile (Griff, Kalibrier-Testkörper) bekommen keine Stützen
+    if model.is_tool_part() {
+        tracing::info!("Supports for tool part \"{}\" ignored", model.name);
+        return true;
+    }
     if let Some(rev) = adopt_into(model, set) {
         app.live.as_mut().unwrap().adopted = Some((id, rev));
     }
@@ -2283,6 +2315,14 @@ mod tests {
                             }
                             Query::DiscardHolePreview { .. } => Err("Keine Loch-Vorschau offen".to_owned()),
                             Query::ListPrinters | Query::SelectPrinter { .. } => Err("nicht im Test".to_owned()),
+                            Query::OpenTankCleaning { tab } => {
+                                seen.push(format!("tank_cleaning {tab:?}"));
+                                Ok(Reply::Json(serde_json::json!({"opened": true})))
+                            }
+                            Query::InsertTankGrip(args) => {
+                                seen.push(format!("insert_tank_grip {:?} {:?}", args.width_mm, args.count));
+                                Ok(Reply::Json(serde_json::json!({"count": 1})))
+                            }
                         };
                         reply.send(r).unwrap();
                     }
@@ -2342,6 +2382,14 @@ mod tests {
         let tip = r#"{"cmd":"tip","tab":"orient","title":"Bohren?","options":[{"label":"Bohren","action":"apply_hole_preview"},
             {"label":"Verwerfen","action":"discard_hole_preview"}]}"#;
         assert_eq!(handle(tip, &tx, &clients, &mut a).unwrap(), None);
+        // ORSA (Tankreinigung T5): Dialog öffnen und Griff einfügen – nur der Besitzer
+        assert!(handle(r#"{"cmd":"tank_cleaning","tab":2}"#, &tx, &clients, &mut b).is_err());
+        assert!(handle(r#"{"cmd":"tank_cleaning","tab":2}"#, &tx, &clients, &mut a).unwrap().unwrap().contains("opened"));
+        assert!(handle(r#"{"cmd":"insert_tank_grip","width_mm":120,"count":2}"#, &tx, &clients, &mut b).is_err());
+        assert!(handle(r#"{"cmd":"insert_tank_grip"}"#, &tx, &clients, &mut a).unwrap().is_some());
+        let tip = r#"{"cmd":"tip","tab":"tools","title":"Griff?","options":[{"label":"Griff hinzufügen","action":{"insert_tank_grip":{"count":1}}},
+            {"label":"Anleitung","action":"open_tank_cleaning"}]}"#;
+        assert_eq!(handle(tip, &tx, &clients, &mut a).unwrap(), None);
         drop(tx);
         let seen = ui.join().unwrap();
         assert_eq!(seen[0], "list_models");
@@ -2361,6 +2409,12 @@ mod tests {
         assert_eq!(seen[11], "hole_preview 7 2 true");
         assert_eq!(seen[12], "apply_hole_preview None");
         assert_eq!(seen[13], r#"tip ["Bohren", "Verwerfen"] [Some(ApplyHolePreview), Some(DiscardHolePreview)]"#);
+        assert_eq!(seen[14], "tank_cleaning Some(2)");
+        assert_eq!(seen[15], "insert_tank_grip None None");
+        assert_eq!(
+            seen[16],
+            r#"tip ["Griff hinzufügen", "Anleitung"] [Some(InsertTankGrip(GripArgs { width_mm: None, count: Some(1) })), Some(OpenTankCleaning)]"#
+        );
     }
 
     fn cube_mesh(size: f32) -> Mesh {

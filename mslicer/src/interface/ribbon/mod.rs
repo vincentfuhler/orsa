@@ -401,6 +401,7 @@ fn holes_group(app: &mut App, ui: &mut Ui) {
     });
     app.state.hole_diameter.bind(sel.filter(|_| sel_d.is_some()), sel_d);
     let state = match target {
+        Some(i) if app.project.models[i].is_tool_part() => HolesState { tool_part: true, ..Default::default() },
         Some(i) => {
             let h = &app.project.models[i].holes;
             HolesState {
@@ -418,6 +419,7 @@ fn holes_group(app: &mut App, ui: &mut Ui) {
                     };
                     Some(ids.iter().position(|&id| id == b.id)? + 1)
                 }),
+                tool_part: false,
             }
         }
         None => HolesState::default(),
@@ -429,7 +431,7 @@ fn holes_group(app: &mut App, ui: &mut Ui) {
     if clicks.tool {
         app.state.tool = if state.tool { Tool::Select } else { Tool::Hole };
     }
-    let Some(i) = target else { return };
+    let Some(i) = target.filter(|_| !state.tool_part) else { return };
     if clicks.suggest {
         crate::interface::holes::suggest(app, i, None);
     }
@@ -458,6 +460,8 @@ struct HolesState {
     tool: bool,
     /// Nummer des ausgewählten Lochs (Ø-Feld wirkt darauf, F: „Ø Loch 1“)
     selected: Option<usize>,
+    /// ORSA (T3): das Modell ist ein Werkzeugteil (dann `model == false`, alles gesperrt)
+    tool_part: bool,
 }
 
 /// Ausgelöste Aktionen der Gruppe „Löcher“.
@@ -478,9 +482,11 @@ fn holes_controls(ui: &mut Ui, s: HolesState, diameter: &mut crate::interface::h
     use crate::interface::chat;
     use egui::{WidgetInfo, WidgetType};
     let mut clicks = HolesClicks::default();
+    // ORSA (T3): Werkzeugteil gewählt – alles gesperrt, mit eigenem Hinweis
+    let no_model = if s.tool_part { tr!("Tool parts get no holes – they are printed without supports.") } else { tr!("Load a model first.") };
     let blocked = |resp: Response| -> Response {
         if !s.model {
-            resp.on_disabled_hover_text(tr!("Load a model first."))
+            resp.on_disabled_hover_text(no_model)
         } else if s.busy {
             resp.on_disabled_hover_text(tr!("Wait until the hole calculation has finished"))
         } else if s.preview {
@@ -498,7 +504,7 @@ fn holes_controls(ui: &mut Ui, s: HolesState, diameter: &mut crate::interface::h
         let resp = large(ui, icon!("drillplace"), label, can_place, s.tool);
         resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, can_place, s.tool, label));
         let resp = if !s.model {
-            resp.on_disabled_hover_text(tr!("Load a model first."))
+            resp.on_disabled_hover_text(no_model)
         } else {
             resp.on_disabled_hover_text(tr!("Apply or discard the placement first"))
         };
@@ -530,7 +536,7 @@ fn holes_controls(ui: &mut Ui, s: HolesState, diameter: &mut crate::interface::h
                 };
                 ui.add_enabled(s.model, egui::Label::new(RichText::new(text).size(12.5)))
                     .on_hover_text(name)
-                    .on_disabled_hover_text(tr!("Load a model first."));
+                    .on_disabled_hover_text(no_model);
                 let range = crate::core::project::holes::RIBBON_DIAMETER;
                 let mut value = diameter.shown();
                 let field = crate::interface::components::drag_value(&mut value)
@@ -551,7 +557,7 @@ fn holes_controls(ui: &mut Ui, s: HolesState, diameter: &mut crate::interface::h
                     Some(_) => tr!("Diameter of the selected hole (1.5–8 mm)."),
                     None => tr!("Diameter of new holes (1.5–8 mm). Changes an open hole preview."),
                 };
-                resp.on_hover_text(tip).on_disabled_hover_text(tr!("Load a model first."));
+                resp.on_hover_text(tip).on_disabled_hover_text(no_model);
                 diameter.set(value);
             });
 
@@ -576,9 +582,15 @@ fn supports_tab(app: &mut App, ui: &mut Ui) {
     // ORSA: Stützen kommen von der Engine – dieselbe wie bei Claude (Konzept Stützen v2, A5)
     let changed = single.is_some_and(|i| crate::interface::panels::supports::settings_changed(&app.project, i));
 
+    // ORSA (T3): Werkzeugteile (Griff, Kalibrier-Testkörper) bekommen keine Stützen
+    let tool_part = single.is_some_and(|i| app.project.models[i].is_tool_part());
     group(ui, tr!("Automatic"), |ui| {
-        let resp = large(ui, icon!("gen"), tr!("Generate Supports"), single.is_some(), changed)
-            .on_disabled_hover_text(tr(SELECT_ONE_HINT));
+        let resp = large(ui, icon!("gen"), tr!("Generate Supports"), single.is_some() && !tool_part, changed && !tool_part);
+        let resp = if tool_part {
+            resp.on_disabled_hover_text(tr!("Tool part – printed without supports"))
+        } else {
+            resp.on_disabled_hover_text(tr(SELECT_ONE_HINT))
+        };
         let assisted = single.is_some_and(|i| app.project.models[i].supports.from_assistant());
         let resp = if changed {
             resp.on_hover_text(tr!("Settings changed – generate again to apply them."))
@@ -1021,18 +1033,34 @@ fn tools_tab(app: &mut App, ui: &mut Ui) {
     });
 
     group(ui, tr!("Calibrate"), |ui| {
-        tool_large!(ui, icon!("test"), exposure_test);
+        // ORSA (K1-3): die drei Belichtungs-Knöpfe nennen ihren Zweck in einem Satz
+        large(ui, icon!("test"), tr(tools::exposure_test::NAME), true, false)
+            .on_hover_text(tr!("mslicer's test plate with a voxel gradient on top: measure it to map exposure values to feature sizes."))
+            .clicked()
+            .then(|| open_tool(app, tools::exposure_test::NAME, tools::exposure_test::interface));
         // ORSA: eigener Kalibrier-Testkörper (Konzept Kalibrierung K2)
         let label = tr!("Calibration Test Body …");
         let resp = large(ui, icon!("test"), label, true, false);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-        resp.on_hover_text(tr!("Inserts ORSA's exposure test body: one per firmware zone of the printer, as a reference print or as a single body."))
+        resp.on_hover_text(tr!("Inserts ORSA's test bodies to find the right exposure time for each zone of the printer."))
             .clicked()
             .then(|| crate::interface::calibration::open(app));
         ui.vertical(|ui| {
-            tool_small!(ui, icon!("test"), internal_exposure_test);
+            small(ui, icon!("test"), tr(tools::internal_exposure_test::NAME), "", true)
+                .on_hover_text(tr!("Like the exposure test, but with the gradient inside the block – for translucent resins."))
+                .clicked()
+                .then(|| open_tool(app, tools::internal_exposure_test::NAME, tools::internal_exposure_test::interface));
             tool_small!(ui, icon!("pattern"), test_pattern);
         });
+    });
+    // ORSA (Tankreinigung T1): Wartung am Drucker, unabhängig vom Modell
+    group(ui, tr!("Maintenance"), |ui| {
+        let label = tr!("Tank Cleaning …");
+        let resp = large(ui, icon!("tank"), label, true, false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        resp.on_hover_text(tr!("Prints a grip for the printer's tank cleaning and guides you through the cleaning step by step."))
+            .clicked()
+            .then(|| crate::interface::tank_cleaning::open(app, None));
     });
     group(ui, tr!("Compare"), |ui| {
         tool_large!(ui, icon!("diff"), sliced_diff);
@@ -1751,6 +1779,9 @@ struct StepFacts {
     sliced: bool,
     slice_errors: u64,
     exported: bool,
+    /// ORSA (T3): nur Werkzeugteile auf der Platte (Griff, Kalibrier-Testkörper) – liegen flach
+    /// und brauchen keine Stützen
+    tool_parts_only: bool,
 }
 
 impl StepFacts {
@@ -1770,6 +1801,7 @@ impl StepFacts {
             sliced: summary.is_some(),
             slice_errors: summary.map_or(0, |s| s.defect_layers),
             exported: app.state.print_exported,
+            tool_parts_only: !models.is_empty() && models.iter().all(|m| m.is_tool_part()),
         }
     }
 
@@ -1785,8 +1817,10 @@ impl StepFacts {
             RibbonTab::Orient if self.out_of_bounds => s(Problem, tr!("Model is outside the build volume")),
             RibbonTab::Orient if self.rotated => s(Done, tr!("Rotation set")),
             RibbonTab::Orient if self.supports > 0 => s(Done, tr!("Supports present – orientation fixed")),
+            RibbonTab::Orient if self.tool_parts_only => s(Done, tr!("Tool parts lie flat on the plate")),
             RibbonTab::Orient => s(Open, tr!("Not oriented yet")),
             RibbonTab::Supports if self.supports > 0 => s(Done, tr!("Supports present")),
+            RibbonTab::Supports if self.tool_parts_only => s(Done, tr!("Tool parts are printed without supports")),
             RibbonTab::Supports => s(Open, tr!("No supports yet")),
             RibbonTab::Slice if self.slice_errors > 0 => s(Problem, tr!("Slice result has slicing errors")),
             RibbonTab::Slice if self.sliced => s(Done, tr!("Slice result available")),
@@ -1897,6 +1931,12 @@ mod tests {
         // neues Slice-Ergebnis setzt print_exported zurück → Drucken wieder offen
         assert_eq!(mark(StepFacts { exported: false, ..sliced }, RibbonTab::Print), Open);
         assert_eq!(mark(StepFacts { exported: true, ..sliced }, RibbonTab::Print), Done);
+
+        // ORSA (T3): nur Werkzeugteile – Lage und Stützen erledigt
+        let tools = StepFacts { tool_parts_only: true, ..model };
+        assert_eq!(mark(tools, RibbonTab::Orient), Done);
+        assert_eq!(mark(tools, RibbonTab::Supports), Done);
+        assert_eq!(mark(tools, RibbonTab::Slice), Open);
     }
 
     #[test]
@@ -2025,6 +2065,15 @@ mod tests {
         assert!(role == Role::Button && off);
         let (_, role, off) = ax_node(&out, tr!("Hole diameter"));
         assert!(role == Role::SpinButton && off, "Ø-Feld: {role:?}");
+
+        // ORSA (T3): Werkzeugteil gewählt – alles gesperrt, kein Klick
+        let tool = HolesState { tool_part: true, ..Default::default() };
+        let (out, clicks, _) = draw(tool, 0.5, vec![], &mut diameter);
+        for name in [tr!("Place Hole"), tr!("Suggest Holes"), tr!("Remove All")] {
+            assert!(ax_node(&out, name).2, "{name} gesperrt");
+        }
+        assert!(ax_node(&out, tr!("Hole diameter")).2);
+        assert_eq!(clicks, HolesClicks::default());
 
         // Modell ohne Löcher: vorschlagen ja, entfernen nein
         let model = HolesState { model: true, ..Default::default() };

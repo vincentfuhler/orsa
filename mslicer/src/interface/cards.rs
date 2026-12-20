@@ -163,6 +163,7 @@ pub(crate) fn deg3(r: [f32; 3]) -> String {
 /// (Leiste am unteren Rand, Schichtregler rechts): dort keine Objekte-Karte und Ergebnis kompakt.
 pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
     keybinds(app, ctx);
+    crate::interface::popup::set_viewport_rect(ctx, viewport);
     let tab = ribbon::active_tab(ctx);
     let st = style(app.state.theme());
     let layers = !gizmo;
@@ -851,6 +852,10 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         if model.hidden {
             name = format!("{EYE_SLASH} {name}");
         }
+        // ORSA (T2/T3): Werkzeugteil mit Werkzeug-Symbol
+        if model.is_tool_part() {
+            name = format!("{} {name}", egui_phosphor::regular::WRENCH);
+        }
         let color = if model.hidden { st.weak } else { st.value };
         // einzeilig, in der Mitte gekürzt; voller Name im Tooltip
         let font = egui::FontId::proportional(12.5);
@@ -865,6 +870,9 @@ fn model_row(app: &mut App, ui: &mut Ui, st: &Style, i: usize, left: f32, label:
         }
         if let Some(file) = &model.file {
             tip.push(file.display().to_string());
+        }
+        if model.is_tool_part() {
+            tip.push(tr!("Tool part – printed without supports").to_owned());
         }
         tooltip = (!tip.is_empty()).then(|| tip.join("\n"));
     } else {
@@ -1393,7 +1401,8 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
     let focus = focus_model(app);
     let model = focus.map(|i| &app.project.models[i]);
     let set = model.and_then(|m| m.supports.active());
-    let changed = focus.is_some_and(|i| crate::interface::panels::supports::settings_changed(&app.project, i));
+    let tool_part = model.is_some_and(|m| m.is_tool_part());
+    let changed = !tool_part && focus.is_some_and(|i| crate::interface::panels::supports::settings_changed(&app.project, i));
     // Zeilen nach Wichtigkeit; höchstens [`MAX_SUPPORT_ROWS`] im Block, der Rest unter „Details“
     let mut rows: Vec<(String, String, Tone)> = vec![(tr!("Count").to_owned(), count, Tone::Normal)];
     let sel = &app.state.selected_supports;
@@ -1431,7 +1440,9 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         for (a, b, tone) in rows {
             row(ui, st, &a, &b, tone);
         }
-        if changed {
+        if tool_part {
+            note(ui, st, tr!("Tool part – printed without supports"));
+        } else if changed {
             note(ui, st, tr!("Settings changed – generate again"));
         } else if model.is_some_and(|m| m.supports.from_assistant()) {
             note(ui, st, tr!("Adjusted by the assistant"));
@@ -1448,7 +1459,8 @@ fn supports_result(app: &mut App, ui: &mut Ui, st: &Style) {
         app.config.ui.show_braces = true;
         app.save_config();
     }
-    let with_set = focus.filter(|&i| app.project.models[i].supports.active().is_some());
+    // ORSA (T3): keine Risiken an Werkzeugteilen
+    let with_set = focus.filter(|&i| !app.project.models[i].is_tool_part() && app.project.models[i].supports.active().is_some());
     if let Some(i) = with_set {
         risks_block(app, ui, st, i);
     }

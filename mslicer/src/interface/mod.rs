@@ -24,6 +24,7 @@ pub mod scene_hints;
 pub mod settings;
 pub mod shortcuts;
 pub mod signal;
+pub mod tank_cleaning;
 pub mod theme;
 pub mod tools;
 

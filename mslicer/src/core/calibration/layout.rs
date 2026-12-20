@@ -262,7 +262,10 @@ pub fn insert(
         let mut model = Model::from_mesh(mesh)
             .with_name(format!("{} {}", tr!("Calibration Body"), p.number))
             .with_collection(Some(collection_id))
-            .with_random_color();
+            .with_random_color()
+            // Werkzeugteil: ohne Stützen, ohne Risikomeldungen (die kleine Mulde der Ziffer 8
+            // ist gewollt), ohne Löcher-Werkzeuge
+            .with_tool_part(crate::core::project::model::ToolPart::CalibrationBody);
         model.set_position(&platform, Vector3::new(p.center_mm[0], p.center_mm[1], 0.0));
         models.push(model);
     }
@@ -470,6 +473,10 @@ mod tests {
                 .all(|m| m.collection == Some(project.collections[0].id))
         );
         assert_eq!(state.selected.selected_models().count(), 6);
+        // Werkzeugteile: keine Stützen, keine Risikomeldungen, keine Löcher-Werkzeuge
+        assert!(project.models.iter().all(|m| {
+            m.tool_part == Some(crate::core::project::model::ToolPart::CalibrationBody)
+        }));
         assert!(project.models.iter().all(|m| {
             !m.warnings
                 .contains(crate::core::project::model::MeshWarnings::OutOfBounds)

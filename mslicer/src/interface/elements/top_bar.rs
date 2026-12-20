@@ -234,6 +234,11 @@ fn help_menu(app: &mut App, ui: &mut Ui) {
             tr!("Getting started with ORSA"),
             super::welcome::getting_started_url(),
         );
+        // ORSA (Tankreinigung T1): derselbe Dialog wie Werkzeuge › Wartung
+        if ui.button(tr!("Clean the Tank with a Grip")).clicked() {
+            crate::interface::tank_cleaning::open(app, None);
+            chosen = true;
+        }
         chosen |= link_button(ui, tr!("ORSA on GitHub"), LINK_ORSA_SOURCE);
         chosen |= link_button(ui, tr!("Report a Problem"), LINK_ORSA_ISSUES);
 

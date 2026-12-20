@@ -218,7 +218,8 @@ pub fn active_model(app: &App) -> Option<usize> {
 /// die Vorschau am Modell. Nichts, solange schon etwas läuft.
 pub fn suggest(app: &mut App, index: usize, filter: Option<ZoneFilter>) {
     let Some(model) = app.project.models.get_mut(index) else { return };
-    if model.holes.busy.is_some() {
+    // ORSA (T3): keine Löcher in Werkzeugteilen
+    if model.holes.busy.is_some() || model.is_tool_part() {
         return;
     }
     let diameter = app.state.hole_diameter.get();
@@ -878,6 +879,12 @@ fn place(app: &mut App, rect: Rect, pos: Pos2) {
     let diameter = app.state.hole_diameter.get();
     let Some(i) = app.project.models.iter().position(|m| m.id == hit.model) else { return };
     if !editable(&app.project.models[i]) {
+        return;
+    }
+    // ORSA (T3): keine Löcher in Werkzeugteilen (Griff, Kalibrier-Testkörper)
+    if app.project.models[i].is_tool_part() {
+        tracing::info!("Place hole: \"{}\" is a tool part", app.project.models[i].name);
+        hint(app, tr!("Tool parts get no holes – they are printed without supports."));
         return;
     }
     let id = manual::next_free_id(&app.project.models[i]);

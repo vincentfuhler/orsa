@@ -65,6 +65,10 @@ const MSAI_SUPPORTS_MAGIC: &[u8] = b"MSAI-SUPRT";
 /// gebohrte – ältere Builds zeigen und slicen die Löcher also weiter, nur entfernen können sie
 /// sie nicht. Steht als letzter Abschnitt (ältere Builds hören dort auf zu lesen).
 const MSAI_HOLES_MAGIC: &[u8] = b"MSAI-HOLES";
+/// ORSA: Abschnitt mit den Werkzeugteilen (Kalibrier-Testkörper, Tankreinigungs-Griff; JSON
+/// `[{"model":0,"kind":"tank_grip"}]`, siehe [`encode_tool_parts`]). Steht als letzter Abschnitt
+/// (ältere Builds hören dort auf zu lesen und laden die Teile als gewöhnliche Modelle).
+const MSAI_TOOLS_MAGIC: &[u8] = b"MSAI-TOOLS";
 const DESCRIPTION: &str = concatcp!(
     "Saved by mslicer v",
     crate::VERSION,
@@ -245,6 +249,11 @@ impl Project {
             ser.write_u32_be(bytes.len() as u32);
             ser.write_bytes(&bytes);
         }
+        if let Some(bytes) = encode_tool_parts(&self.models) {
+            ser.write_bytes(MSAI_TOOLS_MAGIC);
+            ser.write_u32_be(bytes.len() as u32);
+            ser.write_bytes(&bytes);
+        }
         progress.set_finished();
     }
 
@@ -321,6 +330,12 @@ impl Project {
                 }
                 continue;
             }
+            if magic == MSAI_TOOLS_MAGIC {
+                let len = des.read_u32_be() as usize;
+                let bytes = des.read_bytes(len).into_owned();
+                decode_tool_parts(&bytes, &mut models);
+                continue;
+            }
             if magic == MSAI_HOLES_MAGIC {
                 let len = des.read_u32_be() as usize;
                 let bytes = des.read_bytes(len).into_owned();
@@ -350,6 +365,28 @@ impl Project {
             models,
             collections,
         })
+    }
+}
+
+/// ORSA: Werkzeugteile als JSON (`None`: keine).
+fn encode_tool_parts(models: &[Model]) -> Option<Vec<u8>> {
+    let list: Vec<serde_json::Value> = (models.iter().enumerate())
+        .filter_map(|(i, m)| Some(serde_json::json!({"model": i, "kind": m.tool_part?.key()})))
+        .collect();
+    (!list.is_empty()).then(|| serde_json::to_vec(&list).unwrap_or_default())
+}
+
+/// ORSA: Gegenstück zu [`encode_tool_parts`]; unbekannte Arten und Indizes werden übergangen.
+fn decode_tool_parts(bytes: &[u8], models: &mut [Model]) {
+    let Ok(list) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) else { return };
+    for entry in list {
+        let index = entry["model"].as_u64().map(|i| i as usize);
+        let kind = entry["kind"].as_str().and_then(crate::core::project::model::ToolPart::from_key);
+        if let (Some(index), Some(kind)) = (index, kind)
+            && let Some(model) = models.get_mut(index)
+        {
+            model.tool_part = Some(kind);
+        }
     }
 }
 
@@ -472,6 +509,40 @@ mod msai_tests {
         assert!(back.models[0].visible_faces.is_empty());
         assert_eq!(back.models[1].visible_faces, vec![vec![1], vec![2, 3]]);
         assert_eq!(back.resin.as_deref(), Some("harz"));
+    }
+
+    /// Werkzeugteile überstehen Speichern/Laden (auch zusammen mit Sichtflächen davor);
+    /// unbekannte Arten werden übergangen.
+    #[test]
+    fn tool_parts_roundtrip() {
+        use crate::core::project::model::ToolPart;
+        let verts = vec![
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        ];
+        let faces = vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]];
+        let mesh = || Mesh::new(verts.clone(), faces.clone());
+        let mut plain = Model::from_mesh(mesh());
+        plain.visible_faces = vec![vec![1]];
+        let models = vec![
+            plain,
+            Model::from_mesh(mesh()).with_tool_part(ToolPart::TankGrip),
+            Model::from_mesh(mesh()).with_tool_part(ToolPart::CalibrationBody),
+        ];
+        let project = Project { models, ..Default::default() };
+        let mut ser = DynamicSerializer::new();
+        project.serialize(&mut ser, Progress::new());
+        let bytes = ser.into_inner();
+        let back = Project::deserialize(&mut SliceDeserializer::new(&bytes), Progress::new()).unwrap();
+        let kinds: Vec<_> = back.models.iter().map(|m| m.tool_part).collect();
+        assert_eq!(kinds, vec![None, Some(ToolPart::TankGrip), Some(ToolPart::CalibrationBody)]);
+        assert_eq!(back.models[0].visible_faces, vec![vec![1]]);
+
+        let mut models = vec![Model::from_mesh(mesh())];
+        decode_tool_parts(br#"[{"model":0,"kind":"future_thing"},{"model":5,"kind":"tank_grip"}]"#, &mut models);
+        assert_eq!(models[0].tool_part, None);
     }
 
     #[test]

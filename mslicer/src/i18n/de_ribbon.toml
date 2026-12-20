@@ -600,3 +600,14 @@
 "Getting started with ORSA" = "Erste Schritte mit ORSA"
 "Calibration Test Body …" = "Kalibrier-Testkörper …"
 "Inserts ORSA's exposure test body: one per firmware zone of the printer, as a reference print or as a single body." = "Fügt ORSAs Testkörper für die Belichtung ein: je einen pro Firmware-Zone des Druckers, als Referenzdruck oder als einzelnen Körper."
+
+# ORSA: Wartung, Werkzeugteile, Kalibrieren-Tooltips (K1-3)
+"Clean the Tank with a Grip" = "Tank reinigen mit Griff"
+"Inserts ORSA's test bodies to find the right exposure time for each zone of the printer." = "Fügt ORSAs Testkörper ein, um für jede Zone des Druckers die passende Belichtungszeit zu finden."
+"Like the exposure test, but with the gradient inside the block – for translucent resins." = "Wie der Belichtungstest, aber mit dem Verlauf im Inneren des Blocks – für durchscheinende Harze."
+"Maintenance" = "Wartung"
+"Prints a grip for the printer's tank cleaning and guides you through the cleaning step by step." = "Druckt einen Griff für die Tankreinigung des Druckers und führt Schritt für Schritt durch die Reinigung."
+"Tank Cleaning …" = "Tankreinigung …"
+"Tool parts are printed without supports" = "Werkzeugteile werden ohne Stützen gedruckt"
+"Tool parts lie flat on the plate" = "Werkzeugteile liegen flach auf der Platte"
+"mslicer's test plate with a voxel gradient on top: measure it to map exposure values to feature sizes." = "mslicers Testplatte mit Voxel-Verlauf an der Oberseite: Ausmessen ordnet Belichtungswerte den Strukturgrößen zu."

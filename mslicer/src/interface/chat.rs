@@ -37,7 +37,7 @@ use egui_phosphor::regular::{
 };
 
 use crate::{
-    core::{App, project::model::ModelId},
+    core::{App, project::model::{ModelId, ToolPart}},
     interface::{
         cards::{self, ASSIST_YELLOW},
         face_pick,
@@ -987,6 +987,9 @@ fn transcript_text(entries: &[ChatEntry]) -> String {
 enum Act {
     /// Vorschlags-Chip: wie eine getippte Nachricht senden
     Send(String, Origin),
+    /// ORSA (Tankreinigung T1/T5): Chip „Tank reinigen“ – Dialog öffnen (Reiter vorgegeben oder
+    /// nach Stand) und, falls der Chat bereit ist, den Satz an Claude schicken
+    TankCleaning(String, Option<crate::interface::tank_cleaning::Tab>, Origin),
     /// Antwort auf den Vorschlag (Index, Antwort, Titel, Herkunft des Klicks)
     Answer(usize, String, String, Origin),
     /// Nachricht unverändert erneut senden (Text inkl. Bezug, über Knopf, angezeigter Text,
@@ -1056,6 +1059,11 @@ fn history(app: &mut App, ui: &mut Ui) {
             Act::Send(text, origin) => {
                 let sent = send(app, &ctx, &text, false);
                 tracing::info!("Starter suggestion \"{text}\" ({origin}){}", if sent { "" } else { " – not sent" });
+            }
+            Act::TankCleaning(text, tab, origin) => {
+                crate::interface::tank_cleaning::open(app, tab);
+                let sent = usable(app) && !app.assistant_chat.is_busy() && send(app, &ctx, &text, false);
+                tracing::info!("Tank cleaning suggestion \"{text}\" ({origin}){}", if sent { "" } else { " – dialog only" });
             }
             Act::Answer(index, choice, title, origin) => {
                 tracing::info!("Answer to question \"{title}\": \"{choice}\" ({origin})");
@@ -1160,13 +1168,59 @@ fn empty_state(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             if ui.add(chip(tr!("Import model …"))).on_hover_text("⌘I").clicked() {
                 acts.push(Act::Import);
             }
+            // ORSA (Tankreinigung T1): Wartung geht auch ohne Modell
+            tank_chip(ui, tr!("Clean the resin tank"), None, acts);
             return;
         };
-        for sentence in ribbon::suggestions(ribbon::active_tab(ui.ctx()))
+        // ORSA (K1-4): Werkzeugteile gewählt (Kalibrier-Testkörper, Griff) – passende Vorschläge
+        // statt „Bewerte das Netz …“, „Prüfe die Stützen …“
+        let tools = tool_part_kinds(app);
+        if !tools.is_empty() {
+            for kind in tools {
+                match kind {
+                    ToolPart::CalibrationBody => starter_chip(ui, tr!("How do I set the exposure times on the printer?"), enabled, acts),
+                    ToolPart::TankGrip => tank_chip(ui, tr!("How do I clean the tank?"), Some(crate::interface::tank_cleaning::Tab::Clean), acts),
+                }
+            }
+            return;
+        }
+        let tab = ribbon::active_tab(ui.ctx());
+        for sentence in ribbon::suggestions(tab)
             .into_iter()
             .take(SUGGESTIONS)
         {
             starter_chip(ui, &sentence.replace("{model}", &model), enabled, acts);
+        }
+        if tab == RibbonTab::Tools {
+            tank_chip(ui, tr!("Clean the resin tank"), None, acts);
+        }
+    });
+}
+
+/// ORSA (K1-4): Arten der gewählten Werkzeugteile (ohne Auswahl: die des Modells, auf das sich
+/// die Kennzahlen beziehen), je Art einmal.
+fn tool_part_kinds(app: &App) -> Vec<ToolPart> {
+    let selected: Vec<ModelId> = app.state.selected.selected_models().collect();
+    let mut kinds: Vec<ToolPart> = if selected.is_empty() {
+        cards::focus_model(app).and_then(|i| app.project.models[i].tool_part).into_iter().collect()
+    } else {
+        app.project.models.iter().filter(|m| selected.contains(&m.id)).filter_map(|m| m.tool_part).collect()
+    };
+    kinds.sort_by_key(|k| k.key());
+    kinds.dedup();
+    kinds
+}
+
+/// ORSA (Tankreinigung T1): Chip „Tank reinigen“ – immer bedienbar (öffnet den Dialog auch ohne
+/// Chat), feste Id aus dem Text, Klick erst nach [`ARM_DELAY`].
+fn tank_chip(ui: &mut Ui, text: &str, tab: Option<crate::interface::tank_cleaning::Tab>, acts: &mut Vec<Act>) {
+    let chip = Button::new(RichText::new(text).size(12.5))
+        .wrap()
+        .corner_radius(CornerRadius::same(12));
+    keyed(ui, ("orsa_chat_starter", text), |ui| {
+        let resp = ui.add(chip).on_hover_text(tr!("Opens the tank cleaning guide; Claude explains the steps."));
+        if let Some(origin) = armed_click(ui, &resp, &format!("Tank cleaning suggestion \"{text}\"")) {
+            acts.push(Act::TankCleaning(text.to_owned(), tab, origin));
         }
     });
 }

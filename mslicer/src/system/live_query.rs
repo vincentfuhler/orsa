@@ -94,6 +94,18 @@ pub enum Query {
     HolePreview { id: u32, holes: Vec<holes::Hole>, effects: Vec<holes::ZoneEffect>, regenerate_supports: bool },
     ApplyHolePreview { id: Option<u32> },
     DiscardHolePreview { id: Option<u32> },
+    /// ORSA (Tankreinigung T5): Dialog „Tankreinigung“ öffnen (Reiter 1 oder 2)
+    OpenTankCleaning { tab: Option<u8> },
+    /// ORSA (Tankreinigung T5): Griff(e) als Werkzeugteil einfügen – nur nach Zustimmung des Nutzers
+    InsertTankGrip(GripArgs),
+}
+
+/// ORSA (Tankreinigung T5): Werte für `insert_tank_grip` (fehlend: Breite aus dem Drucker, 1 Griff).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GripArgs {
+    pub width_mm: Option<f32>,
+    pub count: Option<u8>,
 }
 
 /// Antwort der UI. Das Schreiben der STL übernimmt der Listener-Thread ([`finish`]).
@@ -124,6 +136,11 @@ pub enum TipAction {
     SelectPrinter(String),
     /// ORSA (D6): Druckerauswahl öffnen („Anderer …“, `"action":"choose_printer"`)
     ChoosePrinter,
+    /// ORSA (Tankreinigung T5): Dialog öffnen (`"action":"open_tank_cleaning"`)
+    OpenTankCleaning,
+    /// ORSA (Tankreinigung T5): Klick = Zustimmung, ORSA fügt den Griff ein
+    /// (`"action":{"insert_tank_grip":{"width_mm":190,"count":1}}`)
+    InsertTankGrip(GripArgs),
 }
 
 static CTX: OnceLock<Context> = OnceLock::new();
@@ -154,6 +171,10 @@ pub struct ModelEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub size_mm: [f32; 3],
+    /// ORSA (T3): Werkzeugteil (`calibration_body` | `tank_grip`) – ohne Stützen, Risiken und
+    /// Löcher; fehlt bei gewöhnlichen Modellen
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_part: Option<&'static str>,
     /// ORSA: `pending`, solange für dieses Modell eine Lage-Vorschau offen ist (sonst fehlt das
     /// Feld; der Stand der letzten Vorschau steht oben in `list_models` unter `preview`)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,6 +210,7 @@ pub fn models(app: &App) -> Vec<ModelEntry> {
             origin,
             file: m.file.as_ref().map(|p| p.display().to_string()),
             size_mm: [r2(size.x), r2(size.y), r2(size.z)],
+            tool_part: m.tool_part.map(|t| t.key()),
             preview: app.live.as_ref().and_then(|l| l.preview()).filter(|p| p.model == m.id).map(|_| "pending"),
         });
     }
@@ -602,6 +624,8 @@ pub fn answer(app: &mut App, query: Query) -> Result<Reply, String> {
             Ok(Reply::Json(done.reply))
         }
         Query::DiscardHolePreview { id } => discard_hole_preview(app, id).map(Reply::Json),
+        Query::OpenTankCleaning { tab } => open_tank_cleaning(app, tab).map(Reply::Json),
+        Query::InsertTankGrip(args) => insert_tank_grip(app, &args).map(Reply::Json),
         Query::SaveResin { resin, id, overwrite } => save_resin(app, &resin, id.as_deref(), overwrite).map(Reply::Json),
         Query::SelectResin { name } => {
             let (stem, resin) = select_resin(app, &name)?;
@@ -682,7 +706,71 @@ pub fn run_action(app: &mut App, action: TipAction) {
             }
         }
         TipAction::ChoosePrinter => crate::interface::printer_select::open_chooser(app, false),
+        TipAction::OpenTankCleaning => crate::interface::tank_cleaning::open(app, None),
+        // Klick des Nutzers = Zustimmung: ORSA fügt selbst ein
+        TipAction::InsertTankGrip(args) => {
+            if let Err(err) = insert_tank_grip(app, &args) {
+                app.assistant_chat.push_system(err);
+            }
+        }
     }
+}
+
+/// ORSA (Tankreinigung T5): `tank_cleaning` – Dialog öffnen; Antwort mit den Schritten von
+/// Reiter 2 (Oberflächensprache), damit Claude dieselben Worte nutzt und keine
+/// Belichtungszeiten erfindet.
+pub fn open_tank_cleaning(app: &mut App, tab: Option<u8>) -> Result<Value, String> {
+    use crate::interface::tank_cleaning::{self as dialog, Tab};
+    let tab = match tab {
+        None => None,
+        Some(1) => Some(Tab::Print),
+        Some(2) => Some(Tab::Clean),
+        Some(n) => return Err(format!("tab must be 1 or 2, not {n}")),
+    };
+    dialog::open(app, tab);
+    Ok(json!({
+        "opened": true,
+        "grip_on_plate": crate::core::tank_cleaning::grip_in(&app.project),
+        "grip_pending": app.config.ui.tank_grip_pending,
+        "steps": dialog::steps(),
+        "warning": dialog::metal_warning(),
+        "hint": dialog::tear_hint(),
+        "printer_menu_path": dialog::printer_menu_path(),
+    }))
+}
+
+/// ORSA (Tankreinigung T5): `insert_tank_grip` – Griff(e) als Werkzeugteil an freie Plätze,
+/// EIN ⌘Z-Schritt, Systemzeile im Chat. Breite ohne Angabe aus dem Drucker (sonst 80 mm).
+pub fn insert_tank_grip(app: &mut App, args: &GripArgs) -> Result<Value, String> {
+    use crate::core::tank_cleaning as grip;
+    let cfg = &app.project.slice_config;
+    let screen = (!crate::core::config::printers::is_default_platform(cfg)).then(|| cfg.platform_size.x.raw());
+    let width = args.width_mm.unwrap_or_else(|| grip::default_width(screen));
+    let count = args.count.unwrap_or(1);
+    if !(1..=grip::MAX_COUNT).contains(&count) {
+        return Err(format!("count must be 1 to {}, not {count}", grip::MAX_COUNT));
+    }
+    let out = grip::insert((&mut app.project, &mut app.history, &mut app.state), width, count)?;
+    app.tasks.extend_boxed(out.tasks);
+    app.config.ui.tank_grip_pending = true;
+    app.save_config();
+    let width_text = crate::i18n::format_number(width as f64, 0..=1);
+    let note = tr!("Tank cleaning grip added: {count} × {width} mm")
+        .replace("{count}", &out.ids.len().to_string())
+        .replace("{width}", &width_text);
+    app.state.chat_notes.push((note, app.history.last_step()));
+    let ml = grip::resin_ml(width) * out.ids.len() as f32;
+    Ok(json!({
+        "ids": out.ids.iter().map(|id| id.raw()).collect::<Vec<_>>(),
+        "names": out.names,
+        "width_mm": width,
+        "count": out.ids.len(),
+        "foot_mm": [width, grip::DEPTH],
+        "tab_height_mm": grip::HEIGHT,
+        "resin_ml": (ml * 10.0).round() / 10.0,
+        "printer_known": screen.is_some(),
+        "tool_part": "tank_grip",
+    }))
 }
 
 /// ORSA (D6): gewählter Drucker und alle Vorlagen (geprüfte zuerst).
@@ -746,6 +834,20 @@ fn model_index(app: &App, id: u32) -> Result<usize, String> {
         .ok_or_else(|| model_gone(id))
 }
 
+/// ORSA (T3): wie [`model_index`], Werkzeugteile (Griff, Kalibrier-Testkörper) abgelehnt.
+fn hole_model_index(app: &App, id: u32) -> Result<usize, String> {
+    let index = model_index(app, id)?;
+    match tool_part_hole_error(&app.project.models[index]) {
+        Some(err) => Err(err),
+        None => Ok(index),
+    }
+}
+
+/// ORSA (T3): Fehlertext, wenn `model` ein Werkzeugteil ist (keine Löcher).
+pub(crate) fn tool_part_hole_error(model: &crate::core::project::model::Model) -> Option<String> {
+    model.is_tool_part().then(|| tr!("{name} is a tool part and gets no holes").replace("{name}", &crate::i18n::quoted(&model.name)))
+}
+
 /// `set_holes`: volle Lochliste (Rahmen von `export_model`) bohren – ein ⌘Z-Schritt.
 pub fn set_holes(
     app: &mut App,
@@ -754,7 +856,7 @@ pub fn set_holes(
     regenerate: bool,
     effects: Vec<holes::ZoneEffect>,
 ) -> Result<Value, String> {
-    let index = model_index(app, id)?;
+    let index = hole_model_index(app, id)?;
     let (world, scale) = export_frame(app, index);
     let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
     let model_id = app.project.models[index].id;
@@ -772,7 +874,7 @@ pub fn hole_preview(
     effects: Vec<holes::ZoneEffect>,
     regenerate: bool,
 ) -> Result<Value, String> {
-    let index = model_index(app, id)?;
+    let index = hole_model_index(app, id)?;
     let (world, scale) = export_frame(app, index);
     let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
     let n = local.len();
@@ -807,7 +909,7 @@ pub fn set_holes_async(
     effects: Vec<holes::ZoneEffect>,
     done: crate::task::DrillDone,
 ) -> Result<(), String> {
-    let index = model_index(app, id)?;
+    let index = hole_model_index(app, id)?;
     let (world, scale) = export_frame(app, index);
     let local = crate::core::project::holes::to_local(&world, scale, holes).map_err(|e| format!("{e:#}"))?;
     if local.len() > 64 {
@@ -872,6 +974,7 @@ mod tests {
             origin,
             file: None,
             size_mm: [1.0; 3],
+            tool_part: None,
             preview: None,
         }
     }

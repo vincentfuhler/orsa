@@ -40,6 +40,8 @@ pub fn open(app: &mut App) {
         app.tasks.extend_boxed(tasks);
         close
     })
+    // K1-1: rechts in der Kartenspalte – das Zonenraster samt Beschriftung bleibt sichtbar
+    .at_right()
     .open(&mut app.popup);
 }
 
@@ -126,16 +128,22 @@ impl Dialog {
             ui.add(Label::new(RichText::new(err.as_str()).color(warn)).wrap());
         }
 
-        // Grundlage für die spätere Foto-Auswertung: Zuordnung Nummer → Zone → Lage und Sollmaße
+        // Grundlage für die spätere Foto-Auswertung: Zuordnung Nummer → Zone → Lage und Sollmaße.
+        // K1-2: Entwicklerknopf, nur unter dem eingeklappten „Details“
         ui.add_space(6.0);
-        let copy = ui.add_enabled(
-            fits,
-            egui::Button::new(tr!("Copy layout and feature table (JSON)")).small(),
-        );
-        if copy.on_hover_text(tr!("Copies which number sits in which zone and the nominal size and position of every feature on the body.")).clicked() {
-            let json = serde_json::to_string_pretty(&self.layout.manifest(plate)).unwrap_or_default();
-            ui.ctx().copy_text(json);
-        }
+        egui::CollapsingHeader::new(tr!("Details"))
+            .id_salt("orsa_calibration_details")
+            .default_open(false)
+            .show(ui, |ui| {
+                let copy = ui.add_enabled(
+                    fits,
+                    egui::Button::new(tr!("Copy layout and feature table (JSON)")).small(),
+                );
+                if copy.on_hover_text(tr!("Copies which number sits in which zone and the nominal size and position of every feature on the body.")).clicked() {
+                    let json = serde_json::to_string_pretty(&self.layout.manifest(plate)).unwrap_or_default();
+                    ui.ctx().copy_text(json);
+                }
+            });
 
         // Raster-Vorschau auf der Platte, solange der Dialog offen ist
         let pass = ui.ctx().cumulative_pass_nr();
@@ -354,6 +362,8 @@ mod tests {
         assert_eq!(h.project.models.len(), 6);
         assert_eq!(h.tasks.len(), 6, "Analyse je Modell");
         assert_eq!(h.state.selected.selected_models().count(), 6);
+        // Werkzeugteile (T3): keine Stützen, keine Risikomeldungen, keine Löcher-Werkzeuge
+        assert!(h.project.models.iter().all(|m| m.is_tool_part()));
         assert!(h.state.calibration_preview.is_none());
         assert!(
             h.state
@@ -363,6 +373,28 @@ mod tests {
         );
         assert!(h.history.undo_in(&mut h.project));
         assert!(h.project.models.is_empty());
+    }
+
+    /// K1-2: „Anordnung … kopieren (JSON)“ steht erst unter dem aufgeklappten „Details“.
+    #[test]
+    fn copy_button_only_under_details() {
+        let mut h = Harness::new();
+        let mut out = h.run(vec![]);
+        for _ in 0..5 {
+            out = h.run(vec![]);
+        }
+        let copy = tr!("Copy layout and feature table (JSON)");
+        assert!(node(&out, copy).is_none(), "zugeklappt");
+        let details = node(&out, tr!("Details")).expect("Details");
+        h.run(vec![Event::AccessKitActionRequest(accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target: details.0,
+            data: None,
+        })]);
+        for _ in 0..20 {
+            out = h.run(vec![]);
+        }
+        assert!(node(&out, copy).is_some(), "aufgeklappt");
     }
 
     /// Ein Klick auf „Einfügen“ gleich beim Erscheinen zählt nicht (armed click).
