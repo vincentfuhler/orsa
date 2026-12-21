@@ -31,7 +31,8 @@ rm -rf "$OUT"
 mkdir -p "$STAGE"
 
 # App bundle (cargo build + Info.plist), then the release version and the MCP server
-scripts/bundle_macos_ai.sh >/dev/null
+# ORSA_VERSION: version shown in the app and written by bundle_macos_ai.sh into Info.plist
+ORSA_VERSION=$VERSION scripts/bundle_macos_ai.sh >/dev/null
 APP="$STAGE/ORSA.app"
 cp -R target/release/ORSA.app "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" \
