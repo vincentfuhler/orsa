@@ -37,8 +37,9 @@ accounts are protected with multi-factor authentication.
 ## Privacy policy
 
 This program will not transfer any information to other networked systems unless specifically
-requested by the user or the person installing or operating it – with one exception inherited
-from mslicer: the update check, which is on by default and can be switched off. The
+requested by the user or the person installing or operating it. This includes the update check:
+ORSA asks GitHub for the latest ORSA release only after the user has opted in (welcome dialog or
+settings), and it can be switched off at any time. The
 [privacy policy](PRIVACY.md) describes every connection ORSA makes, including the update check,
 the optional assistant (Claude Code by Anthropic, which has its own
 [privacy policy](https://www.anthropic.com/legal/privacy)) and network printing.

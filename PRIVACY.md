@@ -8,24 +8,27 @@ ORSA only connects to other systems in the cases listed below. Everything else �
 projects, settings, resin profiles and log files – stays on your computer (settings and the log
 `latest.log` are kept in the ORSA settings folder, e.g. `%APPDATA%\ORSA` on Windows).
 
-## 1. Update check (mslicer.com)
+## 1. Update check (GitHub, only with your consent)
 
-ORSA inherits mslicer's update check. When it is enabled, ORSA requests
-`https://mslicer.com/version.json` – a file on the website of the mslicer project (Connor Slade),
-not operated by ORSA – to find out whether a newer version of mslicer, the basis of ORSA, exists.
+ORSA can look for new ORSA releases. It only does so after you have agreed: tick **Check for new
+ORSA versions on GitHub at startup** in the welcome dialog and continue with **Next**, or choose a
+frequency other than *Never* in **Settings › Limits › Check for Updates**. Without that consent –
+also on the very first start and after updating from an older ORSA version – ORSA makes no
+request. *Later* in the welcome dialog makes no decision and sends nothing.
 
-- **When:** at startup, according to the chosen frequency. The default is *Every Launch*, so the
-  check also runs on the very first start.
-- **What is sent:** an HTTPS GET request with the headers `Version` (the mslicer version ORSA is
-  based on, e.g. `0.10.1`), `Check-Freq` (the chosen frequency, e.g. `Every Launch`) and
-  `Operating-System` (operating system and processor architecture, e.g. `windows x86_64`). As
-  with every internet request, the server also sees your IP address. No file names, models,
-  settings or identifiers are sent.
-- **How to turn it off:** untick **Check for Updates on Startup** in the welcome dialog
-  (Help › About ORSA), or set **Settings › Limits › Check for Updates** to *Never*.
-
-The mslicer website is a third-party service; see the [mslicer project](https://github.com/connorslade/mslicer)
-for its operator.
+- **When:** at startup, at most as often as the chosen frequency (default *Daily*).
+- **What is sent:** an HTTPS GET request to
+  `https://api.github.com/repos/vincentfuhler/orsa/releases/latest` with the header
+  `User-Agent: ORSA` and `Accept: application/vnd.github+json`. No ORSA version, operating
+  system, file names, models, settings or identifiers are sent; ORSA compares the answer with its
+  own version on your computer. As with every internet request, GitHub sees your IP address and
+  the time of the request.
+- **Who processes it:** GitHub, Inc., according to the
+  [GitHub General Privacy Statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
+- **What happens with the answer:** if a newer ORSA release exists, ORSA shows a notice with a
+  link to its release page on GitHub. Nothing is downloaded or installed automatically.
+- **How to turn it off:** untick the checkbox in **Help › About ORSA**, or set
+  **Settings › Limits › Check for Updates** to *Never*.
 
 ## 2. Assistant chat (Claude by Anthropic)
 
@@ -75,15 +78,15 @@ instance uses it to hand over files to open. It is not reachable from other comp
 
 Links and buttons such as *Getting started with ORSA*, *Report a Problem*, *ORSA on GitHub* or
 the mslicer documentation open in your web browser only when you click them. The websites you
-visit (e.g. GitHub, mslicer.com) have their own privacy policies.
+visit (e.g. GitHub, mslicer.com) have their own privacy policies. ORSA itself makes no requests
+to mslicer.com.
 
 ## Third-party components with their own privacy terms
 
 | Component | Used for | Privacy terms |
 | --- | --- | --- |
 | Claude Code / Anthropic | assistant chat (only if you install it and use the chat) | <https://www.anthropic.com/legal/privacy> |
-| mslicer.com | update check (can be turned off) | operated by the mslicer project, <https://github.com/connorslade/mslicer> |
-| GitHub | download, source code, issue reports (in your browser) | <https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement> |
+| GitHub | update check (only with your consent); download, source code, issue reports (in your browser) | <https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement> |
 
 ## Contact
 
@@ -96,11 +99,16 @@ Questions about this policy: open an issue at <https://github.com/vincentfuhler/
 ORSA hat keine Telemetrie, keine Analyse und keine Absturzberichte; das ORSA-Projekt betreibt
 keinen Server. Verbindungen gibt es nur in diesen Fällen:
 
-- **Update-Prüfung:** beim Start (Standard: bei jedem Start) eine Anfrage an
-  `https://mslicer.com/version.json` (Website des mslicer-Projekts) mit mslicer-Version,
-  Prüfhäufigkeit sowie Betriebssystem und Architektur; der Server sieht dabei die IP-Adresse.
-  Abschalten: im Begrüßungsdialog „Beim Start nach Updates suchen“ abwählen oder
-  Einstellungen › Grenzwerte › Nach Updates suchen = Nie.
+- **Update-Prüfung (nur mit Einwilligung):** erst wenn du im Begrüßungsdialog „Beim Start auf
+  GitHub nach neuen ORSA-Versionen suchen“ ankreuzt und mit „Weiter“ bestätigst oder in
+  Einstellungen › Grenzwerte › Nach Updates suchen eine Häufigkeit wählst, fragt ORSA beim Start
+  (Standard: täglich) per HTTPS-GET `https://api.github.com/repos/vincentfuhler/orsa/releases/latest`
+  ab – nur mit `User-Agent: ORSA`, ohne Version, Betriebssystem oder Kennungen. GitHub sieht dabei
+  deine IP-Adresse ([Datenschutzerklärung von GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)).
+  Ohne Einwilligung – auch beim ersten Start und nach einem Update von älteren ORSA-Versionen –
+  keine Anfrage; „Später“ entscheidet nichts. Bei einer neueren Version erscheint nur ein Hinweis
+  mit Link zur Release-Seite, nichts wird automatisch geladen. Abschalten: Häkchen unter Hilfe ›
+  Über ORSA entfernen oder „Nach Updates suchen“ = Nie. Anfragen an mslicer.com stellt ORSA nicht.
 - **Assistent:** nur wenn du im Chat schreibst, sendet dein eigenes Claude Code (nicht Teil von
   ORSA) deine Nachrichten, Anhänge und Ergebnisse der ORSA-Werkzeuge (u. a. Modelldaten und
   gerenderte Bilder) unter deinem Claude-Konto an Anthropic

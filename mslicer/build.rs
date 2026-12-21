@@ -13,7 +13,8 @@ fn main() {
     }
 
     // ORSA: eigene Versionsnummer (Releases 0.1.0, 0.2.0 …), unabhängig von mslicers Crate-Version
-    // (`CARGO_PKG_VERSION`, die bleibt für die Update-Prüfung und das Projektformat). Die CI setzt
+    // (`CARGO_PKG_VERSION`, die bleibt für das Projektformat). Die Update-Prüfung vergleicht diese
+    // Nummer mit dem neuesten GitHub-Release (`orsa-vX.Y.Z`). Die CI setzt
     // `ORSA_VERSION` aus der Release-Eingabe, sonst gilt `orsa-version.txt`.
     let version = orsa_version();
     println!("cargo::rustc-env=ORSA_VERSION={version}");

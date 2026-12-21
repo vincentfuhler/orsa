@@ -21,10 +21,11 @@ use tracing::{info, level_filters::LevelFilter};
 use tracing_subscriber::{filter, fmt::layer, layer::SubscriberExt, util::SubscriberInitExt};
 use wgpu::{Adapter, Backends, DeviceDescriptor, DeviceType, DownlevelFlags, Features, Limits};
 
-/// mslicer's version (crate version): update check against mslicer.com and the project format.
+/// mslicer's version (crate version): shown as "based on mslicer" and written to project files.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// ORSA's own release version (`ORSA_VERSION` at build time, else `mslicer/orsa-version.txt`;
-/// see `build.rs`). Shown in the UI and embedded in the Windows exe.
+/// see `build.rs`). Shown in the UI, embedded in the Windows exe and compared with the latest
+/// ORSA release on GitHub by the (opt-in) update check.
 const ORSA_VERSION: &str = env!("ORSA_VERSION");
 
 #[macro_use]

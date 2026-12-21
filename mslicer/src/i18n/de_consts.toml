@@ -62,3 +62,5 @@
 "3D Graphics" = "3D-Grafik"
 "There were (potential) slicing defects detected on {layers}. Try using the mesh repair tool and slicing again." = "Auf {layers} wurden (mögliche) Slice-Fehler erkannt. Reparieren Sie das Netz (Modell › Netz › Reparieren) und slicen Sie erneut."
 "ORSA is based on mslicer by Connor Slade (GPL-3.0), a high-performance, open-source slicer for MSLA resin printers." = "ORSA basiert auf mslicer von Connor Slade (GPL-3.0), einem schnellen Open-Source-Slicer für MSLA-Harzdrucker."
+"Asks GitHub (api.github.com) for the latest ORSA release. GitHub sees your IP address; nothing else is sent. You can change this later under Settings › Limits." = "Fragt GitHub (api.github.com) nach der neuesten ORSA-Version. GitHub sieht dabei Ihre IP-Adresse; sonst wird nichts gesendet. Später änderbar unter Einstellungen › Grenzwerte."
+"Looks for new ORSA releases on GitHub (api.github.com) at startup. GitHub sees your IP address; nothing else is sent. Never = no requests." = "Sucht beim Start auf GitHub (api.github.com) nach neuen ORSA-Versionen. GitHub sieht dabei Ihre IP-Adresse; sonst wird nichts gesendet. Nie = keine Anfragen."

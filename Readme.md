@@ -139,8 +139,8 @@ Ideas, bug reports and printer reports are very welcome – open an
 
 ## Privacy
 
-ORSA has no telemetry. It connects to other systems only for the update check (can be switched
-off), the assistant chat (your own Claude Code, only when you use it) and network printing (only
+ORSA has no telemetry. It connects to other systems only for the update check (GitHub, only after
+you opt in), the assistant chat (your own Claude Code, only when you use it) and network printing (only
 when you use it). Details: [Privacy policy](PRIVACY.md).
 
 ## Code signing policy

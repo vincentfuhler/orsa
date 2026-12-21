@@ -87,6 +87,10 @@ impl Config {
     ///
     /// Revision 4: den unveränderten Platzhalter „Custom Printer“ der früheren Standardkonfiguration
     /// aus den eigenen Druckern entfernen (echte eigene Drucker bleiben).
+    ///
+    /// Revision 5: die Update-Prüfung fragt jetzt GitHub nach ORSA-Releases und nur mit
+    /// Einwilligung. Ältere Konfigurationen gelten als nicht eingewilligt; der Stand der früheren
+    /// mslicer-Prüfung (Zeitpunkt, ignorierte mslicer-Version) wird verworfen.
     pub fn upgrade(&mut self) -> bool {
         let revision = self.ui.config_revision;
         if revision < 1 {
@@ -100,6 +104,11 @@ impl Config {
         }
         if revision < 4 {
             self.printers.retain(|p| !printers::is_seeded_placeholder(p));
+        }
+        if revision < 5 {
+            self.ui.update_check_consent = false;
+            self.ui.last_update_check = None;
+            self.ui.ignore_update = None;
         }
         self.ui.config_revision = self.ui.config_revision.max(ui::CONFIG_REVISION);
         self.ui.config_revision != revision
@@ -264,6 +273,33 @@ mod tests {
         // ohne Datei: neue Installation
         let dir = temp_dir("printer-none");
         assert_eq!(Config::load_or_default(&dir).printer.confirmation, PrinterConfirmation::Fresh);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ORSA (Update-Prüfung nur mit Einwilligung): vorhandene Konfigurationen (0.1.x/0.2.0, auch
+    /// aus mslicer übernommen) gelten als nicht eingewilligt; der alte mslicer-Stand fällt weg.
+    /// Eine einmal erteilte Einwilligung übersteht das nächste Laden.
+    #[test]
+    fn existing_config_has_no_update_consent() {
+        let dir = temp_dir("update-consent");
+        std::fs::write(
+            dir.join("config.toml"),
+            "[ui]\nupdate_check = \"EveryLaunch\"\nignore_update = \"0.4.0\"\n\
+             last_update_check = \"2026-01-01T00:00:00Z\"\nconfig_revision = 4\n",
+        )
+        .unwrap();
+        let mut config = Config::load_or_default(&dir);
+        assert!(!config.ui.update_check_consent && !config.ui.update_check_active());
+        assert!(config.ui.ignore_update.is_none() && config.ui.last_update_check.is_none());
+
+        config.ui.set_update_consent(true);
+        config.save(&dir).unwrap();
+        assert!(Config::load_or_default(&dir).ui.update_check_active());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // ohne Datei: neue Installation, ebenfalls ohne Einwilligung
+        let dir = temp_dir("update-consent-none");
+        assert!(!Config::load_or_default(&dir).ui.update_check_active());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
