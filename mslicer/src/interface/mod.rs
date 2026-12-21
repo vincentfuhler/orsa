@@ -27,6 +27,7 @@ pub mod signal;
 pub mod tank_cleaning;
 pub mod theme;
 pub mod tools;
+pub mod update_prompt;
 
 pub fn ui(app: &mut App, ctx: &Context) {
     elements::ui(app, ctx);

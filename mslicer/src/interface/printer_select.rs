@@ -895,6 +895,13 @@ fn inherited_due(app: &App) -> bool {
     app.config.printer.confirmation.wants_inherited_prompt() && !app.state.printer_ui.inherited_done
 }
 
+/// Steht eine Druckerfrage an oder ist ein Druckerdialog offen (Auswahl, Seite 2 der Begrüßung,
+/// D2, D4, D5)? Die einmalige Nachfrage „Update-Hinweise“ wartet so lange.
+pub(crate) fn busy(app: &App) -> bool {
+    let ui = &app.state.printer_ui;
+    ui.window.is_some() || ui.welcome.is_some() || ui.ask_slice || ui.fit_warning.is_some() || inherited_due(app)
+}
+
 // ---------------------------------------------------------------- Begrüßungsdialog (D1)
 
 /// Art der Auswahl: eigenes Fenster (Abbrechen · Übernehmen) oder Seite 2 der Begrüßung

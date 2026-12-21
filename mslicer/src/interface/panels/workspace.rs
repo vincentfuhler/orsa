@@ -38,6 +38,7 @@ const MAX_HISTORY_MESH_TIP: &str =
 const SPACENAV_CONNECTED: &str = "Connected to Spacenav.";
 const SPACENAV_UNCONNECTED: &str =
     "Failed to connect to Spacenav. Make sure the daemon is running and reconnect.";
+const UPDATE_CHECK_SETTING_TIP: &str = "Looks for new ORSA releases on GitHub (api.github.com) at startup. GitHub sees your IP address; nothing else is sent. Never = no requests.";
 const AVG_TIME_TIP: &str = "The duration which the frame time and FPS is averaged over.";
 
 pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
@@ -276,18 +277,34 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         });
     });
 
-    ui.collapsing(tr!("Limits"), |ui| {
-        grid("limits").show(ui, |ui| {
-            ui.label(tr!("Check for Updates"));
+    // ORSA: eigener Abschnitt (nicht zwischen den Speicherwerten unter „Grenzwerte“); dieselbe
+    // Einwilligung wie das Häkchen in der Begrüßung („Nie“ = keine)
+    ui.collapsing(tr!("Updates"), |ui| {
+        grid("updates").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr!("Check for Updates"));
+                ui.label(crate::i18n::tr(INFO))
+                    .on_hover_text(crate::i18n::tr(UPDATE_CHECK_SETTING_TIP));
+            });
+            let current = app.config.ui.effective_update_check();
             ComboBox::from_id_salt("update_frequency")
-                .selected_text(app.config.ui.update_check.name())
+                .selected_text(crate::i18n::tr(current.name()))
                 .show_ui(ui, |ui| {
                     for freq in UpdateCheckFrequency::ALL {
-                        ui.selectable_value(&mut app.config.ui.update_check, freq, freq.name());
+                        if ui
+                            .selectable_label(current == freq, crate::i18n::tr(freq.name()))
+                            .clicked()
+                        {
+                            app.config.ui.set_update_check(freq);
+                        }
                     }
                 });
             ui.end_row();
+        });
+    });
 
+    ui.collapsing(tr!("Limits"), |ui| {
+        grid("limits").show(ui, |ui| {
             ui.label(tr!("Max Recents"));
             crate::interface::components::drag_value(&mut app.config.ui.recents.max)
                 .range(1..=u8::MAX)

@@ -598,6 +598,7 @@
 "Build volume Y (mm)" = "Bauraum Y (mm)"
 "Build volume Z (mm)" = "Bauraum Z (mm)"
 "Getting started with ORSA" = "Erste Schritte mit ORSA"
+"based on mslicer" = "basiert auf mslicer"
 "Calibration Test Body …" = "Kalibrier-Testkörper …"
 "Inserts ORSA's exposure test body: one per firmware zone of the printer, as a reference print or as a single body." = "Fügt ORSAs Testkörper für die Belichtung ein: je einen pro Firmware-Zone des Druckers, als Referenzdruck oder als einzelnen Körper."
 

@@ -61,7 +61,8 @@ tells you what still needs checking – for example an exposure test for an unca
   as read-only starting values for Elegoo printers
 - **Calibration test body** and a guided **tank cleaning** with a printable grip
 - **Multilingual interface** – English and German, more to come
-- **Live channel** (opt-in, `--live`, TCP port 47830) so external tools can drive the app
+- **Live channel** (local only, `127.0.0.1`, TCP port 47830; on while the assistant is enabled or
+  with `--live`) so the assistant tools and other local programs can drive the app
 
 ## Try it
 
@@ -88,7 +89,8 @@ The app is signed and notarized. Intel Macs and Linux: build from source for now
 1. Download the ZIP from the [latest release](https://github.com/vincentfuhler/orsa/releases/latest),
    unzip it anywhere and start `orsa.exe`. Keep `orsa.exe`, `orsa-mcp.exe` and the folder
    `orsa-mcp` together.
-2. The Windows build is not code-signed yet: on the first start SmartScreen warns – click
+2. The Windows build is not code-signed yet (signing through SignPath Foundation is being set up, see
+   [Code signing policy](#code-signing-policy)): on the first start SmartScreen warns – click
    **More info → Run anyway**.
 3. For the assistant, install [Claude Code for Windows](https://docs.claude.com/en/docs/claude-code/setup)
    and sign in. It needs [Git for Windows](https://git-scm.com/downloads/win).
@@ -134,6 +136,20 @@ calibrated settings: run an exposure test before trusting a profile. The assista
 
 Ideas, bug reports and printer reports are very welcome – open an
 [issue](https://github.com/vincentfuhler/orsa/issues) or use **Help › Report a Problem** in the app.
+
+## Privacy
+
+ORSA has no telemetry. It connects to other systems only for the update check (GitHub, only after
+you opt in), the assistant chat (your own Claude Code, only when you use it) and network printing (only
+when you use it). Details: [Privacy policy](PRIVACY.md).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)
+
+Only Windows binaries built by GitHub Actions from this repository and from
+[orsa-mcp](https://github.com/vincentfuhler/orsa-mcp) are signed, and every signing request is
+approved manually. Roles, rules and the privacy policy: [Code signing policy](CODE_SIGNING_POLICY.md).
 
 ## Credits and license
 

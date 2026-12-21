@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const B_PER_MIB: usize = 0x100000;
 /// ORSA: aktueller Stand von [`UiConfig::config_revision`] (siehe `Config::upgrade`).
-pub const CONFIG_REVISION: u32 = 4;
+pub const CONFIG_REVISION: u32 = 5;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,8 +60,20 @@ pub struct UiConfig {
     pub tank_grip_pending: bool,
 
     // Update Check
+    /// ORSA: gewünschte Häufigkeit der Update-Prüfung. Wirksam nur mit
+    /// [`Self::update_check_consent`] (siehe [`Self::effective_update_check`]).
     pub update_check: UpdateCheckFrequency,
+    /// ORSA: Einwilligung in die Update-Prüfung (Anfrage an api.github.com). Ohne sie stellt ORSA
+    /// keine Anfrage; erteilt nur über das Häkchen im Begrüßungsdialog bzw. die Einstellung.
+    /// Fehlt der Eintrag (ältere Datei), gilt: nicht eingewilligt.
+    pub update_check_consent: bool,
+    /// ORSA: einmalige Nachfrage „Update-Hinweise“ für bestehende Nutzer steht noch aus (nur nach
+    /// dem Upgrade auf Revision 5 gesetzt; neue Installationen entscheiden im Begrüßungsdialog).
+    /// „Aktivieren“, „Nein danke“ oder jede andere Entscheidung über die Update-Prüfung löscht
+    /// sie; Schließen ohne Wahl nicht (nächster Start fragt wieder).
+    pub update_prompt_pending: bool,
     pub last_update_check: Option<DateTime<Utc>>,
+    /// ORSA-Version (`x.y.z`), für die „Diese Version überspringen“ gewählt wurde.
     pub ignore_update: Option<String>,
 
     // Tracked
@@ -88,7 +100,7 @@ pub struct RecentFile {
     pub date: DateTime<Utc>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpdateCheckFrequency {
     Never,
     EveryLaunch,
@@ -176,14 +188,39 @@ impl UpdateCheckFrequency {
     pub fn enabled(&self) -> bool {
         !matches!(self, UpdateCheckFrequency::Never)
     }
+}
 
-    pub fn toggle(&mut self) {
-        *self = match self {
-            UpdateCheckFrequency::Never => UpdateCheckFrequency::EveryLaunch,
-            UpdateCheckFrequency::EveryLaunch
-            | UpdateCheckFrequency::Daily
-            | UpdateCheckFrequency::Weekly => UpdateCheckFrequency::Never,
-        };
+impl UiConfig {
+    /// Häufigkeit, mit der tatsächlich geprüft wird: ohne Einwilligung „Nie“.
+    pub fn effective_update_check(&self) -> UpdateCheckFrequency {
+        if self.update_check_consent { self.update_check } else { UpdateCheckFrequency::Never }
+    }
+
+    /// Darf ORSA überhaupt nach Updates fragen (Einwilligung und nicht „Nie“)?
+    pub fn update_check_active(&self) -> bool {
+        self.effective_update_check().enabled()
+    }
+
+    /// Häkchen „Beim Start nach neuen ORSA-Versionen suchen“: an = Einwilligung (mit der
+    /// gewählten Häufigkeit, bei „Nie“ täglich), aus = keine Anfragen mehr.
+    pub fn set_update_consent(&mut self, consent: bool) {
+        self.update_check_consent = consent;
+        self.update_prompt_pending = false;
+        if consent && !self.update_check.enabled() {
+            self.update_check = UpdateCheckFrequency::Daily;
+        }
+    }
+
+    /// Auswahl in den Einstellungen: „Nie“ nimmt die Einwilligung zurück, jede andere
+    /// Häufigkeit erteilt sie.
+    pub fn set_update_check(&mut self, freq: UpdateCheckFrequency) {
+        self.update_prompt_pending = false;
+        if freq.enabled() {
+            self.update_check = freq;
+            self.update_check_consent = true;
+        } else {
+            self.update_check_consent = false;
+        }
     }
 }
 
@@ -224,7 +261,9 @@ impl Default for UiConfig {
             assistant_model: crate::system::assistant_chat::default_model(),
             tank_grip_pending: false,
 
-            update_check: UpdateCheckFrequency::EveryLaunch,
+            update_check: UpdateCheckFrequency::Daily,
+            update_check_consent: false,
+            update_prompt_pending: false,
             last_update_check: None,
             ignore_update: None,
 
@@ -239,7 +278,7 @@ impl Default for UiConfig {
 mod tests {
     use egui::ThemePreference;
 
-    use super::UiConfig;
+    use super::{UiConfig, UpdateCheckFrequency};
 
     fn theme(toml_src: &str) -> ThemePreference {
         toml::from_str::<UiConfig>(toml_src).unwrap().theme
@@ -260,5 +299,44 @@ mod tests {
             let s = toml::to_string(&cfg).unwrap();
             assert_eq!(theme(&s), pref);
         }
+    }
+
+    /// Neue Konfiguration: keine Einwilligung, also keine Update-Prüfung.
+    #[test]
+    fn update_check_off_without_consent() {
+        let cfg = UiConfig::default();
+        assert!(!cfg.update_check_consent);
+        assert!(!cfg.update_check_active());
+        assert!(cfg.effective_update_check() == UpdateCheckFrequency::Never);
+        // ältere Datei ohne Eintrag (mslicer-Standard „Every Launch“): ebenfalls nicht eingewilligt
+        let old: UiConfig = toml::from_str("update_check = \"EveryLaunch\"").unwrap();
+        assert!(!old.update_check_active());
+    }
+
+    #[test]
+    fn update_consent_and_frequency_share_state() {
+        let mut cfg = UiConfig::default();
+        cfg.set_update_consent(true);
+        assert!(cfg.update_check_active());
+        assert!(cfg.effective_update_check() == UpdateCheckFrequency::Daily);
+
+        cfg.set_update_check(UpdateCheckFrequency::Weekly);
+        assert!(cfg.effective_update_check() == UpdateCheckFrequency::Weekly);
+        // „Nie“ in den Einstellungen = Einwilligung zurück
+        cfg.set_update_check(UpdateCheckFrequency::Never);
+        assert!(!cfg.update_check_consent && !cfg.update_check_active());
+        // Häkchen wieder an: frühere Häufigkeit bleibt
+        cfg.set_update_consent(true);
+        assert!(cfg.effective_update_check() == UpdateCheckFrequency::Weekly);
+        cfg.set_update_consent(false);
+        assert!(!cfg.update_check_active());
+        // gespeichert und wieder geladen
+        cfg.set_update_consent(true);
+        let back: UiConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(back.update_check_active());
+        // eine gespeicherte Häufigkeit „Nie“ wird beim Einwilligen zu „täglich“
+        let mut never = UiConfig { update_check: UpdateCheckFrequency::Never, ..Default::default() };
+        never.set_update_consent(true);
+        assert!(never.effective_update_check() == UpdateCheckFrequency::Daily);
     }
 }
