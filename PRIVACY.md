@@ -11,10 +11,12 @@ projects, settings, resin profiles and log files – stays on your computer (set
 ## 1. Update check (GitHub, only with your consent)
 
 ORSA can look for new ORSA releases. It only does so after you have agreed: tick **Check for new
-ORSA versions on GitHub at startup** in the welcome dialog and continue with **Next**, or choose a
-frequency other than *Never* in **Settings › Limits › Check for Updates**. Without that consent –
-also on the very first start and after updating from an older ORSA version – ORSA makes no
-request. *Later* in the welcome dialog makes no decision and sends nothing.
+ORSA versions on GitHub at startup** in the welcome dialog and continue with **Next**, choose
+**Enable** in the one-time **Update notifications** notice that users of an older ORSA version see
+once, or choose a frequency other than *Never* in **Settings › Updates › Check for Updates**.
+Without that consent – also on the very first start and after updating from an older ORSA
+version – ORSA makes no request. *Later* in the welcome dialog makes no decision and sends
+nothing; *No thanks* or closing the notice sends nothing either.
 
 - **When:** at startup, at most as often as the chosen frequency (default *Daily*).
 - **What is sent:** an HTTPS GET request to
@@ -28,7 +30,7 @@ request. *Later* in the welcome dialog makes no decision and sends nothing.
 - **What happens with the answer:** if a newer ORSA release exists, ORSA shows a notice with a
   link to its release page on GitHub. Nothing is downloaded or installed automatically.
 - **How to turn it off:** untick the checkbox in **Help › About ORSA**, or set
-  **Settings › Limits › Check for Updates** to *Never*.
+  **Settings › Updates › Check for Updates** to *Never*.
 
 ## 2. Assistant chat (Claude by Anthropic)
 
@@ -100,13 +102,14 @@ ORSA hat keine Telemetrie, keine Analyse und keine Absturzberichte; das ORSA-Pro
 keinen Server. Verbindungen gibt es nur in diesen Fällen:
 
 - **Update-Prüfung (nur mit Einwilligung):** erst wenn du im Begrüßungsdialog „Beim Start auf
-  GitHub nach neuen ORSA-Versionen suchen“ ankreuzt und mit „Weiter“ bestätigst oder in
-  Einstellungen › Grenzwerte › Nach Updates suchen eine Häufigkeit wählst, fragt ORSA beim Start
+  GitHub nach neuen ORSA-Versionen suchen“ ankreuzt und mit „Weiter“ bestätigst, im einmaligen
+  Hinweis „Update-Hinweise“ für Nutzer älterer ORSA-Versionen „Aktivieren“ wählst oder in
+  Einstellungen › Updates › Nach Updates suchen eine Häufigkeit wählst, fragt ORSA beim Start
   (Standard: täglich) per HTTPS-GET `https://api.github.com/repos/vincentfuhler/orsa/releases/latest`
   ab – nur mit `User-Agent: ORSA`, ohne Version, Betriebssystem oder Kennungen. GitHub sieht dabei
   deine IP-Adresse ([Datenschutzerklärung von GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)).
   Ohne Einwilligung – auch beim ersten Start und nach einem Update von älteren ORSA-Versionen –
-  keine Anfrage; „Später“ entscheidet nichts. Bei einer neueren Version erscheint nur ein Hinweis
+  keine Anfrage; „Später“ entscheidet nichts, „Nein danke“ und Schließen senden ebenfalls nichts. Bei einer neueren Version erscheint nur ein Hinweis
   mit Link zur Release-Seite, nichts wird automatisch geladen. Abschalten: Häkchen unter Hilfe ›
   Über ORSA entfernen oder „Nach Updates suchen“ = Nie. Anfragen an mslicer.com stellt ORSA nicht.
 - **Assistent:** nur wenn du im Chat schreibst, sendet dein eigenes Claude Code (nicht Teil von

@@ -17,9 +17,13 @@ const LOGO: ImageSource = include_image!("../../../assets/orsa/orsa-256.png");
 const LOGO: ImageSource = include_image!("../../../../dist/icon.png");
 const BACKGROUND_TINT: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 100);
 
+/// Begrüßung (erster Start); unter Hilfe › Über ORSA steht stattdessen [`ABOUT_DESCRIPTION`].
 const DESCRIPTION: &str = "Welcome to ORSA – Open Resin Slicing Assistant: a slicer for MSLA resin printers with a built-in AI assistant.";
 const BASED_ON: &str = "ORSA is based on mslicer by Connor Slade (GPL-3.0), a high-performance, open-source slicer for MSLA resin printers.";
-const UPDATE_CHECK_NOTE: &str = "Asks GitHub (api.github.com) for the latest ORSA release. GitHub sees your IP address; nothing else is sent. You can change this later under Settings › Limits.";
+const ABOUT_DESCRIPTION: &str = "A slicer for MSLA resin printers with a built-in AI assistant.";
+/// Einwilligungstext unter dem Häkchen (Begrüßung, Über ORSA) und in der einmaligen Nachfrage
+/// für bestehende Nutzer (`interface::update_prompt`).
+pub(crate) const UPDATE_CHECK_NOTE: &str = "Asks GitHub (api.github.com) for the latest ORSA release. GitHub sees your IP address; nothing else is sent. You can change this later under Settings › Updates.";
 
 const GITHUB_LINK: &str = "https://github.com/connorslade/mslicer";
 const HOMEPAGE_LINK: &str = "https://mslicer.com";
@@ -39,6 +43,11 @@ pub fn getting_started_url() -> &'static str {
 /// Über ORSA) „Schließen“.
 fn primary_label(printer_step: bool) -> &'static str {
     if printer_step { tr!("Next") } else { tr!("Close") }
+}
+
+/// Einleitender Satz: „Willkommen …“ nur in der Begrüßung, unter Hilfe › Über ORSA neutral.
+fn description(welcome: bool) -> &'static str {
+    if welcome { DESCRIPTION } else { ABOUT_DESCRIPTION }
 }
 
 /// Seite des Begrüßungsdialogs (ORSA: 1 Willkommen, 2 Drucker).
@@ -110,7 +119,7 @@ pub fn ui(app: &mut App, ctx: &Context) {
             });
             ui.separator();
 
-            ui.label(crate::i18n::tr(DESCRIPTION));
+            ui.label(crate::i18n::tr(description(printer_step)));
             ui.add_space(5.0);
             ui.label(crate::i18n::tr(BASED_ON));
             ui.add_space(5.0);
@@ -142,7 +151,8 @@ pub fn ui(app: &mut App, ctx: &Context) {
                     app.config.ui.set_update_consent(active);
                 }
             }
-            ui.label(RichText::new(crate::i18n::tr(UPDATE_CHECK_NOTE)).small().weak());
+            // U1: Grundlage der Einwilligung – gleiche Größe wie die übrigen Erklärtexte
+            ui.add(egui::Label::new(crate::i18n::tr(UPDATE_CHECK_NOTE)).wrap());
 
             ui.add_space(5.0);
             if !printer_step {
@@ -222,6 +232,17 @@ mod tests {
         crate::i18n::set_language(crate::i18n::Language::German);
         assert_eq!(primary_label(true), "Weiter");
         assert_eq!(primary_label(false), "Schließen");
+    }
+
+    /// „Über ORSA“ ohne Begrüßung; der Einwilligungstext nennt den Abschnitt „Updates“.
+    #[test]
+    fn about_has_no_welcome_and_note_points_to_updates() {
+        assert!(description(true).starts_with("Welcome"));
+        assert!(!description(false).contains("Welcome"));
+        assert!(UPDATE_CHECK_NOTE.contains("api.github.com") && UPDATE_CHECK_NOTE.ends_with("Settings › Updates."));
+        crate::i18n::set_language(crate::i18n::Language::German);
+        assert!(!crate::i18n::tr(description(false)).contains("Willkommen"));
+        assert!(crate::i18n::tr(UPDATE_CHECK_NOTE).contains("Einstellungen › Updates"));
     }
 
     /// „Erste Schritte“ führt zu ORSA, nicht mehr zu mslicer.com (ein Ziel, eine Konstante).

@@ -277,9 +277,10 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
         });
     });
 
-    ui.collapsing(tr!("Limits"), |ui| {
-        grid("limits").show(ui, |ui| {
-            // ORSA: dieselbe Einwilligung wie das Häkchen in der Begrüßung („Nie“ = keine)
+    // ORSA: eigener Abschnitt (nicht zwischen den Speicherwerten unter „Grenzwerte“); dieselbe
+    // Einwilligung wie das Häkchen in der Begrüßung („Nie“ = keine)
+    ui.collapsing(tr!("Updates"), |ui| {
+        grid("updates").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(tr!("Check for Updates"));
                 ui.label(crate::i18n::tr(INFO))
@@ -299,7 +300,11 @@ pub fn ui(app: &mut App, ui: &mut Ui, _ctx: &Context) {
                     }
                 });
             ui.end_row();
+        });
+    });
 
+    ui.collapsing(tr!("Limits"), |ui| {
+        grid("limits").show(ui, |ui| {
             ui.label(tr!("Max Recents"));
             crate::interface::components::drag_value(&mut app.config.ui.recents.max)
                 .range(1..=u8::MAX)

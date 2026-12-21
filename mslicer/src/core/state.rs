@@ -112,6 +112,9 @@ pub struct UiState {
     pub selected_printer: SelectedPrinter,
     /// ORSA: Druckerwahl (Auswahlfenster, Rückfragen, Seite 2 der Begrüßung)
     pub printer_ui: crate::interface::printer_select::PrinterUi,
+    /// ORSA: Nachfrage „Update-Hinweise“ in dieser Sitzung ohne Wahl geschlossen
+    /// ([`crate::interface::update_prompt`]); beim nächsten Start erscheint sie wieder.
+    pub update_prompt_closed: bool,
     pub selected_supports: SelectedSupports,
     pub support_preview: Option<Mesh>,
     pub selected_remap_point: Option<u8>,

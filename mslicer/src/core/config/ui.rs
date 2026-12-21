@@ -67,8 +67,13 @@ pub struct UiConfig {
     /// keine Anfrage; erteilt nur über das Häkchen im Begrüßungsdialog bzw. die Einstellung.
     /// Fehlt der Eintrag (ältere Datei), gilt: nicht eingewilligt.
     pub update_check_consent: bool,
+    /// ORSA: einmalige Nachfrage „Update-Hinweise“ für bestehende Nutzer steht noch aus (nur nach
+    /// dem Upgrade auf Revision 5 gesetzt; neue Installationen entscheiden im Begrüßungsdialog).
+    /// „Aktivieren“, „Nein danke“ oder jede andere Entscheidung über die Update-Prüfung löscht
+    /// sie; Schließen ohne Wahl nicht (nächster Start fragt wieder).
+    pub update_prompt_pending: bool,
     pub last_update_check: Option<DateTime<Utc>>,
-    /// ORSA-Version (`x.y.z`), deren Hinweis „Nicht mehr anzeigen“ gewählt wurde.
+    /// ORSA-Version (`x.y.z`), für die „Diese Version überspringen“ gewählt wurde.
     pub ignore_update: Option<String>,
 
     // Tracked
@@ -95,7 +100,7 @@ pub struct RecentFile {
     pub date: DateTime<Utc>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpdateCheckFrequency {
     Never,
     EveryLaunch,
@@ -200,6 +205,7 @@ impl UiConfig {
     /// gewählten Häufigkeit, bei „Nie“ täglich), aus = keine Anfragen mehr.
     pub fn set_update_consent(&mut self, consent: bool) {
         self.update_check_consent = consent;
+        self.update_prompt_pending = false;
         if consent && !self.update_check.enabled() {
             self.update_check = UpdateCheckFrequency::Daily;
         }
@@ -208,6 +214,7 @@ impl UiConfig {
     /// Auswahl in den Einstellungen: „Nie“ nimmt die Einwilligung zurück, jede andere
     /// Häufigkeit erteilt sie.
     pub fn set_update_check(&mut self, freq: UpdateCheckFrequency) {
+        self.update_prompt_pending = false;
         if freq.enabled() {
             self.update_check = freq;
             self.update_check_consent = true;
@@ -256,6 +263,7 @@ impl Default for UiConfig {
 
             update_check: UpdateCheckFrequency::Daily,
             update_check_consent: false,
+            update_prompt_pending: false,
             last_update_check: None,
             ignore_update: None,
 

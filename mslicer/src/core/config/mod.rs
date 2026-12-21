@@ -90,7 +90,8 @@ impl Config {
     ///
     /// Revision 5: die Update-Prüfung fragt jetzt GitHub nach ORSA-Releases und nur mit
     /// Einwilligung. Ältere Konfigurationen gelten als nicht eingewilligt; der Stand der früheren
-    /// mslicer-Prüfung (Zeitpunkt, ignorierte mslicer-Version) wird verworfen.
+    /// mslicer-Prüfung (Zeitpunkt, ignorierte mslicer-Version) wird verworfen. Bestehende Nutzer
+    /// werden einmal gefragt (`interface::update_prompt`).
     pub fn upgrade(&mut self) -> bool {
         let revision = self.ui.config_revision;
         if revision < 1 {
@@ -107,6 +108,7 @@ impl Config {
         }
         if revision < 5 {
             self.ui.update_check_consent = false;
+            self.ui.update_prompt_pending = true;
             self.ui.last_update_check = None;
             self.ui.ignore_update = None;
         }
@@ -291,6 +293,7 @@ mod tests {
         let mut config = Config::load_or_default(&dir);
         assert!(!config.ui.update_check_consent && !config.ui.update_check_active());
         assert!(config.ui.ignore_update.is_none() && config.ui.last_update_check.is_none());
+        assert!(config.ui.update_prompt_pending, "bestehende Nutzer einmal fragen");
 
         config.ui.set_update_consent(true);
         config.save(&dir).unwrap();
@@ -299,7 +302,9 @@ mod tests {
 
         // ohne Datei: neue Installation, ebenfalls ohne Einwilligung
         let dir = temp_dir("update-consent-none");
-        assert!(!Config::load_or_default(&dir).ui.update_check_active());
+        let fresh = Config::load_or_default(&dir);
+        assert!(!fresh.ui.update_check_active());
+        assert!(!fresh.ui.update_prompt_pending, "neue Installation: Häkchen in der Begrüßung");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

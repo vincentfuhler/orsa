@@ -176,6 +176,7 @@ pub fn ui(app: &mut App, ctx: &Context, viewport: Rect, gizmo: bool) {
     if app.config.ui.result_card {
         result(app, ctx, viewport, tab, &st, gizmo, bottom);
     }
+    crate::interface::update_prompt::ui(app, ctx, viewport);
 }
 
 /// mslicer-ai: Teil der 3D-Ansicht, den weder Objekte- noch Ergebnis-Karte verdecken (für

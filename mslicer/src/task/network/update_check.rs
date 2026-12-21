@@ -156,7 +156,7 @@ impl Task for UpdateCheck {
                             ui,
                             [
                                 (tr!("Close"), &mut || close.set(true)),
-                                (tr!("Don't Tell Me Again"), &mut || {
+                                (tr!("Skip This Version"), &mut || {
                                     app.config.ui.ignore_update = Some(available.version.clone());
                                     close.set(true);
                                 }),
@@ -255,7 +255,7 @@ mod test {
         assert_eq!(evaluate(&release("orsa-v0.2.0", None), "0.2.0", None), None);
         assert_eq!(evaluate(&release("orsa-v0.1.9", None), "0.2.0", None), None);
         assert_eq!(evaluate(&release("orsa-vnext", None), "0.2.0", None), None);
-        // „Nicht mehr anzeigen“ gilt genau für diese Version
+        // „Diese Version überspringen“ gilt genau für diese Version
         assert_eq!(evaluate(&release("orsa-v0.2.1", None), "0.2.0", Some("0.2.1")), None);
         assert!(evaluate(&release("orsa-v0.2.2", None), "0.2.0", Some("0.2.1")).is_some());
         // Vorabversionen und Entwürfe nie
