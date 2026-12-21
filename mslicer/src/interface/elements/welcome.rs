@@ -4,7 +4,7 @@ use egui::{
 use egui_phosphor::regular::INFO;
 
 use crate::{
-    VERSION,
+    ORSA_VERSION, VERSION,
     core::{App, config::printers::PrinterConfirmation},
     interface::popup::armed_dialog_buttons,
 };
@@ -87,8 +87,9 @@ pub fn ui(app: &mut App, ctx: &Context) {
             }
             ui.vertical_centered(|ui| {
                 Image::new(LOGO).max_width(80.0).ui(ui);
-                ui.heading(format!("ORSA v{VERSION}"));
+                ui.heading(format!("ORSA v{ORSA_VERSION}"));
                 ui.label(RichText::new("Open Resin Slicing Assistant").weak());
+                ui.label(RichText::new(format!("{} v{VERSION}", tr!("based on mslicer"))).small().weak());
             });
             ui.separator();
 

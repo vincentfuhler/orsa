@@ -18,6 +18,11 @@ for arg in "$@"; do
     esac
 done
 cd "$(dirname "$0")/.."
+# ORSA-Version: `ORSA_VERSION` aus der Umgebung (CI/Release), sonst mslicer/orsa-version.txt –
+# dieselbe Quelle wie build.rs, damit App und Info.plist übereinstimmen.
+ORSA_VERSION=${ORSA_VERSION:-$(tr -d '[:space:]' < mslicer/orsa-version.txt)}
+ORSA_VERSION=${ORSA_VERSION#v}
+export ORSA_VERSION
 cargo build --release -p mslicer
 APP=target/release/ORSA.app
 rm -rf "$APP"
@@ -29,7 +34,7 @@ if [ -f mslicer/assets/orsa/ORSA.icns ]; then
 else
     cp dist/mslicer.app/Contents/Resources/icon.icns "$APP/Contents/Resources/ORSA.icns"
 fi
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' mslicer/Cargo.toml | head -1)
+VERSION=$ORSA_VERSION
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -21,7 +21,11 @@ use tracing::{info, level_filters::LevelFilter};
 use tracing_subscriber::{filter, fmt::layer, layer::SubscriberExt, util::SubscriberInitExt};
 use wgpu::{Adapter, Backends, DeviceDescriptor, DeviceType, DownlevelFlags, Features, Limits};
 
+/// mslicer's version (crate version): update check against mslicer.com and the project format.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// ORSA's own release version (`ORSA_VERSION` at build time, else `mslicer/orsa-version.txt`;
+/// see `build.rs`). Shown in the UI and embedded in the Windows exe.
+const ORSA_VERSION: &str = env!("ORSA_VERSION");
 
 #[macro_use]
 mod i18n;
@@ -80,7 +84,7 @@ fn main() -> Result<()> {
         .with(collector.clone())
         .with(file_layer)
         .init();
-    info!("Starting ORSA v{VERSION} (based on mslicer by Connor Slade)");
+    info!("Starting ORSA v{ORSA_VERSION} (based on mslicer v{VERSION} by Connor Slade)");
     match &migrated {
         Some(Ok(legacy)) => info!(
             "Copied settings from {} to {} (first start of ORSA)",
